@@ -365,6 +365,7 @@ def test_each_analyzer_registers_only_the_flow_diagnostics_it_emits() -> None:
         "builtin.typescript": _FLOW_RULES,
         "builtin.tsx": _FLOW_RULES,
         "builtin.java": frozenset({"flow.swallow"}),
+        "builtin.rust": frozenset(),
     }
 
 

@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "pluvy"
 dynamic = ["version"]
-description = "Read-only, parser-backed engineering policy gate for Python, Go, Java, JavaScript and TypeScript"
+description = "Read-only, parser-backed engineering policy gate for Python, Go, Java, JavaScript, TypeScript and Rust"
 readme = "README.md"
 requires-python = ">=3.12"
 license = "MIT"
@@ -34,6 +34,7 @@ classifiers = [
   "Programming Language :: Go",
   "Programming Language :: Java",
   "Programming Language :: JavaScript",
+  "Programming Language :: Rust",
   "Topic :: Software Development :: Quality Assurance",
   "Topic :: Software Development :: Testing",
 ]
@@ -45,6 +46,7 @@ dependencies = [
   "tree-sitter-javascript>=0.25,<0.26",
   "tree-sitter-typescript>=0.23,<0.24",
   "tree-sitter-java>=0.23,<0.24",
+  "tree-sitter-rust>=0.23,<0.24",
 ]
 
 [project.scripts]
