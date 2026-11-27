@@ -52,11 +52,12 @@ lists `pydantic` for its externally materialized model fields. Field reads resol
 through concrete receivers, annotations, constructors, imports and known bases;
 a write, initialization or deletion alone is not a read.
 
-Usage analysis runs automatically for Python, Go, Java, JavaScript/JSX and TypeScript/TSX.
-It resolves lexical scopes, closures, literal imports and Go files in the same
+Usage analysis runs automatically for Python, Go, Java, JavaScript/JSX, TypeScript/TSX
+and Rust. It resolves lexical scopes, closures, literal imports and Go files in the same
 package. Public Python module APIs, exported Go/JS/TS functions, non-private,
-annotated or overloaded Java methods, recognized runtime entry points and
-declaration-only signatures retain their external-use contracts.
+annotated or overloaded Java methods, `pub`/`pub(crate)`, attributed, trait-impl and
+root `fn main` Rust items, recognized runtime entry points and declaration-only
+signatures retain their external-use contracts.
 Methods linked by resolved inheritance share parameter-use evidence. A read in
 any implementation makes the corresponding parameter used throughout its
 override family, including base and sibling implementations. Positional arguments
@@ -65,7 +66,8 @@ Extra arguments and parameters unread throughout the family remain findings;
 unrelated same-named methods and constructors do not gain this exemption. This
 also applies to imported bases and JS/TS `extends` clauses. Structural interface
 relationships without resolved inheritance still require review. Python
-`self`/`cls`, JS `this`, and blank `_` bindings are not unused-parameter candidates.
+`self`/`cls`, JS `this`, Go and Rust receivers, blank `_` bindings and Rust names
+prefixed with `_` are not unused-parameter candidates.
 TypeScript constructor parameters marked `public`, `protected`, `private` or
 `readonly` can declare instance properties, and `unused.parameter` accepts
 resolved reads of those properties as usage of the exact constructor parameter
@@ -135,6 +137,14 @@ wildcard/static-member project linking, fully qualified expression resolution an
 external classpaths are not resolved at compiler level. Nested or anonymous class
 ownership, generated members and unresolved external references retain the shared
 engine's inference limits.
+
+Rust evidence is syntax-backed rather than rustc or cargo resolution. Trait
+dispatch through generic bounds, `Deref` chains beyond `Box`/`Rc`/`Arc`/`Cow`
+annotations, `use crate::...` module linking, macro-generated code and encoder calls
+written inside macro bodies are not resolved; member tokens after `.` or `::` inside
+macro bodies are treated as unresolved reads, and `#[derive]` items and struct
+patterns count as field reads. Third-party boundaries need an explicit `use` of the
+configured specifier; crate paths used without `use` are not classified.
 
 ## Serialization and output boundaries
 
@@ -240,6 +250,27 @@ consume(body); // reported by type.broad
 - **Recognized outputs**: unshadowed `System.out` and `System.err` `print` /
   `println` (argument `0`).
 
+### Rust
+
+- **Recognized encoders and decoders**: `serde_json::to_string`, `to_string_pretty`,
+  `to_vec` and `to_value` (encoders) and `from_str`, `from_slice`, `from_value` and
+  `from_reader` (decoders), spelled through explicit `use` bindings, `use ... as`
+  aliases or written directly on the `serde_json` crate path. Each returns a single
+  `Result`, so the carrier is the bound value behind `?`. `to_writer` and
+  `impl Serialize::serialize` methods are not classified.
+- **Recognized outputs**: `println!`, `print!`, `eprintln!` and `eprint!` arguments;
+  `std::io::stdout()` / `std::io::stderr()` (`lock()` optional) `write_all`, `write`
+  and `writeln` payload argument `0`; `std::io::Write::write_all` / `write` /
+  `writeln` payload argument `1`; `std::fs::write` payload argument `1`; and
+  `std::fs::File::create().write_all` / `write` payload argument `0`. `write!`,
+  `dbg!`, `format!` and arbitrary writers do not establish egress by name alone.
+
+```rust
+let payload = serde_json::to_string(&event)?;
+println!("{payload}");      // permitted terminal output
+forward(payload);            // reported by type.broad
+```
+
 Across all languages, conditional result branches (`cond ? encode(x) : text`)
 retain all-consumer flow, while using an encoded value as a condition or passing
 it across functions without configured contracts remains a finding.
@@ -295,9 +326,11 @@ match). Names are exact and case-sensitive; blank strings, whitespace, general
 wildcards (such as `orjson.*`), non-integer indexes and unknown fields fail
 configuration validation even when `type.broad` is disabled.
 
-This configuration applies uniformly across Python, Go, Java, JavaScript, JSX,
-TypeScript and TSX. Exact qualified API names do not resolve arbitrary instance
-methods, computed members or dynamic imports without import evidence. Decoder
+This configuration applies uniformly across Python, Go, Java, Rust, JavaScript,
+JSX, TypeScript and TSX. Exact qualified API names do not resolve arbitrary instance
+methods, computed members or dynamic imports without import evidence; Rust macro
+outputs such as `vendor::publish!(payload)` are matched by their path with
+zero-based `arguments` counted after the format string. Decoder
 rejection always takes precedence over both `outputs` declarations and
 `third_party_modules` input exemptions, and encoding settings never exempt
 broad annotations (`Any`, `any`), casts or unconverted library return values.
@@ -367,3 +400,6 @@ Per-language receiver rules:
   into `accept`). Lambdas preserve the enclosing `this`; static contexts,
   anonymous classes, overloads and implicit `out(...)` calls without `this.` are
   not approved.
+- **Rust**: no instance outputs are recognized; method calls on `self` or any
+  receiver never establish egress by member name alone. Use explicit `outputs`
+  entries for approved APIs.

@@ -32,6 +32,22 @@ uses that full member name. Architecture patterns such as `vendor.*` match both.
 Import wildcards are dependency evidence and are not expanded into semantic
 bindings.
 
+#### Rust
+
+Rust does not provide the dictionary-carrier exceptions either, although a
+`serde_json::Value` annotation (imported explicitly) is treated as a broad
+carrier for the typed-converter check. Imports are configured by exact `use`
+path identity: `use vendor_api::Client;` matches
+`"third_party_modules": ["vendor_api::Client"]`, and the path's first segment
+(`vendor_api`) is also bound so crate-qualified calls resolve; a crate path used
+without any `use` declaration is not classified. Typed ingress is a turbofish or
+annotated generic call (`decode::<User>(&raw)`, `raw.parse::<User>()`) or a
+call whose local target returns a concrete non-`dyn Any`/`Value` type; built-in
+converters include `to_string`, `to_owned`, `into`, `try_into`, `parse`,
+`String::from_utf8` and the primitive `::from` conversions. A `let` binding is
+ingress, so an unconverted result bound to a local is reported where that local
+is used, not at the call.
+
 ## Configuration
 
 **Options**: None beyond `enabled` (boolean, default `true`). Classification comes

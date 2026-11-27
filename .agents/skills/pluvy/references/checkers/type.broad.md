@@ -16,6 +16,7 @@ outside a proven output or a permitted library input.
 | Java | `java.lang.Object`, unbounded wildcards and recognized raw collections, plus recognized Gson/Jackson results |
 | JavaScript and JSX | `JSON.stringify` results only; JavaScript has no type annotations to check |
 | TypeScript and TSX | `any`, `unknown`, `object` and empty object types, plus `JSON.stringify` results; a generic type argument such as the second `unknown` in `Record<string, unknown>` is matched at its own node |
+| Rust | `dyn Any` (`std::any::Any`/`core::any::Any`/`alloc::any::Any`, including bounded forms such as `dyn Any + Send`) and `serde_json::Value` paths, including variant paths such as `serde_json::Value::Null`; a bare `Value` needs an explicit `use serde_json::Value` (or `as` alias) import, so a locally declared `Value` type or a `use serde_json::*` wildcard import is not mistaken for it. Recognized `serde_json::to_string`/`to_string_pretty`/`to_vec`/`to_value` results are tracked through `?`, `.await`, borrows and single-assignment `let` bindings; permitted outputs are `println!`/`print!`/`eprintln!`/`eprint!` arguments, `std::io::stdout()`/`stderr()` (optionally `.lock()`) `write_all`/`write`/`writeln` payload `0`, `std::io::Write::write_all`/`write`/`writeln` payload `1`, `std::fs::write` payload `1` and `std::fs::File::create().write_all`/`write` payload `0` |
 
 An encoding is permitted when it flows exclusively to a proven output or to a
 configured library input. Unshadowed `print`, standard streams, `pathlib`
@@ -36,6 +37,19 @@ mistaken for standard-library erasure. Bounded wildcards retain their bound, and
 parameterized containers are still checked for nested broad types. Raw collection
 recognition is deliberately finite and does not infer arbitrary user-defined
 generic declarations.
+
+#### Rust
+
+Encoder paths are spelled through explicit `use` bindings, `use ... as` aliases
+or written directly on the crate path (`serde_json::to_string`); `let` bindings
+through `?` and `&` carry the encoding, and struct-literal fields and tuples
+flow to their enclosing construction. `to_writer`, `impl Serialize::serialize`
+methods and encoder calls written inside macro bodies (token trees such as
+`format!("{}", serde_json::to_string(&x)?)`) are not recognized, so a `vec!`
+or `format!` wrapper keeps an encoding invisible rather than permitted. No Rust
+instance outputs are recognized; use explicit `outputs` entries, which also match
+macro invocations such as `vendor::publish!(payload)` with zero-based arguments
+counted after the format string.
 
 ## Configuration
 

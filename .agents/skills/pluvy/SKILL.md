@@ -96,7 +96,7 @@ of gate applicability.
    allowed, in every supported language, only for an exception explicitly
    approved by a human beforehand; the written reason only records that
    approval. Use the language's own line-comment marker: `#` in Python, `//`
-   in Go, Java and the JavaScript family. Block-comment forms, wildcards,
+   in Go, Java, Rust and the JavaScript family. Block-comment forms, wildcards,
    lists, `type.suppression` itself and a missing reason are invalid and
    report `type.suppression`. Syntax and validation rules:
    [approved next-line diagnostic exceptions](references/comment-suppressions.md).
@@ -125,7 +125,7 @@ evidence and applies the policy. What it does not do:
   those files.
 - A passing syntax gate does not certify compliance with every policy rule.
 
-Six analyzers cover five languages (including JSX and TSX syntax):
+Seven analyzers cover six languages (including JSX and TSX syntax):
 
 | Analyzer | Source suffixes |
 |---|---|
@@ -135,6 +135,7 @@ Six analyzers cover five languages (including JSX and TSX syntax):
 | JavaScript and JSX | `.js`, `.jsx`, `.mjs`, `.cjs` |
 | TypeScript | `.ts`, `.mts`, `.cts` |
 | TSX | `.tsx` |
+| Rust | `.rs` |
 
 Selection and enablement:
 
@@ -181,14 +182,14 @@ registration, and every other checker name matches its diagnostic ID.
 | [`unused.function`](references/checkers/unused.function.md) | Non-exported functions and methods without resolved references | All |
 | [`unused.field`](references/checkers/unused.field.md) | Fields without reads; initialization and writes alone do not count | All |
 | [`unused.return`](references/checkers/unused.return.md) | Known non-void results discarded at a call site; always a warning | All |
-| [`type.assertion`](references/checkers/type.assertion.md) | Unchecked casts and assertions | Python, Java, TypeScript, TSX |
+| [`type.assertion`](references/checkers/type.assertion.md) | Unchecked casts and assertions | Python, Java, Rust, TypeScript, TSX |
 | [`type.suppression`](references/checkers/type.suppression.md) | Foreign suppression directives and malformed or unused next-line exceptions | All |
 | [`imports.wildcard`](references/checkers/imports.wildcard.md) | Python wildcard imports | Python |
 | [`architecture.owner`](references/checkers/architecture.owner.md) | Missing or overlapping responsibility owners | All |
 | [`architecture.structure`](references/checkers/architecture.structure.md) | Selected modules outside their configured owning locations | All |
 | [`architecture.import`](references/checkers/architecture.import.md) | Dependencies forbidden by configured boundaries | All |
 | [`architecture.dispatch`](references/checkers/architecture.dispatch.md) | Language and rule identity comparison or match/switch dispatch | All |
-| [`architecture.object_model`](references/checkers/architecture.object_model.md) | Non-underscore module-level functions in configured extension paths; Go reports unexported lowercase package-level functions too, receiver methods and Java are not reported | Python, Go, JavaScript, TypeScript, TSX |
+| [`architecture.object_model`](references/checkers/architecture.object_model.md) | Non-underscore module-level functions in configured extension paths; Go reports unexported lowercase package-level functions too, receiver methods, trait methods and Java are not reported | Python, Go, JavaScript, TypeScript, TSX, Rust |
 
 Every analyzer registers the same base set of 19 diagnostic IDs:
 `unused.parameter`, `unused.function`, `unused.field`, `unused.return`,
@@ -210,16 +211,19 @@ diagnostic can only report for the analyzer that registered it:
 | Java | `type.assertion`, `type.broad`, `flow.swallow` |
 | JavaScript and JSX | `type.broad`, `flow.swallow`, `flow.fallback` |
 | TypeScript and TSX | `type.assertion`, `type.broad`, `type.nullable`, `type.union`, `flow.swallow`, `flow.fallback` |
+| Rust | `type.assertion`, `type.broad` |
 
 Key differences:
 
 - `type.annotation`, `type.signature` and `imports.wildcard` appear in Python
   files only.
-- `type.assertion` covers Python, Java, TypeScript and TSX, but not Go or
-  JavaScript.
+- `type.assertion` covers Python, Java, Rust, TypeScript and TSX, but not Go or
+  JavaScript. Rust reports `as` casts to pointer types and `std::mem::transmute`
+  / `transmute_copy` call sites; primitive `as` conversions are not reported.
 - `type.nullable` and `type.union` appear in TypeScript and TSX files only.
 - `flow.swallow` covers Python, Java and the JavaScript family; `flow.fallback`
-  appears in JavaScript, JSX, TypeScript and TSX files only.
+  appears in JavaScript, JSX, TypeScript and TSX files only. Rust has no exception
+  handlers and registers neither diagnostic.
 - `unused.return` is always a warning, snapshot-only `test.vacuous` findings are
   warnings, and `test.deletion` reports a changed snapshot path as a warning;
   every other diagnostic reports errors. Warnings never change the exit code.
@@ -227,7 +231,9 @@ Key differences:
   grammars with module-level functions can report. Go is included: a
   package-level function whose name does not start with `_` is reported, so an
   unexported `func check(...)` is a finding — the test is the leading underscore,
-  not export status. Go receiver methods and Java files produce no findings.
+  not export status. Go receiver methods, Rust `impl` and trait methods, and Java
+  files produce no findings; Rust reports a root-level `fn helper()` whose name lacks
+  the leading `_` regardless of `pub`.
 - `type.broad` markers differ per language: `typing.Any`,
   `typing_extensions.Any` and `pydantic.JsonValue` references plus internal
   `json.dumps` results and pydantic `dump_json`/`model_dump_json` results in
@@ -235,7 +241,16 @@ Key differences:
   `encoding/json` results in Go; `java.lang.Object`, unbounded wildcards and
   recognized raw collections plus Gson/Jackson results in Java; `JSON.stringify`
   results in JavaScript and JSX; `any`, `unknown`, `object` and empty object
-  types plus `JSON.stringify` results in TypeScript and TSX.
+  types plus `JSON.stringify` results in TypeScript and TSX; `dyn Any`
+  (`std::any::Any`/`core::any::Any`) and `serde_json::Value` paths plus recognized
+  `serde_json` `to_string`/`to_string_pretty`/`to_vec`/`to_value` results in Rust.
+- Rust `#[allow(...)]` and `#[expect(...)]` attributes, including `cfg_attr` forms
+  carrying them, report `type.suppression` in every supported position (item, field,
+  module or crate root), as Java's `@SuppressWarnings` does.
+- Rust test candidates are `#[test]` functions (and attributes ending in `::test`,
+  such as `#[tokio::test]`) in files matching the test paths; inline `#[cfg(test)]`
+  modules under `src/` are only checked when `src/*` is added to
+  `test.integrity.paths`. `#[should_panic]` counts as the test's assertion.
 - One Python annotation can report twice: `typing.Any` triggers both
   `type.annotation` and `type.broad`.
 

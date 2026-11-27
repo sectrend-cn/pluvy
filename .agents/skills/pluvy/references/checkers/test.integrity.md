@@ -19,6 +19,7 @@ control-flow statements differ:
 | JavaScript, TypeScript, TSX | `it(...)` and `test(...)` callbacks; `expect(...).matcher(...)` chains and `assert*`/`_assert*` calls. Tautology detection covers `expect(...).toBe`/`toEqual`/`toStrictEqual`, single-argument literal-`true` assertions, and `assert`/`_assert` members `equal`, `strictEqual`, `deepEqual` and `deepStrictEqual`. | `if`, `for`, `for...in`/`for...of`, `while`, `do`, `try`, `switch`, `with` and `throw`. |
 | Go | `func Test*` functions; `t.Error*`, `t.Fatal*` and `t.Fail*` calls. | `if`, `for`, `switch` and `select`. |
 | Java | `@Test` methods; `Assertions.assert*` and inherited `assert*` calls plus `assert` statements. Tautology detection covers literal-`true` and `==`-mirrored `assert` statements, `assertTrue(true)`, and the positive-equality calls `assertEquals` and `assertSame`. | `if`, `for`, enhanced `for`, `while`, `do`, `try`, try-with-resources, `switch`, `synchronized` and `throw`. |
+| Rust | functions carrying a `#[test]` attribute, or an attribute path ending in `::test` such as `#[tokio::test]`; `#[should_panic]` counts as the test's assertion. `assert!`, `assert_eq!`, `assert_ne!`, `debug_assert!`, `debug_assert_eq!` and `debug_assert_ne!` macros are assertions, with tautology detection covering `assert!(true)` and mirrored top-level arguments of the equality macros. Arguments are grouped by top-level commas, so commas inside string literals or nested delimiters do not split them. | `if`, `while`, `loop`, `for`, `match`, `return`, `break`, `continue` and the `?` operator. |
 
 A test is reported by default only when its path matches one of the default test
 globs. The checker classifies recognized assertions one site at a time. A
@@ -38,8 +39,9 @@ unrecognized call and no control-flow, context-manager or abort statement listed
 in the table. This is the conservative confirmed-no-assertion standard: only a
 body made of literals, assignments and print calls is reported. Calls to the language
 print family are exempt from that conservative check: Python `print`,
-JavaScript-family `console.*`, Go `fmt.Print*`/`log.Print*` and Java
-`System.out.print*`/`System.err.print*`. Any other unrecognized call can be a
+JavaScript-family `console.*`, Go `fmt.Print*`/`log.Print*`, Java
+`System.out.print*`/`System.err.print*` and Rust `println!`/`print!`/`eprintln!`/
+`eprint!`/`dbg!`. Any other unrecognized call can be a
 custom assertion helper, so the missing-assertion signal stays silent rather
 than guessing that the helper cannot fail. A constructor invocation (`new` in
 JavaScript, object creation in Java) is handled the same way: it is never an

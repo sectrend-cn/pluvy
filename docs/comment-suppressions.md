@@ -2,7 +2,7 @@
 
 Every supported language accepts a standalone line comment on the physical line
 immediately before a finding, using that language's line-comment marker (`#` for
-Python; `//` for Go, Java, JavaScript, JSX, TypeScript, and TSX):
+Python; `//` for Go, Java, Rust, JavaScript, JSX, TypeScript, and TSX):
 
 ```ts
 // pluvy: ignore-next-line type.broad -- Serialized test input.
@@ -27,6 +27,11 @@ type Payload any
 void handle(Object value) { consume(value); }
 ```
 
+```rust
+// pluvy: ignore-next-line type.broad -- Erased audit payload.
+fn erase(value: Box<dyn Any>) { consume(value); }
+```
+
 ## Approval requirements
 
 Use a next-line directive only after obtaining explicit human approval for that
@@ -44,6 +49,10 @@ supported languages and report `type.suppression`:
   `@SuppressWarnings`, and `@SuppressFBWarnings` (keep those markers out of the
   reason text in Java files as well, since Java's comment check matches them
   independently).
+- **Rust additionally**: every `#[allow(...)]` and `#[expect(...)]` attribute,
+  including `#![allow(...)]` crate-root forms and `#[cfg_attr(..., allow(...))]`
+  attributes, whatever lint they name; fix the code instead of silencing rustc
+  or clippy.
 
 ## Selector and placement rules
 

@@ -11,8 +11,8 @@ warnings exits 0. Treat them as review evidence, not a failing gate.
 **Languages**: every analyzer.
 
 A known non-void local or resolved imported function result discarded as a
-standalone call, a Python or Go `_` assignment or a JavaScript `void` expression
-produces a warning. Unknown external return types are not guessed. Promises,
+standalone call, a Python or Go `_` assignment, a Rust `let _ = call;` or a
+JavaScript `void` expression produces a warning. Unknown external return types are not guessed. Promises,
 coroutines, generators and containers remain values even when their payload is
 `void` or `None`; Java `Void` and Go empty structs also remain values. TypeScript
 and TSX direct generic results, Python imported `Callable[..., R]` contracts and
@@ -22,6 +22,7 @@ callback's declared contract takes precedence over its body.
 | Language | Discarded-return rules |
 | --- | --- |
 | Java | A Java overload family that mixes void and non-void members does not produce a discarded-return warning. |
+| Rust | A declared `-> T` return type proves a result unless it is `()` or `!`; an unannotated function proves one only through `return <expr>` statements or a literal/constructor tail expression, so `fn run() { helper(); }` discarding a helper's unannotated tail call is not guessed. Calls inside macro bodies are not classified. |
 
 **Options**: None beyond `enabled` (boolean, default `true`).
 

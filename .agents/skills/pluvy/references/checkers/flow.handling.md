@@ -11,7 +11,9 @@ semantically appropriate.
 **Severity**: error.
 
 **Languages**: Python, Java, JavaScript, JSX, TypeScript and TSX; the recognized
-wide captures differ:
+wide captures differ. Go and Rust have no exception handlers and register
+neither diagnostic; Rust `Result` handling such as `unwrap_or`, `ok()` or `let _ =
+fallible()?` is not classified as swallowing.
 
 | Language | Wide captures |
 | --- | --- |

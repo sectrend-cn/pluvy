@@ -218,8 +218,8 @@ Additional runtime rules:
 
 1. **Fix the code first**: a finding indicates a broken contract or boundary, so repairing the code
    is the default response.
-2. **Approved next-line suppression (all supported languages)**: Python (`#`) and Go, Java and the
-   JavaScript/TypeScript family (`//`) accept a standalone next-line directive naming one exact
+2. **Approved next-line suppression (all supported languages)**: Python (`#`) and Go, Java, Rust
+   and the JavaScript/TypeScript family (`//`) accept a standalone next-line directive naming one exact
    diagnostic ID and a reason. Use this only when **explicit human approval was granted beforehand**:
    the reason records that approval rather than proving safety, and reviewers must revisit it if the
    code's role changes. Block comments, wildcards, rule lists and missing reasons fail with

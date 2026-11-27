@@ -63,9 +63,9 @@ reported. Rule identity ownership is unique within each composed execution.
 
 The repository import policy prohibits runtime Python AST dependencies and
 language-owned analyzer composition. It also keeps concrete grammar dependencies
-(`tree_sitter_python`, `tree_sitter_go`, `tree_sitter_java`, `tree_sitter_javascript`
-and `tree_sitter_typescript`) out of shared analysis, parsing and rule modules;
-language plugins own their grammars. The implementation follows the approved
+(`tree_sitter_python`, `tree_sitter_go`, `tree_sitter_java`, `tree_sitter_javascript`,
+`tree_sitter_typescript` and `tree_sitter_rust`) out of shared analysis, parsing and
+rule modules; language plugins own their grammars. The implementation follows the approved
 decoupled language/rule design, and its inference limits remain review
 obligations. Policy enforcement does not authorize suppressions.
 
@@ -103,7 +103,10 @@ under `type.broad.encoding` extend recognition and retain round-trip rejection.
 JavaScript/TypeScript/TSX apply the same policy to native `JSON.stringify`, with
 recognized console, standard-stream and imported filesystem outputs. Go recognizes
 imported JSON Marshal/MarshalIndent results with explicit byte/error separation;
-Java recognizes selected imported Gson/Jackson serializer signatures. Scoped
+Java recognizes selected imported Gson/Jackson serializer signatures; Rust recognizes
+`serde_json` `to_string`/`to_string_pretty`/`to_vec`/`to_value` results reaching print
+macros, standard stream writers or `std::fs::write`, while encoder calls written inside
+macro invocations stay unrecognized because macro bodies are untyped token trees. Scoped
 instance outputs use language-owned receiver proof across all supported languages.
 See [encoding configuration](serialization-boundaries.md#configuring-encoding-apis)
 for exact signatures, output slots and conservative inference limits.
@@ -225,11 +228,11 @@ Approvals granted in other projects do not transfer here.
 | --- | --- |
 | `size.lines` / `size.statements` | Function token-bearing line span / statement count |
 | `size.complexity` / `size.nesting` | Decisions and nested control nodes |
-| `size.parameters` | Explicit parameter count including grouped Go names |
+| `size.parameters` | Explicit parameter count including grouped Go names; Rust `self` receivers are excluded |
 | `structure.guarded_projection` | Distinct guarded field projections in consecutive local statement/literal regions across all supported languages |
 | `type.annotation` | Recognized broad/bare Python annotations and forward annotations |
 | `type.signature` | Missing Python parameter/return annotations |
-| `type.broad` | Recognized Python typing markers and internal `json.dumps`/pydantic `dump_json`/`model_dump_json` erasure, JS/TS `JSON.stringify` erasure, recognized Go/Java serializer erasure, TS broad/empty types, Go empty interfaces/`any`, Java `Object`, unbounded wildcards and recognized raw collections |
+| `type.broad` | Recognized Python typing markers and internal `json.dumps`/pydantic `dump_json`/`model_dump_json` erasure, JS/TS `JSON.stringify` erasure, recognized Go/Java/`serde_json` serializer erasure, TS broad/empty types, Go empty interfaces/`any`, Java `Object`, unbounded wildcards and recognized raw collections, Rust `dyn Any` and `serde_json::Value` paths |
 | `type.nullable` | Aggregated optional or nullable properties per TypeScript/TSX type declaration and bare nullish fallbacks per innermost function body |
 | `type.union` | Non-nullish members per TypeScript/TSX union expression after removing `null` and `undefined` |
 | `type.boundary` | Recognized third-party outputs used without typed ingress conversion |
@@ -242,8 +245,8 @@ Approvals granted in other projects do not transfer here.
 | `test.deletion` | Changed-audit baseline comparison: deleted test-file baseline parsing, test declaration multisets, assertion counts against `removed_assertions`, and snapshot path globs |
 | `flow.swallow` | Wide catch/except handler or `.catch` callback whose subtree contains no re-throw |
 | `flow.fallback` | `??` chain whose operator count exceeds `max_chain` while every direct default is a bare non-nullish literal |
-| `type.assertion` | Python typing casts, TS assertions except `as const`, TS non-null assertions, Java reference casts |
-| `type.suppression` | Recognized suppression comments and Python no-type-check markers |
+| `type.assertion` | Python typing casts, TS assertions except `as const`, TS non-null assertions, Java reference casts, Rust pointer `as` casts and `std::mem::transmute`/`transmute_copy` call sites |
+| `type.suppression` | Recognized suppression comments, Python no-type-check markers and Rust `#[allow]`/`#[expect]` attributes (including `cfg_attr` forms) |
 | `imports.wildcard` | Python wildcard imports |
 | `architecture.owner` | Missing or overlapping configured file owners |
 | `architecture.structure` | Selected source modules outside their configured owning locations |

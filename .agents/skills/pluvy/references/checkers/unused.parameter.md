@@ -8,7 +8,8 @@ Reports declared parameters without resolved read usage.
 
 **Languages**: every analyzer.
 
-Python `self`/`cls`, JavaScript `this` and blank `_` bindings are not candidates.
+Python `self`/`cls`, JavaScript `this`, Go receivers, Rust `self` receivers, blank
+`_` bindings and Rust names prefixed with `_` (`_unused`) are not candidates.
 Positional arguments match by position, keyword-only arguments by name, and
 variadic slots separately. Methods linked by resolved inheritance share
 parameter-use evidence: a read in any implementation makes the corresponding
@@ -35,6 +36,17 @@ compatibility. Explicit unused parameters of public, protected and
 package-visible methods, annotated entry points and constructors remain checked
 when a body exists. Compact-constructor parameters are not synthesized into
 semantic declarations.
+
+#### Rust
+
+Closure parameters (`|a, b|`, including typed and pattern forms such as
+`|(a, b)|`) are declared parameters of the closure's own scope, so an unread
+closure parameter is reported like any other. `self`, `&self`, `&mut self` and
+`self: Box<Self>` receivers are never candidates. Names bound by `match`, `if let`
+and `for` patterns are local variables rather than parameters. Reads inside macro
+bodies (`println!("{}", value)`) count; a method called only inside a macro
+(`p.len()` in `println!`) leaves the receiver read resolved but records the
+member as uncertain rather than resolved.
 
 ## Configuration
 

@@ -1,8 +1,8 @@
 # Approved next-line diagnostic exceptions
 
-Python, Go, Java, JavaScript, JSX, TypeScript and TSX support a standalone line
-comment using the language's own marker: `#` for Python and `//` for Go, Java and
-the JavaScript family.
+Python, Go, Java, Rust, JavaScript, JSX, TypeScript and TSX support a standalone line
+comment using the language's own marker: `#` for Python and `//` for Go, Java, Rust
+and the JavaScript family.
 
 ```ts
 // pluvy: ignore-next-line type.broad -- Serialized test input.
@@ -27,6 +27,11 @@ type Payload any
 void handle(Object value) { consume(value); }
 ```
 
+```rust
+// pluvy: ignore-next-line type.broad -- Erased audit payload.
+fn erase(value: Box<dyn Any>) { consume(value); }
+```
+
 Use this only for an explicitly approved exception. The nonblank reason records
 human approval; it is not proof of safety. Reviewers must reconsider the exception
 when the code changes purpose. Independently of this mechanism, a shared set of
@@ -36,6 +41,9 @@ and `lint:ignore` are reported as `type.suppression` in every supported language
 `NOSONAR`, `CHECKSTYLE:OFF`, `noinspection` and the
 `@SuppressWarnings`/`@SuppressFBWarnings` annotations are Java-only detection,
 reported there by the Java comment and annotation policy path described below.
+Rust reports every `#[allow(...)]` and `#[expect(...)]` attribute, including
+`#![allow(...)]` crate-root and `#[cfg_attr(..., allow(...))]` forms, as
+`type.suppression` at the attribute, as foreign lint suppressions.
 
 The selector must be one exact diagnostic ID registered for the source's analyzer,
 including metric IDs such as `size.lines` rather than the `function_size` checker
@@ -52,7 +60,7 @@ only where diagnostics start; a nested encoder starting later needs its own
 comment. Blank lines and other comments are never skipped.
 
 Only actual parser comment nodes are considered. Strings and template-literal
-text cannot suppress anything. Trailing directives, block comments (Go, Java and
+text cannot suppress anything. Trailing directives, block comments (Go, Java, Rust and
 the JavaScript family `/* ... */`; Python has no block comment form), file-wide
 forms, missing reasons and malformed syntax produce `type.suppression`. A valid
 directive with no matching diagnostic on its target produces the same error.
@@ -88,8 +96,8 @@ Each consumer supplies that grammar's comment node types and line marker, and th
 shared implementation walks the syntax tree itself, so grammars with distinct
 line and block comment node types are filtered correctly. Application composition
 (`plugins/builtins.py`) binds Python `({"comment"}, "#")`, Go
-`({"comment"}, "//")`, Java `({"line_comment", "block_comment"}, "//")` and the
-JavaScript family `({"comment"}, "//")`. The JavaScript family uses the same
+`({"comment"}, "//")`, Java `({"line_comment", "block_comment"}, "//")`, Rust
+`({"line_comment"}, "//")` and the JavaScript family `({"comment"}, "//")`. The JavaScript family uses the same
 shared implementation, so the supported languages stay behaviorally identical by
 construction. Shared `suppressions.py` owns the concrete selector contract,
 syntax and registered-ID validation, usage validation and exact diagnostic
@@ -102,9 +110,9 @@ and import policies cover these modules without configuration changes.
 nested encoders, exact rule/path isolation, broad annotations, invalid selectors,
 blank/comment targets, parser literal isolation, stale directives, partial scope
 and CRLF/indentation for the JavaScript family, and the same acceptance,
-rejection, literal, stale and scope behavior for Python, Go and Java, including
+rejection, literal, stale and scope behavior for Python, Go, Rust and Java, including
 block-comment rejection, per-language registered-rule selection and the Java
 foreign-marker reason case. CLI regressions in `tests/test_cli.py` cover
 additions, removals and replacements in both changed modes plus disk/index
-isolation for the JavaScript family, the full Python matrix and sampled Go and
-Java operations.
+isolation for the JavaScript family, the full Python matrix and sampled Go,
+Java and Rust operations.

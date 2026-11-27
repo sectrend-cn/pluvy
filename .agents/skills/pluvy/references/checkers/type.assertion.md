@@ -6,7 +6,7 @@ Reports unchecked type assertions and casts.
 
 **Severity**: error.
 
-**Languages**: Python, Java, TypeScript and TSX; Go and JavaScript do not
+**Languages**: Python, Java, Rust, TypeScript and TSX; Go and JavaScript do not
 register this diagnostic.
 
 Each language exposes a different set of forms:
@@ -16,6 +16,7 @@ Each language exposes a different set of forms:
 | TypeScript | `as` assertions except `as const`, non-null assertions, and angle-bracket assertions written `<T>value`, such as `<number>value`. |
 | TSX | `as` assertions except `as const`, and non-null assertions. The angle-bracket form is JSX syntax in TSX files, so it is not recognized there and produces no `type.assertion` finding. |
 | Java | reference casts such as `(String) value`; primitive numeric and boolean casts are permitted. |
+| Rust | `as` casts whose target is a pointer type (`value as *const u8`, `value as *mut T`), and call sites of `std::mem::transmute`, `std::mem::transmute_copy` and their `core::mem` spellings, including turbofish forms and explicit `use std::mem::transmute` bindings. Primitive `as` conversions (`n as usize`, `n as f64`) and a locally declared function that happens to be named `transmute` are not reported. |
 
 #### Python
 

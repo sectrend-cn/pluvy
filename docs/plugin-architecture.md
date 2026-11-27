@@ -59,6 +59,21 @@ must return an empty tuple when there are no bases. Java's checked scope and
 resolution limits follow the shared per-checker coverage in
 [checker configuration](checker-configuration.md).
 
+Rust follows the same composition under `languages/rust/`. Its semantic adapter
+resolves `self` receivers and associated functions against the `impl` type that
+declares them, spells a bare `Self` result or parameter as that impl type, binds
+pattern introducers (`let`, `for`, `if let`, `match` arms, closures) as lexical
+declarations, and treats fields of `#[derive]` items and fields bound by struct
+patterns as read. Macro bodies stay untyped token trees: a member token written
+after `.` or `::` inside `println!`-style invocations is recorded as an unresolved
+member read so same-named members are not reported, but encoder calls written
+inside macros are not recognized. `module_names` is the file path, as in Go, so
+`use crate::...` paths do not link across selected snapshots; `exported` keeps
+`pub`/`pub(crate)` items, attributed items, trait impl methods and root `fn main`
+outside `lib.rs`, and treats `_`-prefixed names as intentionally unused, matching
+rustc's own dead-code conventions. Rust registers no failure-flow rule because it
+has no exception handlers.
+
 ## Shared alias and output analysis
 
 `semantics/aliases.py` owns stable callable/module alias resolution and constructor
@@ -96,20 +111,25 @@ over a configured library-input exemption. Grammar/API interpretation lives in
 `languages/`; shared semantic code imports no concrete language or grammar and
 contains no language-name dispatch.
 
-Application composition supplies Python, Go, Java and JavaScript adapters. Their
+Application composition supplies Python, Go, Java, Rust and JavaScript adapters. Their
 type-rule objects receive an `EncodingRule` through their constructor
 and retain ownership of their combined `type.broad` diagnostics; JavaScript
 registers that rule directly. This keeps diagnostic ownership unique. Custom
-construction of `PythonTypeRule`, `GoTypeRule`, `JavaTypeRule` or
+construction of `PythonTypeRule`, `GoTypeRule`, `JavaTypeRule`, `RustTypeRule` or
 `TypeScriptTypeRule` must supply the encoding rule explicitly. They reuse the
 session's existing context and boundary index.
 
 Current serializer adapters cover Python `json.dumps` plus pydantic
 `dump_json`/`model_dump_json` member names, JavaScript/TypeScript/TSX
-`JSON.stringify`, imported Go JSON Marshal/MarshalIndent and selected imported
-Gson/Jackson Java serializers. Exact scoped instance outputs are available in all
-registered languages. Java interprets invocation nodes and functional-interface
-fields; Go supplies the proven first payload binding of a byte/error result.
+`JSON.stringify`, imported Go JSON Marshal/MarshalIndent, selected imported
+Gson/Jackson Java serializers and Rust `serde_json` `to_string`/`to_string_pretty`/
+`to_vec`/`to_value` paths (spelled through `use` aliases or directly). Exact scoped
+instance outputs are available in all registered languages. Java interprets
+invocation nodes and functional-interface fields; Go supplies the proven first
+payload binding of a byte/error result; Rust spells qualified paths through
+`RustPathNames` and treats `println!`/`print!`/`eprintln!`/`eprint!` arguments and
+standard stream, `Write` and `std::fs::write` payload slots as terminal outputs,
+following a carrier through `?`, `await` and borrows.
 Shared flow checks that binding's every read and leaves sibling error results
 independent. Exact supported signatures and conservative limits are documented in
 [Serialization boundaries](serialization-boundaries.md#source-owned-instance-output-callbacks).
@@ -123,7 +143,7 @@ binding identity, candidate evidence and consecutive-region clustering.
 supplies its predicate and construction interpretation through `ProjectionSyntax`.
 Language code cannot import the projection rule implementation; shared matching
 imports no language implementation and selects no language identity. Built-in
-composition requires this diagnostic for Python, Go, Java, JS, TS and TSX, and a
+composition requires this diagnostic for Python, Go, Java, JS, TS, TSX and Rust, and a
 new language must supply equivalent adapters and behavioral tests before claiming
 coverage. Exact syntax coverage and conservative limits are documented in
 [the guarded projection checker reference](../.agents/skills/pluvy/references/checkers/structure.guarded_projection.md).
@@ -155,7 +175,8 @@ composition.
 `plugins/builtins.py` exposes `builtin_deletion_gate()`, symmetric with
 `builtin_registry()`. It iterates `builtin_languages()`, attaches each plugin's
 parser, and selects the matching `TestSyntax`; TypeScript and TSX reuse
-`JavaScriptTestSyntax`. The private bindings container implements
+`JavaScriptTestSyntax`, and Rust binds `RustTestSyntax`, whose candidates are
+`#[test]` (and `*::test`) functions whose file matches the shared test paths. The private bindings container implements
 `BaselineParsing`. Gate bindings are fixed to the built-in language set: a custom
 `AnalyzerRegistry` passed to `main(..., analyzers=...)` does not participate in
 gate composition, so a deleted file in a language outside that set is selected

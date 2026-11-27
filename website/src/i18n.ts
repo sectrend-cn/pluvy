@@ -4,7 +4,7 @@ const englishLanding = {
   hero: {
     lead: 'Agent-written code,',
     emphasis: 'checked by Pluvy.',
-    description: 'Agents can make a task look done by loosening types, suppressing diagnostics, or deleting tests. Pluvy checks every change in Python, Go, Java, JavaScript, and TypeScript against your committed policy—blocking shortcuts before commit or merge.',
+    description: 'Agents can make a task look done by loosening types, suppressing diagnostics, or deleting tests. Pluvy checks every change in Python, Go, Java, JavaScript, TypeScript, and Rust against your committed policy—blocking shortcuts before commit or merge.',
     getStarted: 'Get started',
     viewGithub: 'View on GitHub',
     install: 'Install with uv',
@@ -35,7 +35,7 @@ export const landingContent: Record<Language, LandingContent> = {
     hero: {
       lead: 'Agent 写的代码，',
       emphasis: '交给 Pluvy 检查。',
-      description: 'Agent 可能放宽类型、压制告警或删掉测试，让任务看起来已经完成。Pluvy 按仓库内提交的策略检查 Python、Go、Java、JavaScript 和 TypeScript 改动，在提交或合并前拦下这些捷径。',
+      description: 'Agent 可能放宽类型、压制告警或删掉测试，让任务看起来已经完成。Pluvy 按仓库内提交的策略检查 Python、Go、Java、JavaScript、TypeScript 和 Rust 改动，在提交或合并前拦下这些捷径。',
       getStarted: '开始使用',
       viewGithub: '查看 GitHub',
       install: '使用 uv 安装',

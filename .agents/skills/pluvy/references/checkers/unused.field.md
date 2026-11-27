@@ -20,6 +20,7 @@ declared fields treated as consumed rather than reported as write-only.
 | Language | Field rules |
 | --- | --- |
 | Java | Java implicit record fields and accessors are not synthesized into semantic declarations. |
+| Rust | Every field of a `#[derive(...)]` struct or enum is treated as read and written by the generated implementations, and fields bound by struct patterns (`let Point { x, .. } = point`, including closure and function parameter patterns) count as reads of the struct's declared fields. Tuple-struct and enum-variant fields have no declared name and are not semantic fields. `self.field` reads resolve through the `impl` type, including associated functions returning `Self`; a bare `Self` in a trait is not resolved, and `pub` fields never read in the selected snapshots remain candidates, as in Go and Java. |
 
 **Options**: None beyond `enabled` (boolean, default `true`).
 

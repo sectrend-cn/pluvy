@@ -33,6 +33,19 @@ metrics count branches, loops including enhanced `for`, catches, non-default
 switch labels, ternaries and short-circuit operators, with nested lambdas
 measured independently.
 
+#### Rust
+
+Rust measures functions and closures; `self`, `&self` and `&mut self` receivers
+do not consume the argument budget, and a pattern parameter such as `(a, b): (i32,
+i32)` counts once. Complexity counts `if`/`else if` and `if let` expressions, `for`,
+`while` and `loop` expressions, each `match` arm, the `?` operator and
+short-circuit operators; `else if` chains nest one level deeper, as in Java.
+Statements include `let`, `const` and `static` declarations, expression statements,
+and tail expressions written in statement position (the value of a block used as a
+function or closure body); expressions inside a value-position block such as
+`let x = unsafe { a + b };` are not counted. Nested closures and nested items are
+measured independently.
+
 ## Configuration
 
 **Options**: `enabled` (boolean, default `true`); `lines` (integer, at least 1,
