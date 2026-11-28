@@ -98,19 +98,23 @@ class SemanticIndex:
         return symbol
 
     def _declare(self, node: Node, scope: int) -> None:
-        """Declare one node's bindings and record the region that follows them."""
-        self._regions[node.id] = self._declare_region(node, scope)
-
-    def _declare_region(self, node: Node, scope: int) -> int:
-        """Declare one node's subtree and return the region its later siblings inherit."""
+        """Declare one node's subtree and record the region its later siblings inherit."""
         scope = self._binding_scopes.get(node.id, scope)
         self.locations[node.id] = scope
         own = self._owned_scope(node, scope)
         if own != scope:
             self._link_exterior(node, scope)
         region = self._binding_region(node, own)
-        current = self._declare_children(node, own)
+        current = own
+        for child in node.named_children:
+            self._declare(child, own if self.syntax.hoisted(child) else current)
+            if self.syntax.sequential_scope(child):
+                current = self._regions[child.id]
         self._fields(node, own)
+        self._regions[node.id] = self._following_region(own, scope, region, current)
+
+    def _following_region(self, own: int, scope: int, region: int, current: int) -> int:
+        """Choose the region a declared node hands to its later siblings."""
         if own != scope:
             return scope
         return region if region != own else current
@@ -130,15 +134,6 @@ class SemanticIndex:
         """Evaluate the values a scope owns before its own bindings exist."""
         for exterior in self.syntax.scope_exterior(node):
             self._binding_scopes[exterior.id] = scope
-
-    def _declare_children(self, node: Node, own: int) -> int:
-        """Declare a node's children in evaluation order and return the last region."""
-        current = own
-        for child in node.named_children:
-            self._declare(child, own if self.syntax.hoisted(child) else current)
-            if self.syntax.sequential_scope(child):
-                current = self._regions[child.id]
-        return current
 
     def _binding_region(self, node: Node, scope: int) -> int:
         """Open the region a sequential node's own bindings govern."""
