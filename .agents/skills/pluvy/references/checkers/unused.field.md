@@ -27,16 +27,26 @@ are unused.
 #### Rust
 
 Declared fields are collected from `struct` and `union` (`union_item`)
-definitions. Tuple-struct fields have no declared name and are not semantic
-fields; struct-style enum variants have named fields, but enum-variant fields are
-not collected as semantic fields either. Every field of a `#[derive(...)]` item
-(including `#[cfg_attr(..., derive(...))]` forms) is treated as read and written
-by the generated implementations, and fields bound by struct patterns (`let Point
-{ x, .. } = point`, including closure and function parameter patterns) count as
-reads of the struct's declared fields. `self.field` reads resolve through the
-`impl` type, including associated functions returning `Self` and nested `Self`
-annotations such as `&Self`; a bare `Self` in a trait is not resolved, and `pub`
-fields never read in the selected snapshots remain candidates, as in Go and Java.
+definitions; `const` and `static` items in any scope (file root, inline `mod`,
+`impl` or function body) are never field candidates. Tuple-struct fields have no
+declared name and are not semantic fields; struct-style enum variants have named
+fields, but enum-variant fields are not collected as semantic fields either.
+Every field of a `#[derive(...)]` item (including single-level
+`#[cfg_attr(..., derive(...))]` forms; nested `cfg_attr` attributes are not
+expanded recursively) is treated as read and written by the generated
+implementations, and in files declaring an external submodule (`mod child;`) all
+declared `struct` and `union` fields (including `pub`) are treated as consumed.
+In struct patterns (`let Point { x, .. } = point` or `match` arms, including
+closure and function parameter patterns), every named field whose subpattern is
+not a bare wildcard (`_`) counts as a read—concrete, nested and binding patterns
+such as `v: 0`, `v: Some(_)`, `v @ x` and shorthand `v` all count as reads,
+while `v: _` and fields omitted via `..` do not. `self.field` reads resolve
+through the `impl` type, including associated functions returning `Self` and
+nested `Self` annotations such as `&Self`, `&mut Self`, `Option<Self>` or
+`Box<Self>` when the outer type is not declared in the same file (a locally
+declared outer type such as `Wrap<Self>` keeps `Wrap` as the field owner); a bare
+`Self` in a trait is not resolved, and `pub` fields never read in the selected
+snapshots remain candidates, as in Go and Java.
 
 ## Configuration
 

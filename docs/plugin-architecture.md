@@ -62,26 +62,38 @@ resolution limits follow the shared per-checker coverage in
 Rust follows the same composition under `languages/rust/`. Its semantic adapter
 attaches only directly declared methods to an `impl` type, resolves `self` receivers
 and associated functions (including `Self::new()`) against that `impl` type, replaces
-`Self` (including nested annotations such as `&Self`) with that impl type, binds
+`Self` (including nested annotations such as `&Self`, `&mut Self`, `Option<Self>`
+and `Box<Self>` when the outer type is not declared in the same file, while a
+locally declared outer type such as `Wrap<Self>` keeps `Wrap` as field owner), binds
 pattern introducers (`let`, `for`, `while`, `loop`, `if let`, `match` arms, closures)
-as lexical declarations, and treats fields of `#[derive]` items (including
-`#[cfg_attr(..., derive(...))]`) and fields bound by struct patterns as read. Macro
-bodies stay untyped token trees: a member token written after `.` or `::` inside
-`println!`-style invocations is recorded as an unresolved member read so same-named
-members are not reported, but encoder calls written inside macros are not recognized.
-`package()` returns the file path (following Python's precedent rather than Go's), and
-`module_names` uses the extension-stripped file path, so `use crate::...` and
-`super::...` paths do not link across separate snapshots. Within a single file,
-`crate::`, file-root `self::`, inline `mod` `super::`/`self::` paths and
-`use super::name`/`use crate::name` bindings resolve to their corresponding scopes;
-the final-segment exemption applies only to keyword-rooted paths that cannot be
-resolved within the file (such as a file-root `super::name` referencing a parent
-module in another file), acting conservatively by name across the entire file, and
-files declaring an external submodule (`mod child;`) treat their private items as
-potentially used by descendant modules. `exported` keeps `pub`/`pub(crate)` items, attributed items, trait impl
-methods and root `fn main` outside `lib.rs`, while `implicit_use()` exempts
-`_`-prefixed names, matching rustc's own dead-code conventions. Rust registers no
-failure-flow rule because it has no exception handlers.
+as lexical declarations, treats `const_item`/`static_item` in any scope as
+non-fields, and treats fields of `#[derive]` items (including single-level
+`#[cfg_attr(..., derive(...))]`) and non-wildcard struct pattern bindings as read.
+Macro bodies stay untyped token trees: a member token written after `.` or `::`
+inside `println!`-style invocations is recorded as an unresolved member read so
+same-named members are not reported, but encoder calls written inside macros are not
+recognized. `package()` returns the file path (following Python's precedent rather
+than Go's), and `module_names` uses the extension-stripped file path, so
+`use crate::...` and `super::...` paths do not link across separate snapshots. Within
+a single file, inline `mod` blocks are owned scopes (so an unresolved same-named
+member read defers members inside them, as in types), and `crate::`, file-root
+`self::`, inline `mod` `super::`/`self::` paths (including repeated `super::` and
+`mod_item.body` lookups) and `use super::name`/`use crate::name` bindings (including
+groups and aliases) resolve directly into call resolution so downstream checks such
+as `unused.return` match bare calls; the final-segment exemption applies only to
+keyword-rooted paths that cannot be resolved within the file (such as a file-root
+`super::name` referencing a parent module in another file), acting conservatively by
+name across the entire file without producing `unused.return`. Files declaring an
+external submodule (`mod child;`) exempt private functions and methods declared
+directly at file level or inside inline `mod`/`impl`/`trait` bodies as well as all
+`struct`/`union` fields (including `pub`), without exempting nested functions or
+named closures inside function bodies. `use` tree expansion and module evidence are
+cached once per snapshot, and the adapter holds context via weak references so it
+never retains snapshots across runs. `exported` keeps `pub`/`pub(crate)` items,
+attributed items, trait impl methods and root `fn main` outside `lib.rs`, while
+`implicit_use()` exempts `_`-prefixed names, matching rustc's own dead-code
+conventions. Rust registers no failure-flow rule because it has no exception
+handlers.
 
 ## Shared alias and output analysis
 
@@ -138,11 +150,15 @@ Rust does not recognize instance outputs. Java interprets
 invocation nodes and functional-interface fields; Go supplies the proven first
 payload binding of a byte/error result; Rust spells qualified paths through
 `RustPathNames` and treats unshadowed `println!`/`print!`/`eprintln!`/`eprint!`
-arguments (including inline format captures), receiver-proven standard stream and
-`std::fs::File::create` writers, and `std::fs::write` payload slots as terminal
-outputs, following a carrier directly through `?`, `await` and borrows without
-treating arbitrary `Write` calls, memory buffers, literal containers or derived
-values as outputs.
+arguments (including inline format captures and explicit named arguments),
+receiver-proven `std::io::stdout()`/`stderr()` and `std::fs::File::create`
+writers (including single-assignment locals, `(&mut io::stdout()).write_all`,
+and `std::io::Write::write_all`/`write` with a proven receiver argument), and
+`std::fs::write` payload slots as terminal outputs, following a carrier directly
+through `?`, `.await`, zero-argument `.unwrap()`, single-argument `.expect(...)`,
+borrows, parentheses and `as` conversions without treating arbitrary `Write`
+calls, memory buffers, `OpenOptions`, `tokio::fs::*`, literal containers or
+derived values as outputs.
 Shared flow checks that binding's every read and leaves sibling error results
 independent. Exact supported signatures and conservative limits are documented in
 [Serialization boundaries](serialization-boundaries.md#source-owned-instance-output-callbacks).

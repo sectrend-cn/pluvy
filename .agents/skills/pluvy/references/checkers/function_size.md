@@ -37,17 +37,20 @@ measured independently.
 
 Rust measures functions and closures; `self` receivers (including `self`, `&self`,
 `&mut self` and typed receivers such as `self: Box<Self>`) do not consume the
-argument budget, comments inside a parameter list are not counted, and a pattern
-parameter such as `(a, b): (i32, i32)` counts once. Complexity counts
+argument budget, comments inside a parameter list are not counted, and each
+top-level parameter pattern counts once (for example `(a, b): (i32, i32)` counts
+as one and `|(a, b), (c, d)|` counts as two). Complexity counts
 `if`/`else if` and `if let` expressions, `for`, `while` and `loop` expressions,
 each `match` arm, the `?` operator and short-circuit operators; `else if` chains
 nest one level deeper, as in Java. Statements include `let`, `const` and `static`
-declarations, expression statements, and tail expressions written in statement
-position (the value of a block used as a function or closure body); a `let`
-binding with a block-valued initializer such as `let x = if cond { a } else { b };`
-or `let x = unsafe { a + b };` counts as one statement rather than also counting
-expressions inside the value-position block. Nested closures and nested items are
-measured independently.
+declarations, expression statements (including semicolon-free control expressions
+such as `if true {}` in statement position), and tail expressions written in
+statement position (the value of a block used as a function or closure body); a
+`let` binding with a single-value block initializer such as
+`let x = if cond { a } else { b };` or `let x = unsafe { a + b };` counts as one
+statement, whereas statements inside a multi-statement value block such as
+`let x = { one(); two(); 3 };` are still counted (excluding only its tail value).
+Nested closures and nested items are measured independently.
 
 ## Configuration
 

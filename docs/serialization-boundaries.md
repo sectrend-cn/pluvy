@@ -147,9 +147,13 @@ resolved; member tokens after `.` or `::` inside macro bodies are treated as
 unresolved reads, trait `impl` blocks do not share parameter-read evidence across
 implementations, and `#[derive]` items (including `#[cfg_attr(..., derive(...))]`)
 and struct patterns count as field reads. In `third_party_modules`, configuring a
-crate root (such as `vendor_api`) classifies direct crate-qualified paths anywhere
-in the file (`vendor_api::Client::fetch()`), whereas configuring a full item path
-(such as `vendor_api::Client`) requires an explicit `use`.
+crate root (such as `vendor_api`) classifies only direct crate-qualified paths
+anywhere in the file (`vendor_api::Client::fetch()` or
+`::vendor_api::Client::fetch()`) when no local `mod` of the same name shadows
+it—names imported via `use vendor_api::Client` are not classified under a
+crate-root entry; configuring a full item path (such as `vendor_api::Client`)
+classifies only explicitly `use`-imported names (including aliases and groups)
+and does not classify direct paths.
 
 ## Serialization and output boundaries
 
@@ -263,26 +267,37 @@ consume(body); // reported by type.broad
   `to_vec` and `to_value` (encoders) and `from_str`, `from_slice`, `from_value` and
   `from_reader` (decoders), spelled through explicit `use` bindings, `use ... as`
   aliases, `self as` aliases or written directly on the `serde_json` crate path
-  (including leading `::` paths). A locally declared `mod serde_json` is not treated
-  as the external crate. Each returns a single `Result`, so the carrier is the bound
-  value behind `?`. `to_writer` and `impl Serialize::serialize` methods are not
-  classified.
+  (including leading `::` paths). A locally declared `mod serde_json` shadows the
+  external crate across direct paths, `use ...::name` and `use ... as` aliases.
+  Each returns a single `Result`, so the carrier is the bound value behind `?`,
+  zero-argument `.unwrap()` or single-argument `.expect(...)`. `to_writer` and
+  `impl Serialize::serialize` methods are not classified.
 - **Recognized outputs**: `println!`, `print!`, `eprintln!` and `eprint!` arguments
-  (including inline format captures such as `println!("{printed}")`, unless a local
-  `macro_rules!` of the same name shadows the macro in the file);
-  `std::io::stdout()` / `std::io::stderr()` (`lock()` optional) `write_all`, `write`
-  and `writeln` payload argument `0`; `std::fs::write` payload argument `1`; and
-  `std::fs::File::create(...)` (including `File::create("event.json")?.write_all(...)`)
-  `write_all` / `write` payload argument `0`. Standard stream and file outputs
-  require receiver proof: `std::io::Write::write_all` by method or trait name and
-  argument position alone is not accepted, and memory buffers such as
-  `&mut Vec::new()` are not outputs. `write!`, `dbg!`, `format!` and arbitrary
-  writers do not establish egress by name alone.
+  (including inline format captures `{name}`, `{name:?}`, `{name:spec}` and
+  explicit named arguments such as `println!("{p}", p = payload)` within the
+  binding's own function; `{{`/`}}` escapes do not capture, `{payload_more}` does
+  not match `payload`, and a local `macro_rules!` of the same name shadows the
+  macro in the file); `std::io::stdout()` / `std::io::stderr()` (optionally
+  `.lock()`, parenthesized/borrowed as `(&mut io::stdout()).write_all(...)`, or
+  held in a single-assignment local) `write_all` and `write` payload argument `0`;
+  `std::io::Write::write_all` / `write` when argument `0` (after unwrapping `&` /
+  `&mut`) is a proven `stdout()` / `stderr()` receiver (optionally `.lock()`);
+  `std::fs::write` payload argument `1`; and `std::fs::File::create(...)`
+  (including `?`, `.unwrap()` / `.expect(...)` chains such as
+  `File::create("event.json")?.write_all(...)` or
+  `File::create("event.json").unwrap().write_all(...)`, and single-assignment
+  local handles) `write_all` / `write` payload argument `0`. A local `mod std`
+  shadows `io::stdout()`/`stderr()` across direct paths, `use ...::name` and
+  `use ... as` aliases. Memory buffers (`&mut Vec::new()`), arbitrary `Write`
+  calls without receiver proof, `OpenOptions::new()...open(...)`, `tokio::fs::*`,
+  `write!`, `dbg!` and `format!` do not establish egress.
 - **Direct-flow limits**: an encoded value is exempt only when the value itself
   reaches a recognized output or permitted third-party input directly (or through
-  a single-assignment `let`, `?`, `.await` or borrow `&`). Wrapping an encoding in
-  a struct, tuple or array literal (`Envelope { body: wrapped }`) does not prove
-  container forwarding, and derived values (`text.len()`, `text.as_bytes()`) do not
+  a single-assignment `let`, `?`, `.await`, zero-argument `.unwrap()`,
+  single-argument `.expect(...)`, borrows `&`/`&mut`, parentheses or `as`
+  conversions). Wrapping an encoding in a struct, tuple or array literal
+  (`Envelope { body: wrapped }`) does not prove container forwarding, and derived
+  values (`text.len()`, `text.as_bytes()`, `to_string(&u).unwrap().len()`) do not
   exempt the carrier—use `serde_json::to_vec` with `stdout().write_all(&bytes)`
   rather than `to_string` with `write_all(text.as_bytes())`.
 
@@ -367,9 +382,14 @@ configuration validation even when `type.broad` is disabled.
 This configuration applies uniformly across Python, Go, Java, Rust, JavaScript,
 JSX, TypeScript and TSX. Exact qualified API names do not resolve arbitrary instance
 methods, computed members or dynamic imports without import evidence; Rust macro
-outputs such as `vendor::publish!("{}", payload)` are matched by their path with
-zero-based top-level comma-separated `arguments` (skipping only a leading format
-string literal when present). Decoder
+outputs are matched by their path with zero-based top-level comma-separated
+`arguments`, skipping a leading string literal when it is a format string (always
+for built-in print macros, and for other configured macros only when that leading
+string contains `{`—so `vendor::publish!("{}", payload)` places `payload` at `0`,
+`vendor::publish!("tag", payload)` places `"tag"` at `0` and `payload` at `1`,
+and `vendor::publish!(payload)` places `payload` at `0`), and the configured slot
+must receive the encoded value itself rather than a derived expression such as
+`payload.len()`. Decoder
 rejection always takes precedence over both `outputs` declarations and
 `third_party_modules` input exemptions, and encoding settings never exempt
 broad annotations (`Any`, `any`), casts or unconverted library return values.

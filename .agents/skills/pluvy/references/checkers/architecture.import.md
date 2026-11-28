@@ -23,7 +23,9 @@ aliases still need language-aware review.
 
 `use` declarations expand to canonical `::`-separated paths: `use vendor::api::Client;`
 yields `vendor::api::Client`, `use vendor::{a, b};` yields `vendor::a` and
-`vendor::b`, `use vendor::*;` and `use vendor::{*};` both yield `vendor::*`,
+`vendor::b`, bare `use {a::B, c};` lists expand to `a::B` and `c`, nested brace
+forms such as `use vendor::{{Client}};` normalize to `vendor::Client`,
+`use vendor::*;` and `use vendor::{*};` both yield `vendor::*`,
 `use x as y;` keeps the path `x`, nested lists and `self` keep their full path,
 and `extern crate name;` yields `name`. Leading `::` prefixes (`use ::vendor::Client`),
 whitespace around `::` (`use vendor :: Client`) and comments inside use lists are

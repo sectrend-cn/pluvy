@@ -250,10 +250,12 @@ Key differences:
 - Rust `#[allow(...)]` and `#[expect(...)]` attributes, including `cfg_attr` forms
   applying them, report `type.suppression` in every supported position (item, field,
   module or crate root), as Java's `@SuppressWarnings` does.
-- Rust test candidates are `#[test]` functions (and attributes ending in `::test`,
-  such as `#[tokio::test]`) in files matching the test paths; inline `#[cfg(test)]`
-  modules under `src/` are only checked when `src/*` is added to
-  `test.integrity.paths`. `#[should_panic]` counts as the test's assertion.
+- Rust test candidates are `#[test]` functions, attributes ending in `::test`
+  (such as `#[tokio::test]`) and single-level `cfg_attr` attributes applying one
+  (such as `#[cfg_attr(test, tokio::test)]`) in files matching the test paths;
+  inline `#[cfg(test)]` modules under `src/` are only checked when `src/*` is
+  added to `test.integrity.paths`. `#[should_panic]` counts as the test's
+  assertion.
 - One Python annotation can report twice: `typing.Any` triggers both
   `type.annotation` and `type.broad`.
 

@@ -37,23 +37,30 @@ bindings.
 A `serde_json::Value` path (fully qualified or explicitly imported, including
 aliases such as `use serde_json::Value as Json`) receives the dictionary-carrier
 exception when every read supplies an argument to a configured library, whereas a
-`Value` or
-`Json` returned from a configured library (for example `Client::fetch::<Json>()`)
-or received as a callback parameter still requires typed ingress conversion and
-reports `type.boundary` if left unconverted. In `third_party_modules`, the
-leading segment of any `::` path in the file binds as a crate root, so
-configuring a crate root (`"vendor_api"`) classifies direct crate-qualified calls
-(`vendor_api::Client::fetch()`) without a `use` declaration, while configuring a
-full item path (`"vendor_api::Client"`) requires an explicit `use`. Typed ingress
-is recognized for turbofish `generic_function` calls (`decode::<User>(&input)`,
+`Value` or `Json` returned from a configured library (for example
+`Client::fetch::<Json>()`) or received as a callback parameter still requires
+typed ingress conversion and reports both `type.boundary` and `type.broad` if
+left unconverted (whether aliased or fully qualified). In `third_party_modules`,
+configuring a crate root (`"vendor_api"`) classifies only direct crate-qualified
+paths anywhere in the file (`vendor_api::Client::fetch()` or
+`::vendor_api::Client::fetch()`, across any scope), provided no local
+`mod vendor_api` exists in the file; names brought into scope via
+`use vendor_api::Client` are not classified under a crate-root entry because
+matching is exact. Configuring a full item path (`"vendor_api::Client"`)
+classifies only names imported through an explicit `use` declaration (including
+aliases and grouped `use` lists); direct crate paths and sibling items
+(`vendor_api::Other::fetch()`) are not classified. A locally declared `mod` of
+the same name shadows the external crate across direct paths, `use ...::name` and
+`use ... as` aliases. Typed ingress is recognized along single-assignment
+dataflow for turbofish `generic_function` calls (`decode::<User>(&raw)`,
 `raw.parse::<User>()`, including parenthesized receivers such as
-`(raw).parse::<User>()`) and calls whose local target returns a concrete
-non-`dyn Any`/`Value` type; built-in converters include `to_string`, `to_owned`,
-`into`, `try_into`, `parse`, `String::from`, `String::from_utf8`,
-`str::from_utf8` and the primitive `::from` conversions. When a raw third-party
-result is bound by a `let` declaration without conversion, `type.boundary` is
-reported at the `let` binding declaration rather than at later uses of that
-local.
+`(raw).parse::<User>()` and `(raw).to_string()`) and calls whose local target
+returns a concrete non-`dyn Any`/`Value` type; built-in converters include
+`to_string`, `to_owned`, `into`, `try_into`, `parse`, `String::from`,
+`String::from_utf8`, `str::from_utf8` and the primitive `::from` conversions.
+When a raw third-party result is bound by a `let` declaration without conversion,
+`type.boundary` is reported at the `let` binding declaration rather than at later
+uses of that local.
 
 ## Configuration
 

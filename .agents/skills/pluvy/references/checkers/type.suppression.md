@@ -17,7 +17,7 @@ are language-specific:
 | Language | Markers |
 | --- | --- |
 | Java | `NOSONAR`, `CHECKSTYLE:OFF`, `noinspection` and the `@SuppressWarnings`/`@SuppressFBWarnings` annotations. |
-| Rust | every `#[allow(...)]` and `#[expect(...)]` attribute, including `#![allow(...)]` crate-root forms and `#[cfg_attr(..., allow(...))]` / `#[cfg_attr(..., expect(...))]` attributes that apply `allow` or `expect`, reported at the attribute regardless of the lint named. `#[derive]`, `#[deny]`, `#[warn]`, `#[cfg(...)]` and `cfg_attr` predicates such as `#[cfg_attr(allow, derive(Clone))]` are not suppressions. |
+| Rust | every `#[allow(...)]` and `#[expect(...)]` attribute, including `#![allow(...)]` crate-root forms and single-level `#[cfg_attr(..., allow(...))]` / `#[cfg_attr(..., expect(...))]` attributes that apply `allow` or `expect`, reported at the attribute regardless of the lint named. `#[derive]`, `#[deny]`, `#[warn]`, `#[cfg(...)]`, `cfg_attr` predicates such as `#[cfg_attr(allow, derive(Clone))]` and nested `#[cfg_attr(..., cfg_attr(...))]` attributes (not expanded recursively) are not suppressions. |
 
 The only allowed form is a standalone next-line comment using the language's own
 line marker (`#` in Python, `//` in Go, Java, Rust and the JavaScript family) naming one

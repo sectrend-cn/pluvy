@@ -40,18 +40,23 @@ and are never candidates. Only an unannotated, non-`pub` free function, inherent
 `impl` method or named closure bound by a single `let` without a resolved
 reference is a candidate. Inherent `impl` blocks attach only their directly
 declared methods to the type; associated paths such as `Self::new()` and
-`Point::new()`, method calls (`point.read()`), `Self` return values and nested
-`Self` annotations (such as `&Self`) resolve through the `impl` type. Within a
+`Point::new()`, method calls (`point.read()`), free generic function turbofish
+calls (`decode::<User>(input)`), `Self` return values and nested `Self`
+annotations (such as `&Self`) resolve through their declaring target. Within a
 single file, `crate::`, file-root `self::`, inline `mod` `super::`/`self::`
-paths and `use super::name`/`use crate::name` bindings resolve to their target
-scopes; the final-segment exemption applies only to keyword-rooted paths that
-cannot be resolved within the file (such as a file-root `super::name`
-referencing a parent module in another file), acting conservatively by name
-across the entire file. Files declaring an external submodule (`mod child;`) treat their
-private items as potentially used by descendant modules and do not report them,
-while cross-file `use crate::...` or `super::...` references do not link across
-separate snapshots. Methods whose only call sites appear inside macro bodies are
-recorded as uncertain rather than resolved.
+paths (including repeated `super::`, with `self::h()` targeting that inline
+module's own `h`) and `use super::name`/`use crate::name` bindings (including
+groups and aliases) resolve directly to their target declarations so downstream
+rules such as `unused.return` match bare calls; the final-segment exemption
+applies only to keyword-rooted paths that cannot be resolved within the file
+(such as a file-root `super::name` referencing a parent module in another file),
+acting conservatively by name across the entire file without producing
+`unused.return`. Files declaring an external submodule (`mod child;`) exempt
+private functions and methods declared directly at file level or inside inline
+`mod`/`impl`/`trait` bodies, while nested functions and named closures inside
+function bodies remain candidates; cross-file `use crate::...` or `super::...`
+references do not link across separate snapshots. Methods whose only call sites
+appear inside macro bodies are recorded as uncertain rather than resolved.
 
 ## Configuration
 
