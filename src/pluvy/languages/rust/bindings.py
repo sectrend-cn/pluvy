@@ -40,7 +40,7 @@ def _visible_binding(node: Node, name: str, values: ImportValues) -> Node | None
             return found
         if current.type == "mod_item":
             return None
-        if current.type != "let_chain":
+        if current.type not in {"let_chain", "match_pattern"}:
             point = current
         current = current.parent
     return None
@@ -50,7 +50,8 @@ def _scope_binding(scope: Node, point: Node, name: str, values: ImportValues) ->
     if scope.type in _FUNCTIONS:
         return _parameter_binding(field(scope, "parameters"), name)
     if scope.type in _PATTERN_SCOPES:
-        return _pattern_binding(scope, field(scope, "pattern"), name, point)
+        found = _pattern_binding(scope, field(scope, "pattern"), name, point)
+        return _guard_binding(scope, name, point) or found
     if scope.type in _GUARDED:
         return _condition_binding(scope, name, point)
     return _item_binding(scope, point, name, values)
@@ -72,12 +73,43 @@ def _condition_binding(scope: Node, name: str, point: Node) -> Node | None:
 
 
 def _let_conditions(condition: Node | None) -> tuple[Node, ...]:
-    """Collect the let conditions of one guarded condition, a chain included."""
+    """Collect the let conditions of one guarded condition, a chain included.
+
+    Only the condition itself contributes bindings: a nested ``if`` expression that
+    happens to carry its own let condition keeps them to its own branches.
+    """
     if condition is None:
         return ()
     if condition.type == "let_condition":
         return (condition,)
+    if condition.type != "let_chain":
+        return ()
     return tuple(child for child in condition.named_children if child.type == "let_condition")
+
+
+def _guard_binding(scope: Node, name: str, point: Node) -> Node | None:
+    """Locate a let binding a match guard puts in scope for the rest of its arm.
+
+    The guard's let bindings stay visible to the following guard operands and to the
+    arm body, while a binding inside a plain block of the guard stays nested.
+    """
+    if scope.type != "match_arm":
+        return None
+    pattern = field(scope, "pattern")
+    guard = field(pattern, "condition") if pattern is not None else None
+    if guard is None:
+        return None
+    body = field(scope, "value")
+    in_body = body is not None and _within(body, point)
+    return next(
+        (
+            candidate
+            for candidate in _let_conditions(guard)
+            if (in_body or candidate.end_byte <= point.start_byte)
+            and _binds(field(candidate, "pattern"), name)
+        ),
+        None,
+    )
 
 
 def _parameter_binding(parameters: Node | None, name: str) -> Node | None:

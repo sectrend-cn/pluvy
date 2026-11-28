@@ -505,6 +505,177 @@ def test_function_import_still_shadows_a_value_name() -> None:
 
 
 @pytest.mark.parametrize(
+    "source",
+    [
+        "fn k() -> i32 { 1 }\npub fn f() { if if let Some(k) = None::<fn()> { true } "
+        "else { false } { k(); } }\n",
+        "fn k() -> i32 { 1 }\npub fn f() { while if let Some(k) = None::<fn()> { true } "
+        "else { false } { k(); } }\n",
+        "fn h() -> i32 { 1 }\nuse crate::h as k;\npub fn f() {\n"
+        "    if if let Some(k) = None::<fn()> { true } else { false } { k(); }\n}\n",
+    ],
+)
+def test_nested_condition_does_not_export_its_let_binding(source: str) -> None:
+    """Only the condition itself contributes bindings, not an if expression inside it."""
+    assert [rule for rule, _, _ in _diagnostics(source)] == ["unused.return"]
+
+
+def test_nested_condition_keeps_its_capture_an_internal_use() -> None:
+    """A capture in the guarded branch still resolves past the nested condition binding."""
+    source = (
+        f"pub fn f() {{\n    {_ENCODER}\n"
+        "    if if let Some(p) = None::<i32> { true } else { false } "
+        '{ let _ = format!("{p}"); }\n}\n'
+    )
+    assert _diagnostics(source) == [("type.broad", 2, 13)]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "if let Some(k) = x { } else if let Some(k) = x { k(); } else { k(); }",
+        "if let Some(k) = x { k(); } else if let Some(k) = x { } else { k(); }",
+    ],
+)
+def test_nested_guarded_else_keeps_the_outer_value_name(body: str) -> None:
+    """A let binding of a nested guard never reaches the else branch of its parent."""
+    source = f"fn k() -> i32 {{ 1 }}\npub fn f(x: Option<fn()>) {{ {body} }}\n"
+    assert _diagnostics(source) == [("unused.return", 2, 92)]
+
+
+_GUARD_ARM = "match x {{ Some(t) if let Some(k) = t => {{ {body} }} _ => {{}} }}"
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (
+            "fn k() -> i32 { 1 }\npub fn f(x: Option<Option<fn()>>) { "
+            + _GUARD_ARM.format(body="k();")
+            + " }\n",
+            [("unused.function", 1, 4)],
+        ),
+        (
+            "pub fn f(k: fn(), x: Option<Option<fn()>>) { "
+            + _GUARD_ARM.format(body="k();")
+            + " }\n",
+            [("unused.parameter", 1, 10)],
+        ),
+        (
+            "fn h() -> i32 { 1 }\nuse crate::h as k;\npub fn f(x: Option<Option<fn()>>) { "
+            + _GUARD_ARM.format(body="k();")
+            + " }\n",
+            [],
+        ),
+        (
+            "pub fn f(k: fn(), x: Option<Option<fn()>>) { "
+            + _GUARD_ARM.format(body="let _ = k;")
+            + " }\n",
+            [("unused.parameter", 1, 10)],
+        ),
+        (
+            "fn k() -> i32 { 1 }\npub fn f(x: Option<Option<fn()>>) { "
+            + _GUARD_ARM.format(body="{ { k(); } }")
+            + " }\n",
+            [("unused.function", 1, 4)],
+        ),
+        (
+            "fn k() -> i32 { 1 }\npub fn f(x: Option<Option<fn()>>) { "
+            + _GUARD_ARM.format(body="let _ = || k();")
+            + " }\n",
+            [("unused.function", 1, 4)],
+        ),
+        (
+            "pub fn f(x: Option<Option<fn()>>) { " + _GUARD_ARM.format(body="k(); t();") + " }\n",
+            [],
+        ),
+    ],
+)
+def test_match_guard_binding_stays_visible_in_its_arm(
+    source: str, expected: list[Diagnostic]
+) -> None:
+    """A let binding of a match guard is in scope for the arm body, even nested there."""
+    assert _diagnostics(source) == expected
+
+
+def test_guard_binding_shadows_a_free_function_in_the_same_arm() -> None:
+    """Two arms keep their own guard binding, so the free function stays unused."""
+    source = (
+        "fn k() -> i32 { 1 }\npub fn f(x: Option<Option<fn()>>) { match x { "
+        "Some(t) if let Some(k) = t => { k(); } Some(k) => { k(); } _ => {} } }\n"
+    )
+    assert _diagnostics(source) == [("unused.function", 1, 4)]
+
+
+def test_guard_operand_sees_the_binding_written_ahead_of_it() -> None:
+    """A later guard operand reads the guard binding, so the alias stays unused."""
+    source = (
+        "fn h() -> i32 { 1 }\nuse crate::h as k;\n"
+        "pub fn f(x: Option<Option<fn()>>) { match x { "
+        "Some(t) if let Some(k) = t && { k(); true } => { } _ => {} } }\n"
+    )
+    assert _diagnostics(source) == []
+
+
+def test_guard_capture_is_the_binding_of_the_guard() -> None:
+    """A capture inside the arm reads the guard binding, not the encoder around it."""
+    source = (
+        "pub fn f(x: Option<Option<i32>>) { "
+        + _ENCODER
+        + ' match x { Some(t) if let Some(p) = t => { let _ = format!("{p}"); } _ => {} } }\n'
+    )
+    assert _diagnostics(source) == [("type.broad", 1, 44)]
+
+
+@pytest.mark.parametrize(
+    ("guard", "expected"),
+    [
+        (
+            "Some(t) if let Some(k) = t && { k(); true } => { }",
+            [("unused.function", 1, 4)],
+        ),
+        (
+            "Some(t) if let Some(k) = { k(); None::<fn()> } && true => { }",
+            [("unused.return", 2, 74)],
+        ),
+        (
+            "Some(t) if { let k = || (); k(); true } => { k(); }",
+            [("unused.return", 2, 92)],
+        ),
+    ],
+)
+def test_guard_value_and_plain_block_keep_the_outer_name(
+    guard: str, expected: list[Diagnostic]
+) -> None:
+    """A guard initializer and a plain block run before, and outside, the binding."""
+    source = (
+        f"fn k() -> i32 {{ 1 }}\npub fn f(x: Option<Option<fn()>>) {{ "
+        f"match x {{ {guard} _ => {{}} }} }}\n"
+    )
+    assert _diagnostics(source) == expected
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (
+            "fn k() -> i32 { 1 }\npub fn f(x: Option<fn()>) { "
+            "let Some(k) = x else { return; }; k(); }\n",
+            [("unused.function", 1, 4)],
+        ),
+        (
+            "fn k() -> i32 { 1 }\npub fn f(x: Option<fn()>) { "
+            "let Some(k) = x else { k(); return; }; }\n",
+            [("unused.return", 2, 52)],
+        ),
+    ],
+)
+def test_let_else_keeps_its_own_regions(source: str, expected: list[Diagnostic]) -> None:
+    """A let-else binding stays out of its own else block and covers the code after it."""
+    assert _diagnostics(source) == expected
+
+
+@pytest.mark.parametrize(
     "argument",
     [
         'println!("{}", msg=p.unwrap(1));',
