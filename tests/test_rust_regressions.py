@@ -4,19 +4,26 @@ import pytest
 
 from pluvy.diagnostics import Finding
 from pluvy.engine import check
+from pluvy.languages.rust.plugin import RustLanguage
 from pluvy.policy.models import Checkers, FunctionSizeOptions, Policy
 from pluvy.source import Language, Source
 
 Diagnostic = tuple[str, int, int]
+_PARSER = RustLanguage().parser
 
 _ENCODER = "let p = serde_json::to_string(&1).unwrap();"
 _SERIALIZER_RESULT = "let p = serde_json::to_string(&1);"
 
 
+def _findings(source: str, policy: Policy | None = None) -> tuple[Finding, ...]:
+    """Run the public seam on a fixture the grammar must parse without recovery."""
+    snapshot = Source("Example.rs", source.encode(), Language.RUST)
+    assert not _PARSER.tree(snapshot).root_node.has_error, source
+    return check(snapshot, policy or Policy())
+
+
 def _diagnostics(source: str) -> list[Diagnostic]:
-    findings: tuple[Finding, ...] = check(
-        Source("Example.rs", source.encode(), Language.RUST), Policy()
-    )
+    findings = _findings(source)
     return sorted((finding.rule, finding.line, finding.column) for finding in findings)
 
 
@@ -139,10 +146,19 @@ def test_one_element_tuple_result_is_a_value(source: str, expected: list[Diagnos
     assert _diagnostics(source) == expected
 
 
-@pytest.mark.parametrize("result", ["()", "!", "/* unit */ ()", "(())", "(/* unit */ ())"])
-def test_unit_result_shapes_discard_no_value(result: str) -> None:
+@pytest.mark.parametrize(
+    ("annotation", "body"),
+    [
+        ("()", "()"),
+        ("!", "panic!()"),
+        ("/* unit */ ()", "()"),
+        ("(())", "(())"),
+        ("(/* unit */ ())", "(())"),
+    ],
+)
+def test_unit_result_shapes_discard_no_value(annotation: str, body: str) -> None:
     """Unit and never results stay without a discarded-value warning."""
-    source = f"fn u() -> {result} {{\n    ()\n}}\npub fn go() {{ u(); }}\n"
+    source = f"fn u() -> {annotation} {{\n    {body}\n}}\npub fn go() {{ u(); }}\n"
     assert _diagnostics(source) == []
 
 
@@ -178,7 +194,7 @@ def test_alias_chain_resolves_in_the_scope_that_declares_each_alias() -> None:
         "pub fn run() {\n"
         "    type Target = B;\n"
         "    fn f(x: &Chain) -> i32 { x.n }\n"
-        "    let _ = f(&B { n: 1 });\n"
+        "    let _ = f(&A { n: 1 });\n"
         "}\n"
     )
     assert _diagnostics(source) == [("unused.field", 2, 12), ("unused.return", 8, 13)]
@@ -470,7 +486,7 @@ def test_custom_macro_equality_reads_the_bound_name(body: str) -> None:
 def test_item_initializer_is_a_value_position(source: str) -> None:
     """A const or static initializer holds a value, so a closure's branches stay out."""
     policy = Policy(checkers=Checkers(function_size=FunctionSizeOptions(statements=1)))
-    findings = check(Source("Example.rs", source.encode(), Language.RUST), policy)
+    findings = _findings(source, policy)
     assert [finding.rule for finding in findings if finding.rule.startswith("size.")] == []
 
 
@@ -927,7 +943,7 @@ def test_value_position_of_a_closure_or_arm_keeps_branches_out_of_statements(bod
     """A closure body and a match arm value inherit the position of their own expression."""
     source = f"pub fn f(c: bool, d: bool) -> i32 {{\n    {body}\n}}\n"
     policy = Policy(checkers=Checkers(function_size=FunctionSizeOptions(statements=1)))
-    findings = check(Source("Example.rs", source.encode(), Language.RUST), policy)
+    findings = _findings(source, policy)
     assert [finding.rule for finding in findings if finding.rule.startswith("size.")] == []
 
 
@@ -942,13 +958,13 @@ def test_branch_statements_still_count_outside_a_value_position(body: str) -> No
     """A statement position keeps counting the branches it evaluates as statements."""
     source = f"pub fn f(c: bool, d: bool) -> i32 {{\n    {body}\n    0\n}}\n"
     policy = Policy(checkers=Checkers(function_size=FunctionSizeOptions(statements=1)))
-    findings = check(Source("Example.rs", source.encode(), Language.RUST), policy)
+    findings = _findings(source, policy)
     assert "size.statements" in {finding.rule for finding in findings}
 
 
 def _try_binding(argument: str) -> str:
     return (
-        "pub fn run() -> Result<(), String> {\n"
+        "pub fn run() -> Result<(), serde_json::Error> {\n"
         "    let p = serde_json::to_string(&1);\n"
         f"    {argument}\n"
         "    Ok(())\n"
@@ -959,11 +975,9 @@ def _try_binding(argument: str) -> str:
 @pytest.mark.parametrize(
     "argument",
     [
-        'println!("{}", p.unwrap()?);',
         'println!("{}", p?);',
         'println!("{}", &p?);',
         'println!("{}", (p)?);',
-        'println!("{msg}", msg=p.unwrap()?);',
     ],
 )
 def test_try_suffix_stays_transparent_inside_a_print_argument(argument: str) -> None:

@@ -80,12 +80,12 @@ def test_binding_patterns_keep_their_region(
 
 def test_assignment_targets_keep_their_write_evidence() -> None:
     """Assignment expressions still record writes and open no scope of their own."""
-    source = (
-        "struct S { f: i32 }\n"
-        "pub fn run(s: &mut S, x: i32) { *s.f = 1; let mut v = x; v = 2; v; }\n"
-    )
+    source = "struct S { f: i32 }\npub fn run(s: S, x: i32) { s.f = x; let mut v = x; v = 2; v; }\n"
     index = _semantic_index(source)
     writes = {symbol.name: len(symbol.writes) for symbol in index.symbols()}
+    reads = {symbol.name: len(symbol.reads) for symbol in index.symbols()}
+    assert writes["f"] == 1
+    assert reads["f"] == 0
     assert writes["v"] == 2
     assert [scope.node.type for scope in index.scopes if scope.node.type == "let_declaration"] == [
         "let_declaration"
