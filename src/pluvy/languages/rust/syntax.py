@@ -151,14 +151,19 @@ def _value_position(node: Node) -> bool:
     if parent.type == "block":
         return _value_block(parent) and _is_tail(node, parent)
     if parent.type == "expression_statement":
+        return _statement_value_position(parent)
+    if parent.type == "else_clause":
         outer = parent.parent
-        return (
-            outer is not None
-            and outer.type == "block"
-            and _value_block(outer)
-            and _is_tail(parent, outer)
-        )
+        return outer is not None and _value_position(outer)
     return False
+
+
+def _statement_value_position(statement: Node) -> bool:
+    """Report a statement whose expression is the value tail of its own block."""
+    outer = statement.parent
+    if outer is None or outer.type != "block":
+        return False
+    return _value_block(outer) and _is_tail(statement, outer)
 
 
 def _receiver(node: Node) -> bool:

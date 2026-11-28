@@ -202,6 +202,13 @@ class ImportEvidence:
     external: frozenset[int]
 
 
+@dataclass(frozen=True)
+class RustTypeAliases:
+    """One snapshot's type aliases, keyed by the scope that declares them."""
+
+    scopes: dict[int, dict[str, Node]]
+
+
 class RustSemanticSyntax(SemanticNodes):
     """Resolve explicit Rust bindings without claiming trait or borrow resolution."""
 
@@ -229,6 +236,7 @@ class RustSemanticSyntax(SemanticNodes):
     def __init__(self) -> None:
         self._module_evidence: dict[int, ModuleUses] = {}
         self._imports: dict[int, ImportEvidence] = {}
+        self._aliases: dict[int, RustTypeAliases] = {}
 
     def for_session(self) -> "RustSemanticSyntax":
         """Give each analysis session its own per-snapshot evidence."""
@@ -279,7 +287,7 @@ class RustSemanticSyntax(SemanticNodes):
         return node.type in _ITEMS or node.type in {"const_item", "static_item"}
 
     def scope_exterior(self, node: Node) -> tuple[Node, ...]:
-        """Evaluate loop values and let-chain values before their bindings exist."""
+        """Evaluate values and item names before the scope's own bindings exist."""
         if node.type == "for_expression":
             value = field(node, "value")
             return (value,) if value is not None else ()
@@ -288,7 +296,10 @@ class RustSemanticSyntax(SemanticNodes):
             value = field(condition, "value") if condition is not None else None
             alternative = field(node, "alternative")
             return tuple(part for part in (value, alternative) if part is not None)
-        return ()
+        name = field(node, "name")
+        if name is None or node.type not in _CLASSES | {"function_item"}:
+            return ()
+        return (name,)
 
     def implicit_use(self, name: str) -> bool:
         return name.startswith("_") or super().implicit_use(name)
@@ -327,10 +338,46 @@ class RustSemanticSyntax(SemanticNodes):
 
     def result_annotation(self, node: Node) -> Node | None:
         """Spell a bare Self result as the type of the impl that declares it."""
-        return _self_type(node, _alias_type(node, super().result_annotation(node)))
+        return _self_type(node, self._alias_type(node, super().result_annotation(node)))
 
     def parameter_annotation(self, node: Node, stop: Node) -> Node | None:
-        return _self_type(node, _alias_type(node, super().parameter_annotation(node, stop)))
+        return _self_type(node, self._alias_type(node, super().parameter_annotation(node, stop)))
+
+    def _alias_type(self, node: Node, annotation: Node | None) -> Node | None:
+        """Replace a type alias visible at the node with the type it finally names."""
+        base = _annotation_base(annotation)
+        if base is None:
+            return annotation
+        target = self._visible_alias(node, node_text(base))
+        if target is None:
+            return annotation
+        named = _annotation_base(target)
+        if named is None or not _declared_type(_tree_root(node), node_text(named)):
+            return annotation
+        return target
+
+    def _visible_alias(self, node: Node, name: str) -> Node | None:
+        """Follow the type aliases visible around one node to the type they name."""
+        root = _tree_root(node)
+        aliases = self._aliases.get(root.id)
+        if aliases is None:
+            aliases = _scoped_aliases(root)
+            self._aliases[root.id] = aliases
+        scopes = _module_scopes(node)
+        seen: set[str] = set()
+        target: Node | None = None
+        current = name
+        while current not in seen:
+            seen.add(current)
+            declared = _alias_in_scope(aliases, scopes, current)
+            if declared is None:
+                break
+            target = declared
+            base = _annotation_base(declared)
+            if base is None:
+                break
+            current = node_text(base)
+        return target
 
     def function_name(self, node: Node) -> Node | None:
         if node.type == "closure_expression":
@@ -511,7 +558,7 @@ class RustSemanticSyntax(SemanticNodes):
 
     def call_result(self, call: Node, symbol: Symbol, results: ResultResolver) -> ResultKind:
         """Prove a result from the annotation, or from values resolved in this snapshot."""
-        if symbol.annotation is not None:
+        if symbol.kind == "function" and symbol.annotation is not None:
             return ResultKind.NONE if _unit_annotation(symbol.annotation) else ResultKind.VALUE
         if symbol.value is None or field(symbol.value, "body") is None:
             return ResultKind.UNRESOLVED
@@ -884,8 +931,8 @@ def _proven_call(node: Node, index: SemanticIndex) -> bool:
     """Prove a plain function call whose resolved declaration returns a value."""
     if node.type != "call_expression":
         return False
-    callee = field(node, "function")
-    if callee is None or callee.type == "field_expression":
+    callee = _plain_callee(index.syntax.call(node))
+    if callee is None:
         return False
     symbol = index.resolve(callee)
     if symbol is None or symbol.kind != "function" or symbol.annotation is None:
@@ -893,9 +940,22 @@ def _proven_call(node: Node, index: SemanticIndex) -> bool:
     return not _unit_annotation(symbol.annotation)
 
 
+def _plain_callee(callee: Node | None) -> Node | None:
+    """Read a turbofish specialization down to its callee, excluding method receivers."""
+    while callee is not None and callee.type == "generic_function":
+        callee = field(callee, "function")
+    if callee is None or callee.type == "field_expression":
+        return None
+    return callee
+
+
 def _unit_annotation(annotation: Node | None) -> bool:
-    """Report a unit or never return type on its syntax, ignoring spacing and comments."""
-    return annotation is not None and annotation.type in {"unit_type", "never_type"}
+    """Report a unit or never return type, ignoring wrapping parentheses and comments."""
+    current = annotation
+    while current is not None and current.type in {"tuple_type", "parenthesized_type"}:
+        children = [child for child in current.named_children if child.type not in _COMMENTS]
+        current = children[0] if len(children) == 1 else None
+    return current is not None and current.type in {"unit_type", "never_type"}
 
 
 def _parenthesized_value(node: Node) -> Node | None:
@@ -934,28 +994,7 @@ def _module_scopes(node: Node) -> tuple[Node, ...]:
 
 def _path_value(node: Node) -> Node | None:
     """Resolve a keyword-rooted path to the declaration whose name it reaches."""
-    target = _path_target(node)
-    if target is None:
-        return None
-    if not _declaration_shadowed(target):
-        return target
-    name = field(node, "name")
-    if name is None or _visible_binding(name, node_text(name)) is not None:
-        return None
-    return name
-
-
-def _declaration_shadowed(target: Node) -> bool:
-    """Report a declaration whose own scope binds the name it is declared under."""
-    owner = target.parent
-    parameters = field(owner, "parameters") if owner is not None else None
-    if parameters is None:
-        return False
-    return any(
-        node_text(binding) == node_text(target)
-        for child in parameters.named_children
-        for binding in _pattern_names(field(child, "pattern") or child)
-    )
+    return _path_target(node)
 
 
 def _internally_captured(pattern: Node) -> bool:
@@ -1086,17 +1125,30 @@ def _declared_type(root: Node, name: str) -> bool:
     return any(child.type in owners and _named_item(child, declared) for child in walk(root))
 
 
-def _alias_type(node: Node, annotation: Node | None) -> Node | None:
-    """Replace a local type alias with the local field-owning type it declares."""
-    base = _annotation_base(annotation)
-    if base is None:
-        return annotation
-    root = _tree_root(node)
-    target = _alias_declaration(root, node_text(base))
-    target_base = _annotation_base(target)
-    if target_base is None or not _declared_type(root, node_text(target_base)):
-        return annotation
-    return target
+def _scoped_aliases(root: Node) -> RustTypeAliases:
+    """Collect each scope's type aliases once for every annotation lookup."""
+    scopes: dict[int, dict[str, Node]] = {}
+    for node in walk(root):
+        if node.type != "type_item":
+            continue
+        declared, target = field(node, "name"), field(node, "type")
+        holders = _module_scopes(node)
+        if declared is None or target is None or not holders:
+            continue
+        scopes.setdefault(holders[0].id, {})[node_text(declared)] = target
+    return RustTypeAliases(scopes)
+
+
+def _alias_in_scope(aliases: RustTypeAliases, scopes: tuple[Node, ...], name: str) -> Node | None:
+    """Return the alias a name declares in the innermost scope that declares it."""
+    return next(
+        (
+            aliases.scopes[scope.id][name]
+            for scope in scopes
+            if name in aliases.scopes.get(scope.id, {})
+        ),
+        None,
+    )
 
 
 def _annotation_base(annotation: Node | None) -> Node | None:
@@ -1109,18 +1161,6 @@ def _annotation_base(annotation: Node | None) -> Node | None:
     if outer.type == "generic_type":
         return field(outer, "type")
     return outer if outer.type == "type_identifier" else None
-
-
-def _alias_declaration(root: Node, name: str) -> Node | None:
-    """Return the type a file-level type alias declaration stands for."""
-    return next(
-        (
-            field(item, "type")
-            for item in walk(root)
-            if item.type == "type_item" and _named_item(item, name)
-        ),
-        None,
-    )
 
 
 def _named_item(item: Node, name: str) -> bool:

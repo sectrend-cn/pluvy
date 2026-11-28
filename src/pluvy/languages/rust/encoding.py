@@ -322,11 +322,16 @@ _IGNORED_TOKENS = _COMMENTS | {"mutable_specifier"}
 
 
 def _argument_members(group: tuple[Node, ...]) -> list[Node]:
-    """Strip recognized borrow and parenthesized wrappers from one macro argument."""
+    """Strip one complete borrow or parenthesized wrapper from a macro argument."""
     members = _named_members(group)
-    while len(members) == 1 and _parenthesized(members[0]):
+    while len(members) == 1 and _parenthesized(members[0]) and not _holds_comma(members[0]):
         members = _named_members(members[0].children[1:-1])
     return members
+
+
+def _holds_comma(node: Node) -> bool:
+    """Report a parenthesized token tree holding a top-level comma, i.e. a tuple."""
+    return any(child.type == "," for child in node.children)
 
 
 def _named_members(tokens: tuple[Node, ...] | list[Node]) -> list[Node]:
@@ -363,13 +368,25 @@ def _transparent_members(members: list[Node]) -> bool:
 
 def _named_group(group: tuple[Node, ...], value: Node, literal: str) -> bool:
     """Accept an explicit named format argument whose value is the payload itself."""
-    members = [child for child in group if child.is_named and child.type not in _COMMENTS]
-    if len(members) != 2:
+    name, payload = _named_payload(group)
+    if name is None:
         return False
-    packed = _argument_members((members[1],))
-    if len(packed) != 1 or packed[0].id != value.id:
+    members = _argument_members(payload)
+    if len(members) != 1 or members[0].id != value.id:
         return False
-    return members[0].type == "identifier" and node_text(members[0]) in _capture_names(literal)
+    return node_text(name) in _capture_names(literal)
+
+
+def _named_payload(group: tuple[Node, ...]) -> tuple[Node | None, tuple[Node, ...]]:
+    """Split one named macro argument into its format name and payload tokens."""
+    for index, child in enumerate(group):
+        if child.is_named or child.type != "=":
+            continue
+        names = [token for token in group[:index] if token.type not in _COMMENTS]
+        if len(names) == 1 and names[0].is_named:
+            return names[0], group[index + 1 :]
+        return None, ()
+    return None, ()
 
 
 def _transparent_to(node: Node, value: Node) -> bool:

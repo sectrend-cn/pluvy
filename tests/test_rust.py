@@ -1698,6 +1698,43 @@ def test_rust_macro_arguments_strip_only_reviewed_wrappers(body: str, reported: 
 
 
 @pytest.mark.parametrize(
+    ("mutable", "body", "reported"),
+    [
+        ("", 'println!("{:?}", (payload,));', True),
+        ("", 'println!("{msg:?}", msg=(payload,));', True),
+        ("mut ", 'println!("{msg:?}", msg=&mut payload);', False),
+        ("mut ", 'println!("{}", &mut payload);', False),
+        ("", 'println!("{msg}", msg=(payload));', False),
+    ],
+)
+def test_rust_macro_arguments_keep_tuple_and_borrow_shape(
+    mutable: str, body: str, reported: bool
+) -> None:
+    """A one-element tuple is derived data while a complete borrow stays transparent."""
+    content = (
+        "struct User;\n"
+        "pub fn run(user: &User) -> Result<(), String> { "
+        "let " + mutable + "payload = serde_json::to_string(&user)?; " + body + " Ok(()) }\n"
+    )
+    assert bool(_rules(content, Policy(), "type.broad")) is reported
+
+
+def test_rust_inline_capture_follows_the_declaration_visible_at_the_capture() -> None:
+    """An inner capture consumes the latest binding, and a branch binding stays local."""
+    shadowed = (
+        "pub fn run() -> Result<(), String> { let p = 0; "
+        'let p = serde_json::to_string(&1)?; let _s = format!("{p}"); println!("{}", p); '
+        "Ok(()) }\n"
+    )
+    assert len(_rules(shadowed, Policy(), "type.broad")) == 1
+    branched = (
+        "pub fn run() -> Result<(), String> { let p = serde_json::to_string(&1)?; "
+        'if let Some(p) = Some(1) { let _s = format!("{p}"); } println!("{}", p); Ok(()) }\n'
+    )
+    assert _rules(branched, Policy(), "type.broad") == []
+
+
+@pytest.mark.parametrize(
     ("body", "reported"),
     [
         (
@@ -1912,6 +1949,27 @@ def test_rust_alias_imports_resolve_to_the_declaration(
             "fn h(h: i32) { let _v = h; }\npub fn go() { let _x = crate::h(1); }\n",
             [],
         ),
+        (
+            "fn h(h: i32) -> i32 { h }\npub fn go(h: i32) { crate::h(h); }\n",
+            [("unused.return", 2, 21)],
+        ),
+        (
+            "fn h(h: i32) -> i32 { h }\nuse crate::h as k;\npub fn go() { k(1); }\n",
+            [("unused.return", 3, 15)],
+        ),
+        (
+            "fn h() -> i32 { 1 }\nuse crate::h as k;\npub fn go(k: fn()) { k(); }\n",
+            [],
+        ),
+        (
+            "fn h() -> i32 { 1 }\nuse crate::h as k;\npub fn go() { fn k() {} k(); }\n",
+            [],
+        ),
+        (
+            "fn h() -> i32 { 1 }\nuse crate::h as k;\n"
+            "pub fn go() { if let Some(k) = None { k(); } }\n",
+            [],
+        ),
     ],
 )
 def test_rust_calls_follow_the_binding_visible_at_the_call_site(
@@ -1974,6 +2032,16 @@ def test_rust_return_values_follow_the_resolved_callee() -> None:
             "pub fn main() { let p = P; let g = || p.n() + 1; g(); }\n",
             False,
         ),
+        (
+            "struct P;\nimpl P { fn n<T>(&self) -> T { unimplemented!() } }\n"
+            "pub fn run(p: P) { let g = || p.n::<i32>(); g(); }\n",
+            False,
+        ),
+        (
+            "fn h() -> i32 { 1 }\nuse crate::h as k;\npub fn go() { let g = || k(); g(); }\n",
+            True,
+        ),
+        ("fn h() -> ((/* note */)) { () }\npub fn go() { h(); }\n", False),
     ],
 )
 def test_rust_return_evidence_stays_with_the_discarded_call(content: str, reported: bool) -> None:
@@ -2031,6 +2099,7 @@ def test_rust_nested_turbofish_keeps_assertion_operands_whole(body: str, reporte
         ("use ::serde_json::to_string as enc;", "enc(&1)?"),
         ("use ::serde_json as ext;", "ext::to_string(&1)?"),
         ("use {::serde_json::to_string as enc};", "enc(&1)?"),
+        ("use ::{serde_json::to_string as enc};", "enc(&1)?"),
         ("use ::serde_json::{to_string as enc};", "enc(&1)?"),
     ],
 )
@@ -2183,6 +2252,14 @@ def test_rust_metric_positions(
             "fn foo() {}\npub fn run() { if true { foo() } }\n",
             [("size.statements", 2, 1)],
         ),
+        (
+            "pub fn f(c: bool, d: bool) -> i32 { if c { 1 } else if d { 2 } else { 3 } }\n",
+            [],
+        ),
+        (
+            "pub fn f(c: bool, d: bool) -> i32 { if c { 1 } else { if d { 2 } else { 3 } } }\n",
+            [],
+        ),
     ],
 )
 def test_rust_tail_values_are_not_statements(
@@ -2204,6 +2281,66 @@ def test_rust_fifty_statements_stay_within_the_default_limit() -> None:
     findings = _rules(excess, Policy(), "size.statements")
     assert [(f.line, f.column) for f in findings] == [(1, 1)]
     assert "is 51;" in findings[0].message
+
+
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        (
+            "struct A { n: i32 }\nstruct B { n: i32 }\n"
+            "mod inner { use super::B; type A = B; }\n"
+            "pub fn f(x: &A) -> i32 { x.n }\n",
+            [(2, 12)],
+        ),
+        (
+            "struct P { size: usize }\nstruct Wrap<T> { size: usize, inner: T }\n"
+            "type Alias<T> = Wrap<T>;\ntype Twice<T> = Alias<T>;\n"
+            "impl P { pub fn get(h: &Twice<Self>) -> usize { h.size } }\n"
+            "pub fn run() { let wrapper = Wrap { size: 1, inner: P { size: 2 } }; "
+            "let _value = wrapper.inner.get(&wrapper); }\n",
+            [(1, 12)],
+        ),
+        (
+            "struct P { size: usize }\nstruct Wrap<T> { size: usize, inner: T }\n"
+            "mod inner { use super::Wrap; type Alias<T> = Wrap<T>; }\n"
+            "impl P { pub fn get(h: &Alias<Self>) -> usize { h.size } }\n"
+            "pub fn run() { let wrapper = Wrap { size: 1, inner: P { size: 2 } }; "
+            "let _value = wrapper.inner.get(&wrapper); }\n",
+            [],
+        ),
+    ],
+)
+def test_rust_type_alias_visibility_scopes_the_field_owner(
+    content: str, expected: list[tuple[int, int]]
+) -> None:
+    """An alias resolves only where it is declared and follows its own chain."""
+    findings = [f for f in _check(content) if f.rule == "unused.field"]
+    assert [(f.line, f.column) for f in findings] == expected
+
+
+def test_rust_type_alias_evidence_is_collected_once_per_snapshot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Annotations reuse one scoped alias collection instead of walking the tree."""
+    from tree_sitter import Node
+
+    from pluvy.languages.rust import semantic_syntax as rust_semantic
+
+    calls: list[int] = []
+    original = rust_semantic._scoped_aliases
+
+    def counted(root: Node) -> rust_semantic.RustTypeAliases:
+        calls.append(root.id)
+        return original(root)
+
+    monkeypatch.setattr(rust_semantic, "_scoped_aliases", counted)
+    declarations = "".join(
+        f"pub fn f{index}(h: &Alias<P>) -> usize {{ h.len() }}\n" for index in range(20)
+    )
+    content = "struct P { size: usize }\ntype Alias<T> = Vec<T>;\n" + declarations
+    findings = _check(content)
+    assert not [f for f in findings if f.rule == "unused.function"]
+    assert len(calls) == 1
 
 
 @pytest.mark.parametrize(

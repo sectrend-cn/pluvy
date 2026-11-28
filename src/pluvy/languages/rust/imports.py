@@ -82,10 +82,23 @@ def _item_absolute(node: Node) -> bool:
     leftmost = _item_path(node)
     parent = node.parent
     while parent is not None and parent.type != "use_declaration":
-        if parent.type == "scoped_use_list" and field(parent, "path") is not None:
-            leftmost = field(parent, "path")
+        if parent.type == "scoped_use_list":
+            path = field(parent, "path")
+            if path is None:
+                return _leading_marker(parent) or _leftmost_absolute(leftmost)
+            leftmost = path
         parent = parent.parent
-    return leftmost is not None and _starts_absolute(leftmost)
+    return _leftmost_absolute(leftmost)
+
+
+def _leftmost_absolute(node: Node | None) -> bool:
+    """Report a use path that itself starts with a leading :: marker."""
+    return node is not None and _starts_absolute(node)
+
+
+def _leading_marker(node: Node) -> bool:
+    """Report an unnamed use list root written with its own leading :: marker."""
+    return any(child.type == "::" for child in node.children)
 
 
 def _item_path(node: Node) -> Node | None:
