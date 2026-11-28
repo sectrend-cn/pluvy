@@ -69,6 +69,7 @@ _PATTERNS = frozenset(
         "mut_pattern",
         "match_pattern",
         "field_pattern",
+        "captured_pattern",
     }
 )
 _BINDING_OWNERS = frozenset(
@@ -269,7 +270,8 @@ class RustSemanticSyntax(SemanticNodes):
         if parent is None:
             return False
         return (node.type == "let_declaration" and parent.type == "block") or node.type in {
-            "let_condition"
+            "let_chain",
+            "let_condition",
         }
 
     def hoisted(self, node: Node) -> bool:

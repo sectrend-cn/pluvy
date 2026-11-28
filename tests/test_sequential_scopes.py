@@ -15,6 +15,7 @@ from pluvy.languages.rust.plugin import RustLanguage
 from pluvy.languages.rust.semantic_syntax import RustSemanticSyntax
 from pluvy.policy.models import Policy
 from pluvy.semantics.index import SemanticIndex
+from pluvy.semantics.model import Symbol
 from pluvy.source import Language, Source
 
 
@@ -23,6 +24,80 @@ def _index(language: Language, path: str, content: str, binding: SemanticBinding
     session = AnalysisSession(Policy())
     session.prepare((source,), {language: binding})
     return session.context(source, binding.parser).require_index()
+
+
+def _resolves_within(index: SemanticIndex, scope: int, ancestor: int) -> bool:
+    """Report whether a region is the given ancestor or nested inside it."""
+    current: int | None = scope
+    while current is not None:
+        if current == ancestor:
+            return True
+        current = index.scopes[current].parent
+    return False
+
+
+def _chain_index() -> SemanticIndex:
+    return _index(
+        Language.RUST,
+        "Example.rs",
+        "pub fn f(x: i32, d: Option<i32>, e: Option<i32>) -> i32 {\n"
+        "    if let Some(x) = d && let Some(y) = e {\n"
+        "        let _ = (x, y);\n"
+        "    } else {\n"
+        "        x\n"
+        "    }\n"
+        "}\n",
+        SemanticBinding(RustLanguage().parser, RustSemanticSyntax()),
+    )
+
+
+def _chain_bindings(index: SemanticIndex) -> list[Symbol]:
+    chained = [symbol for symbol in index.symbols() if symbol.kind == "variable"]
+    return sorted(chained, key=lambda symbol: symbol.scope)
+
+
+def _parameter(index: SemanticIndex, name: str) -> Symbol:
+    return next(
+        symbol for symbol in index.symbols() if symbol.name == name and symbol.kind == "parameter"
+    )
+
+
+def _read_rows(symbol: Symbol) -> list[int]:
+    return [read.start_point.row for read in symbol.reads]
+
+
+def _own_reads(index: SemanticIndex, binding: Symbol) -> bool:
+    """Require every read of a binding to resolve to it inside its own region."""
+    for read in binding.reads:
+        resolved = index.resolve(read)
+        if resolved is None or resolved.node.id != binding.node.id:
+            return False
+        if not _resolves_within(index, index.locations[read.id], binding.scope):
+            return False
+    return True
+
+
+def test_rust_let_chain_regions_nest_in_evaluation_order() -> None:
+    """Each `let` of a chain opens the region the next condition reads in."""
+    index = _chain_index()
+    chained = _chain_bindings(index)
+    assert [symbol.name for symbol in chained] == ["x", "y"]
+    inner_x, inner_y = chained
+    assert index.scopes[inner_y.scope].parent == inner_x.scope
+
+
+def test_rust_let_chain_bindings_own_the_then_block_reads() -> None:
+    """`then` reads the chain bindings while `else` still reads the outer parameter."""
+    index = _chain_index()
+    inner_x, inner_y = _chain_bindings(index)
+    parameter = _parameter(index, "x")
+    assert [_read_rows(binding) for binding in (inner_x, inner_y)] == [[2], [2]]
+    assert all(_own_reads(index, binding) for binding in (inner_x, inner_y))
+    assert _resolves_within(index, index.locations[inner_y.reads[0].id], inner_x.scope)
+    assert _read_rows(parameter) == [4]
+    resolved = index.resolve(parameter.reads[0])
+    assert resolved is not None and resolved.node.id == parameter.node.id
+    assert not _resolves_within(index, index.locations[parameter.reads[0].id], inner_x.scope)
 
 
 def test_rust_rebinding_owns_a_second_symbol_and_the_later_read() -> None:

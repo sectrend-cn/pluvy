@@ -2431,6 +2431,57 @@ def test_rust_local_and_absolute_paths_keep_their_own_receiver() -> None:
             "if let Some(x) = x && let Some(y) = y { let _v = (x, y); } }\n",
             [],
         ),
+        (
+            "pub fn f(x: i32, d: Option<i32>, e: Option<i32>) -> i32 { "
+            "if let Some(x) = d && let Some(y) = e { x + y } else { 0 } }\n",
+            [("unused.parameter", 1, 10)],
+        ),
+        (
+            "pub fn f(x: i32, d: Option<i32>) -> i32 { "
+            "if let Some(x) = d && x > 0 { x } else { 0 } }\n",
+            [("unused.parameter", 1, 10)],
+        ),
+        (
+            "pub fn f(x: i32, d: Option<i32>) -> i32 { "
+            "if let Some(x) = d && x > 0 { x } else { x } }\n",
+            [],
+        ),
+        (
+            "pub fn f(d: Option<i32>) -> i32 { "
+            "if let Some(x) = Some(1) && let Some(y) = Some(x) { y } else { 0 } }\n",
+            [("unused.parameter", 1, 10)],
+        ),
+        (
+            "pub fn f(d: Option<i32>, e: Option<i32>) -> i32 { "
+            "if let Some(x) = d && let Some(y) = e { x + y } else { 0 } }\n"
+            "fn x() {}\nfn y() {}\n",
+            [("unused.function", 2, 4), ("unused.function", 3, 4)],
+        ),
+        (
+            "pub fn f(d: Option<i32>, e: Option<i32>) -> i32 { "
+            "while let Some(x) = d && let Some(y) = e { let _ = x + y; }\n0 }\nfn x() {}\n",
+            [("unused.function", 3, 4)],
+        ),
+        (
+            "pub fn f(d: Option<i32>) -> i32 { "
+            "if let Some(v) = d && v > 0 { let c = || v; c(); v } else { 0 } }\nfn v() {}\n",
+            [("unused.function", 2, 4)],
+        ),
+        (
+            "pub fn f(x: i32, mut d: Option<i32>) -> i32 { "
+            "while let Some(x) = d && x > 0 { let _ = x; }\n0 }\n",
+            [("unused.parameter", 1, 10)],
+        ),
+        (
+            "pub fn f(x: i32, y: i32) -> i32 { "
+            "let y @ Some(x) = Some(1) else { return 0; }; x + y }\n",
+            [("unused.parameter", 1, 10), ("unused.parameter", 1, 18)],
+        ),
+        (
+            "pub fn f(x: i32, y: i32) -> i32 { "
+            "let y @ Some(x) = Some((x, y)); let _ = (x, y); 0 }\n",
+            [],
+        ),
     ],
 )
 def test_rust_sequential_bindings_follow_evaluation_order(

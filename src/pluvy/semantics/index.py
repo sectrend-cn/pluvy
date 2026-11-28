@@ -97,35 +97,62 @@ class SemanticIndex:
         return symbol
 
     def _declare(self, node: Node, scope: int) -> None:
+        """Declare one node's bindings and record the region that follows them."""
+        self.locations[node.id] = self._declare_region(node, scope)
+
+    def _declare_region(self, node: Node, scope: int) -> int:
+        """Declare one node's subtree and return the region its later siblings inherit."""
         scope = self._binding_scopes.get(node.id, scope)
-        self.locations[node.id] = scope
-        own = scope
-        if self.syntax.class_name(node) is not None:
-            own = self._class(node, scope)
-        elif self.syntax.function(node):
-            own = self._function(node, scope)
-        elif self.syntax.block_scope(node):
-            self.scopes.append(Scope(node, scope))
-            own = len(self.scopes) - 1
+        own = self._owned_scope(node, scope)
         if own != scope:
-            for exterior in self.syntax.scope_exterior(node):
-                self._binding_scopes[exterior.id] = scope
+            self._link_exterior(node, scope)
+        region = self._binding_region(node, own)
+        current = self._declare_children(node, own)
+        self._fields(node, own)
+        if own != scope:
+            return scope
+        return region if region != own else current
+
+    def _owned_scope(self, node: Node, scope: int) -> int:
+        """Open the class, function or block scope a node owns, if it owns one."""
+        if self.syntax.class_name(node) is not None:
+            return self._class(node, scope)
+        if self.syntax.function(node):
+            return self._function(node, scope)
+        if not self.syntax.block_scope(node):
+            return scope
+        self.scopes.append(Scope(node, scope))
+        return len(self.scopes) - 1
+
+    def _link_exterior(self, node: Node, scope: int) -> None:
+        """Evaluate the values a scope owns before its own bindings exist."""
+        for exterior in self.syntax.scope_exterior(node):
+            self._binding_scopes[exterior.id] = scope
+
+    def _declare_children(self, node: Node, own: int) -> int:
+        """Declare a node's children in evaluation order and return the last region."""
         current = own
         for child in node.named_children:
-            if self.syntax.sequential_scope(child):
-                following = self._following(child, current)
-                self._declare(child, current)
-                current = following
-                continue
             self._declare(child, own if self.syntax.hoisted(child) else current)
-        self._fields(node, own)
+            if self.syntax.sequential_scope(child):
+                current = self.locations[child.id]
+        return current
+
+    def _binding_region(self, node: Node, scope: int) -> int:
+        """Open the region a sequential node's own bindings govern."""
+        if not self.syntax.sequential_scope(node):
+            return scope
+        return self._following(node, scope)
 
     def _following(self, statement: Node, scope: int) -> int:
-        """Open the scope that a sequential binding statement's names govern."""
+        """Open the region a sequential binding statement's own names govern."""
+        target, _ = self.syntax.assignment(statement)
+        names = self._leaves(target) if target is not None else ()
+        if not names:
+            return scope
         self.scopes.append(Scope(statement, scope))
         region = len(self.scopes) - 1
-        target, _ = self.syntax.assignment(statement)
-        for name in self._leaves(target) if target is not None else ():
+        for name in names:
             self._binding_scopes[name.id] = region
         return region
 
