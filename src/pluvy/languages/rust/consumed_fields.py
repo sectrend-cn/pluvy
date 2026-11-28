@@ -3,12 +3,12 @@
 from tree_sitter import Node
 
 from pluvy.languages.rust.attributes import _attribute_paths
-from pluvy.languages.rust.patterns import _pattern_names
 from pluvy.parsing.treesitter import field, node_text, walk
 from pluvy.semantics.index import SemanticIndex
 
 _OWNERS = frozenset({"struct_item", "enum_item", "union_item"})
 _DERIVE = "derive"
+_MODULE_VALUES = frozenset({"const_item", "static_item"})
 
 
 class RustConsumedFields:
@@ -18,15 +18,18 @@ class RustConsumedFields:
         self.index = index
 
     def used_declarations(self) -> frozenset[int]:
+        external = _external_module(self.index.context.root)
         return frozenset(
-            name.id for node in walk(self.index.context.root) for name in self._read(node)
+            name.id for node in walk(self.index.context.root) for name in self._read(node, external)
         )
 
-    def _read(self, node: Node) -> tuple[Node, ...]:
-        if node.type in _OWNERS and _DERIVE in _attribute_paths(node):
+    def _read(self, node: Node, external: bool) -> tuple[Node, ...]:
+        if node.type in _OWNERS and (external or _DERIVE in _attribute_paths(node)):
             return _declared(node, None)
         if node.type == "struct_pattern":
             return self._pattern(node)
+        if node.type in _MODULE_VALUES:
+            return _declared_name(node)
         return ()
 
     def _pattern(self, pattern: Node) -> tuple[Node, ...]:
@@ -41,16 +44,30 @@ class RustConsumedFields:
 
 
 def _bound(pattern: Node) -> tuple[str, ...]:
-    """Return the field names a struct pattern binds or reads without binding a wildcard."""
+    """Return the field names a struct pattern reads; only a lone wildcard skips its field."""
     names: list[str] = []
     for child in pattern.named_children:
         if child.type != "field_pattern":
             continue
         name = field(child, "name")
-        nested = field(child, "pattern")
-        if name is not None and (nested is None or _pattern_names(nested)):
+        if name is not None and not _wildcard(field(child, "pattern")):
             names.append(node_text(name))
     return tuple(names)
+
+
+def _wildcard(node: Node | None) -> bool:
+    if node is None:
+        return False
+    return node.type == "_" or (node.type == "identifier" and node_text(node) == "_")
+
+
+def _declared_name(node: Node) -> tuple[Node, ...]:
+    name = field(node, "name")
+    return (name,) if name is not None else ()
+
+
+def _external_module(root: Node) -> bool:
+    return any(node.type == "mod_item" and field(node, "body") is None for node in walk(root))
 
 
 def _declared(owner: Node, bound: frozenset[str] | None) -> tuple[Node, ...]:

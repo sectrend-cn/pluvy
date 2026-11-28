@@ -4,10 +4,9 @@ from dataclasses import dataclass
 
 from tree_sitter import Node
 
+from pluvy.languages.rust.imports import MODULES, PATHS
 from pluvy.parsing.treesitter import field, node_text, walk
 
-_KEYWORDS = frozenset({"crate", "self", "super"})
-_PATHS = frozenset({"scoped_identifier", "scoped_type_identifier"})
 _ITEMS = frozenset(
     {
         "function_item",
@@ -21,80 +20,97 @@ _ITEMS = frozenset(
         "mod_item",
     }
 )
+_MODULE_OWNERS = frozenset({"mod_item", "impl_item", "trait_item"})
 
 
 @dataclass(frozen=True)
 class ModuleUses:
     """One snapshot's in-file module evidence, resolved once per analysis."""
 
-    reached: frozenset[int]
     unresolved: frozenset[str]
     external: bool
 
 
 def _module_reachable(node: Node, uses: ModuleUses) -> bool:
-    """Report whether a declaration is reached by an in-file module path or an external module."""
-    if uses.external:
+    """Report whether a declaration is reached by an in-file path or an external module."""
+    if uses.external and _module_level(node):
         return True
     name = field(node, "name")
-    if name is None:
-        return False
-    return name.id in uses.reached or node_text(name) in uses.unresolved
+    return name is not None and node_text(name) in uses.unresolved
 
 
-def _qualified_root(node: Node) -> bool:
-    """Report whether an identifier names the crate root of a use or qualified path."""
-    parent = node.parent
-    if parent is None:
-        return False
-    if parent.type in _PATHS:
-        path = field(parent, "path")
-        return path is None or path.id == node.id
-    if parent.type == "scoped_use_list":
-        return field(parent, "path") == node
-    return parent.type == "use_declaration"
+def _module_level(node: Node) -> bool:
+    """Report a declaration owned directly by the file, a module or an impl body."""
+    current = node.parent
+    while current is not None:
+        if current.type == "source_file":
+            return True
+        if current.type == "declaration_list":
+            owner = current.parent
+            return owner is not None and owner.type in _MODULE_OWNERS | {"source_file"}
+        if current.type in {"block", "closure_expression", "function_item"}:
+            return False
+        current = current.parent
+    return False
 
 
 def _module_uses(root: Node) -> ModuleUses:
-    """Resolve each crate, self or super rooted path against the file's own module tree."""
-    reached: set[int] = set()
+    """Resolve each in-file keyword-rooted path against the file's own module tree."""
     unresolved: set[str] = set()
     for node in walk(root):
-        if node.type not in _PATHS:
+        if node.type not in PATHS:
             continue
         segments = _segments(node)
-        if len(segments) < 2 or segments[0] not in _KEYWORDS:
+        if len(segments) < 2 or segments[0] not in MODULES:
             continue
-        target = _target(node, segments)
-        if target is None:
+        if _target(node, segments) is None:
             unresolved.add(segments[-1])
-        else:
-            reached.add(target.id)
-    return ModuleUses(frozenset(reached), frozenset(unresolved), _external_module(root))
+    return ModuleUses(frozenset(unresolved), _external_module(root))
+
+
+def _path_target(node: Node) -> Node | None:
+    """Resolve a keyword-rooted path to the name node of the declaration it reaches."""
+    segments = _segments(node)
+    if len(segments) < 2 or segments[0] not in MODULES:
+        return None
+    return _target(node, segments)
 
 
 def _target(node: Node, segments: tuple[str, ...]) -> Node | None:
     container = _start_container(node, segments[0])
-    for offset, name in enumerate(segments[1:]):
-        item = _item(container, name)
-        if item is None:
-            return None
-        if offset == len(segments) - 2:
-            return field(item, "name")
-        if item.type != "mod_item":
-            return None
-        container = item
-    return None
+    if container is None:
+        return None
+    for name in segments[1:-1]:
+        container = _descend(container, name)
+    if container is None:
+        return None
+    item = _item(container, segments[-1])
+    return field(item, "name") if item is not None else None
 
 
-def _start_container(node: Node, keyword: str) -> Node:
+def _descend(container: Node | None, name: str) -> Node | None:
+    if container is None:
+        return None
+    if name == "super":
+        return _parent_container(container)
+    item = _item(container, name)
+    return item if item is not None and item.type == "mod_item" else None
+
+
+def _start_container(node: Node, keyword: str) -> Node | None:
     enclosing = _enclosing_modules(node)
-    root = _tree_root(node)
     if keyword == "crate":
-        return root
+        return _tree_root(node)
     if keyword == "super":
-        return enclosing[1] if len(enclosing) > 1 else root
-    return enclosing[0] if enclosing else root
+        if not enclosing:
+            return None
+        return enclosing[1] if len(enclosing) > 1 else _tree_root(node)
+    return enclosing[0] if enclosing else _tree_root(node)
+
+
+def _parent_container(container: Node) -> Node | None:
+    enclosing = _enclosing_modules(container)
+    return enclosing[0] if enclosing else _tree_root(container)
 
 
 def _segments(node: Node) -> tuple[str, ...]:
@@ -102,21 +118,16 @@ def _segments(node: Node) -> tuple[str, ...]:
     path, name = field(node, "path"), field(node, "name")
     if name is None:
         return ()
-    prefix = _segments(path) if path is not None and path.type in _PATHS else ()
-    if path is not None and path.type not in _PATHS:
+    prefix = _segments(path) if path is not None and path.type in PATHS else ()
+    if path is not None and path.type not in PATHS:
         prefix = (node_text(path),)
     return (*prefix, node_text(name))
 
 
 def _item(container: Node, name: str) -> Node | None:
-    return next(
-        (
-            child
-            for child in container.named_children
-            if child.type in _ITEMS and _named(child, name)
-        ),
-        None,
-    )
+    body = field(container, "body") if container.type == "mod_item" else None
+    members = (body or container).named_children
+    return next((child for child in members if child.type in _ITEMS and _named(child, name)), None)
 
 
 def _named(item: Node, name: str) -> bool:

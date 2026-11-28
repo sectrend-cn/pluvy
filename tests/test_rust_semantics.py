@@ -351,6 +351,8 @@ def test_rust_enum_variant_fields_are_not_struct_fields() -> None:
 def test_rust_unannotated_tail_call_is_not_a_proven_result() -> None:
     content = "fn helper() {}\npub fn run() { helper() }\n"
     assert not [f for f in _check(content) if f.rule == "unused.return"]
+    discarded = "fn helper() {}\npub fn run() { helper(); }\n"
+    assert not [f for f in _check(discarded) if f.rule == "unused.return"]
 
 
 def test_rust_annotated_result_discarded_is_a_warning() -> None:

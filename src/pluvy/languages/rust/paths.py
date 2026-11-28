@@ -3,8 +3,10 @@
 from tree_sitter import Node
 
 from pluvy.languages.alias_syntax import GrammarNames
+from pluvy.languages.rust.imports import COMMENTS
 from pluvy.parsing.treesitter import field, node_text
 from pluvy.semantics.aliases import QualifiedNames
+from pluvy.semantics.model import ImportedName
 
 _PATHS = frozenset({"scoped_identifier", "scoped_type_identifier"})
 _WRAPPERS = frozenset(
@@ -16,7 +18,8 @@ _WRAPPERS = frozenset(
         "type_cast_expression",
     }
 )
-_COMMENTS = frozenset({"line_comment", "block_comment"})
+TRANSPARENT_CALLS = frozenset({"unwrap", "expect"})
+_COMMENTS = COMMENTS
 
 
 class RustPathNames(GrammarNames):
@@ -28,6 +31,10 @@ class RustPathNames(GrammarNames):
         if node.type == "generic_function":
             return field(node, "function")
         return super().transparent(node)
+
+    def imported(self, entry: ImportedName) -> str:
+        """An imported binding keeps the canonical path of the item it names."""
+        return entry.module
 
 
 def _qualified_path(
@@ -58,9 +65,12 @@ def _scoped(node: Node, names: QualifiedNames, seen: frozenset[int]) -> str:
     return f"{prefix}::{node_text(name)}" if prefix else node_text(name)
 
 
+_IGNORED = _COMMENTS | {"mutable_specifier"}
+
+
 def _unique(node: Node) -> Node | None:
     """Return the single value a transparent wrapper carries, whatever its field name."""
-    children = [child for child in node.named_children if child.type not in _COMMENTS]
+    children = [child for child in node.named_children if child.type not in _IGNORED]
     return children[0] if len(children) == 1 else None
 
 
@@ -71,7 +81,11 @@ def _member(node: Node, names: QualifiedNames, seen: frozenset[int]) -> str:
 
 
 def _callee(call: Node, names: QualifiedNames, seen: frozenset[int]) -> str:
-    path = _qualified_path(field(call, "function"), names, seen)
+    """Spell a call, keeping a transparent unwrap or expect wrapper out of the identity."""
+    callee = field(call, "function")
+    if callee is not None and callee.type == "field_expression" and _transparent_member(callee):
+        return _qualified_path(field(callee, "value"), names, seen | {call.id})
+    path = _qualified_path(callee, names, seen)
     return f"{path}()" if path else ""
 
 
@@ -87,6 +101,11 @@ def _root(node: Node, names: QualifiedNames, seen: frozenset[int]) -> str:
         return names.syntax.imported(imported)
     value = names.assigned(node)
     return _qualified_path(value, names, seen) if value is not None else ""
+
+
+def _transparent_member(node: Node) -> bool:
+    member = field(node, "field")
+    return member is not None and node_text(member) in TRANSPARENT_CALLS
 
 
 def _path_root(node: Node) -> bool:

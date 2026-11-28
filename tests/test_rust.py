@@ -401,10 +401,10 @@ def test_rust_inline_tests_outside_test_paths_are_not_candidates() -> None:
 
 def test_rust_guarded_field_projections_share_one_region() -> None:
     content = """
-struct Source { a: i32, b: i32, c: i32 }
-struct Target { a: i32, b: i32, c: i32 }
+struct Source { a: Option<i32>, b: Option<i32>, c: Option<i32> }
+struct Target { a: Option<i32>, b: Option<i32>, c: Option<i32> }
 fn project(source: &Source) -> Target {
-    let mut target = Target { a: 0, b: 0, c: 0 };
+    let mut target = Target { a: None, b: None, c: None };
     if source.a != None { target.a = source.a; }
     if source.b != None { target.b = source.b; }
     if source.c != None { target.c = source.c; }
@@ -418,13 +418,13 @@ fn project(source: &Source) -> Target {
 
 def test_rust_two_projections_and_non_empty_branches_are_not_reported() -> None:
     content = """
-struct Source { a: i32, b: i32, c: i32 }
-struct Target { a: i32, b: i32, c: i32 }
+struct Source { a: Option<i32>, b: Option<i32>, c: Option<i32> }
+struct Target { a: Option<i32>, b: Option<i32>, c: Option<i32> }
 fn project(source: &Source) -> Target {
-    let mut target = Target { a: 0, b: 0, c: 0 };
+    let mut target = Target { a: None, b: None, c: None };
     if source.a != None { target.a = source.a; }
     if source.b != None { target.b = source.b; }
-    if source.c != None { target.c = source.c; } else { target.c = 1; }
+    if source.c != None { target.c = source.c; } else { target.c = Some(1); }
     target
 }
 """
@@ -489,11 +489,17 @@ def _encoding(body: str) -> list[Finding]:
         "let bytes = serde_json::to_vec(&user)?; std::fs::write(/* audit sink */ path, &bytes)?;",
         "let payload = serde_json::to_string(&user)?; vendor::publish!(header, payload);",
         "let payload = serde_json::to_string(&user)?; vendor::publish!(obj.path, payload);",
-        "let value = serde_json::from_str::<User>(&encoded)?; let _ = value;",
     ],
 )
 def test_rust_encoding_reaching_outputs_is_clean(body: str) -> None:
     assert _encoding(body) == []
+
+
+def test_rust_decoding_stays_internal_and_is_not_an_encoding_flow() -> None:
+    decoded = "let value = serde_json::from_str::<User>(&encoded)?; let _value = value;"
+    assert _encoding(decoded) == []
+    consumed = "let value = serde_json::from_str::<User>(&encoded)?; use_value(value);"
+    assert _encoding(consumed) == []
 
 
 @pytest.mark.parametrize(
@@ -650,17 +656,22 @@ def test_rust_boundary_and_imports_through_the_cli(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     (tmp_path / ".pluvy").mkdir()
-    (tmp_path / ".pluvy/pluvy.json").write_text('{"third_party_modules": ["vendor_api::Client"]}\n')
+    (tmp_path / ".pluvy/pluvy.json").write_text(
+        '{"third_party_modules": ["vendor_api::Client"], "checkers": '
+        '{"architecture.import": {"boundaries": [{"name": "restricted", "sources": ["*.rs"], '
+        '"forbidden_imports": ["vendor::*"]}]}}}\n'
+    )
     (tmp_path / "Example.rs").write_text(
         "use vendor_api::Client;\n"
+        "use vendor::{*};\n"
         "pub fn run() -> String { Client::fetch() }\n"
         "pub fn direct() -> String { vendor_api::Client::fetch() }\n"
     )
     assert main(["--root", str(tmp_path), "--all", "--format", "json"]) == 1
     report = Report.model_validate_json(capsys.readouterr().out)
-    assert [(f.line, f.column) for f in report.findings if f.rule == "type.boundary"] == [
-        (2, 26),
-        (3, 29),
+    assert [(f.line, f.column) for f in report.findings if f.rule == "type.boundary"] == [(3, 26)]
+    assert [(f.line, f.column) for f in report.findings if f.rule == "architecture.import"] == [
+        (2, 1)
     ]
 
 
@@ -689,10 +700,15 @@ def test_rust_local_module_function_is_not_an_encoder() -> None:
     assert _rules(content, Policy(), "type.broad") == []
 
 
-def test_rust_direct_configured_path_is_a_boundary() -> None:
+def test_rust_full_path_configuration_only_classifies_imported_names() -> None:
     policy = Policy(third_party_modules=("vendor_api::Client",))
-    content = "pub fn run() -> String { vendor_api::Client::fetch() }\n"
-    assert [(f.line, f.column) for f in _rules(content, policy, "type.boundary")] == [(1, 26)]
+    direct = (
+        "pub fn run() -> String { vendor_api::Client::fetch() }\n"
+        "pub fn other() -> String { vendor_api::Other::fetch() }\n"
+    )
+    assert _rules(direct, policy, "type.boundary") == []
+    imported = "use vendor_api::Client;\npub fn run() -> String { Client::fetch() }\n"
+    assert [(f.line, f.column) for f in _rules(imported, policy, "type.boundary")] == [(2, 26)]
 
 
 @pytest.mark.parametrize(
@@ -739,10 +755,12 @@ def test_rust_self_annotations_resolve_to_the_impl_type(annotation: str) -> None
     content = (
         "struct P { x: i32 }\n"
         "impl P { pub fn same(&self, other: " + annotation + ") -> i32 { "
-        "let _value = other; self.x } }\n"
+        "self.x + other.x } }\n"
         "pub fn run() { let p = P { x: 1 }; let _value = p.same(&p); }\n"
     )
-    assert not [f for f in _check(content) if f.rule == "unused.parameter"]
+    findings = _check(content)
+    assert not [f for f in findings if f.rule == "unused.parameter"]
+    assert not [f for f in findings if f.rule == "unused.field"]
 
 
 @pytest.mark.parametrize(
@@ -780,11 +798,18 @@ def test_rust_parameter_counts_skip_receivers_and_comments() -> None:
 
 
 def test_rust_value_block_tail_expression_is_not_a_statement() -> None:
-    content = "pub fn f() { let x = { if true {1} else {2} }; let _value = x; }\n"
+    wrapped = "pub fn f() { let x = { if true {1} else {2} }; let _value = x; }\n"
+    tail = "pub fn f() { let x = { one(); two(); 3 }; let _value = x; }\n"
+    block = "fn one() {}\nfn two() {}\n" + tail
     policy = Policy(checkers=Checkers(function_size=FunctionSizeOptions(statements=2)))
-    assert _rules(content, policy, "size.statements") == []
-    control = "pub fn f() { let x = if true {1} else {2}; let _value = x; }\n"
-    assert _rules(control, policy, "size.statements") == []
+    findings = _rules(wrapped, policy, "size.statements")
+    assert [(f.line, f.column) for f in findings] == [(1, 1)]
+    assert "is 3;" in findings[0].message
+    plain = "pub fn f() { let x = if true {1} else {2}; let _value = x; }\n"
+    assert _rules(plain, policy, "size.statements") == []
+    assert [(f.line, f.column) for f in _rules(block, policy, "size.statements")] == [(3, 1)]
+    wider = Policy(checkers=Checkers(function_size=FunctionSizeOptions(statements=4)))
+    assert _rules(block, wider, "size.statements") == []
 
 
 def test_rust_struct_initializer_guarded_projection() -> None:
@@ -884,7 +909,10 @@ def test_rust_uninvoked_transmute_reference_is_not_an_assertion() -> None:
     ],
 )
 def test_rust_in_file_module_paths_resolve(content: str) -> None:
-    assert [f for f in _check(content) if f.rule == "unused.function"] == []
+    findings = _check(content)
+    assert [f for f in findings if f.rule == "unused.function"] == []
+    assert [f for f in findings if f.rule == "unused.field"] == []
+    assert [f for f in findings if f.rule == "unused.return"] == []
 
 
 def test_rust_private_function_without_any_module_path_is_reported() -> None:
@@ -915,3 +943,517 @@ def test_rust_local_value_name_is_not_the_erased_json_value() -> None:
     assert [(f.line, f.column) for f in _rules(imported, Policy(), "type.broad")] == [(2, 19)]
     shadowed = "use serde_json::Value;\nstruct Value { n: i32 }\npub fn run(value: Value) {}\n"
     assert [f for f in _check(shadowed) if f.rule == "type.broad"] == []
+
+
+def _import_policy(*forbidden: str) -> Policy:
+    boundary = Boundary(name="restricted", sources=("*.rs",), forbidden_imports=forbidden)
+    return Policy(checkers=Checkers(architecture_import=ImportOptions(boundaries=(boundary,))))
+
+
+def test_rust_bare_use_lists_keep_canonical_identities() -> None:
+    policy = _import_policy("vendor::*")
+    for declaration in (
+        "use {vendor::Client};",
+        "use vendor::{{Client}};",
+        "use {vendor::Client};",
+    ):
+        findings = _rules(declaration + "\n", policy, "architecture.import")
+        assert [(f.line, f.column) for f in findings] == [(1, 1)]
+        assert findings[0].message.endswith("vendor::Client")
+    assert _rules("use {allowed::Thing};\n", policy, "architecture.import") == []
+
+
+def test_rust_bare_use_lists_keep_third_party_bindings() -> None:
+    policy = Policy(third_party_modules=("vendor_api::Client",))
+    content = "use {vendor_api::Client};\npub fn run() -> String { Client::fetch() }\n"
+    assert [(f.line, f.column) for f in _rules(content, policy, "type.boundary")] == [(2, 26)]
+
+
+def test_rust_crate_root_configuration_covers_direct_paths() -> None:
+    policy = Policy(third_party_modules=("vendor_api",))
+    content = (
+        "pub fn a() -> String { vendor_api::Client::fetch() }\n"
+        "pub fn b() -> String { ::vendor_api::Client::fetch() }\n"
+        "mod inner { pub fn c() -> String { vendor_api::Client::fetch() } }\n"
+        "pub fn d() -> String { inner::c() }\n"
+    )
+    findings = _rules(content, policy, "type.boundary")
+    assert [(f.line, f.column) for f in findings] == [(1, 24), (2, 24), (3, 36)]
+
+
+def test_rust_crate_root_configuration_ignores_used_names() -> None:
+    policy = Policy(third_party_modules=("vendor_api",))
+    content = "use vendor_api::Client;\npub fn run() -> String { Client::fetch() }\n"
+    assert _rules(content, policy, "type.boundary") == []
+
+
+def test_rust_full_path_configuration_keeps_broad_types() -> None:
+    policy = Policy(third_party_modules=("serde_json::Value",))
+    content = "pub fn run(value: serde_json::Value) {}\n"
+    assert [(f.line, f.column) for f in _rules(content, policy, "type.broad")] == [(1, 19)]
+
+
+def test_rust_local_module_shadows_external_crate() -> None:
+    policy = Policy(third_party_modules=("vendor_api",))
+    direct = (
+        "mod vendor_api { pub mod Client { pub fn fetch() -> String { String::new() } } }\n"
+        "pub fn run() -> String { vendor_api::Client::fetch() }\n"
+    )
+    assert _rules(direct, policy, "type.boundary") == []
+    imported = (
+        "mod vendor_api { pub mod Client { pub fn fetch() -> String { String::new() } } }\n"
+        "use vendor_api::Client;\npub fn run() -> String { Client::fetch() }\n"
+    )
+    assert _rules(imported, policy, "type.boundary") == []
+
+
+def test_rust_local_module_shadows_encoder_and_stream_identities() -> None:
+    encoder = (
+        "mod serde_json { pub fn to_string() -> String { String::new() } }\n"
+        "use serde_json::to_string;\npub fn run() { let _ = to_string(); }\n"
+    )
+    assert _rules(encoder, Policy(), "type.broad") == []
+    alias = (
+        "mod serde_json { pub fn to_string() -> String { String::new() } }\n"
+        "use serde_json as sj;\npub fn run() { let _ = sj::to_string(); }\n"
+    )
+    assert _rules(alias, Policy(), "type.broad") == []
+    stream = (
+        "mod std { pub mod io { pub fn stdout() -> Vec<u8> { Vec::new() } } }\n"
+        "use std::io;\n"
+        "pub fn run() -> Result<(), String> { let payload = serde_json::to_string(&1)?; "
+        "let _ = io::stdout(); Ok(()) }\n"
+    )
+    assert len(_rules(stream, Policy(), "type.broad")) == 1
+
+
+@pytest.mark.parametrize(
+    "conversion",
+    [
+        "let _u: User = raw.parse::<User>().unwrap();",
+        "let _u: User = (raw).parse::<User>().unwrap();",
+        "let _s = (raw).to_string();",
+        "let _u: User = decode::<User>(&raw);",
+    ],
+)
+def test_rust_boundary_results_convert_through_data_flow(conversion: str) -> None:
+    prefix = "struct User;\nfn decode<T>(_input: &str) -> T { unimplemented!() }\n"
+    direct = prefix + "pub fn run() { let raw = vendor_api::Client::fetch(); " + conversion + " }\n"
+    assert _rules(direct, Policy(third_party_modules=("vendor_api",)), "type.boundary") == []
+    imported = (
+        prefix
+        + "use vendor_api::Client;\n"
+        + "pub fn run() { let raw = Client::fetch(); "
+        + conversion
+        + " }\n"
+    )
+    policy = Policy(third_party_modules=("vendor_api::Client",))
+    assert _rules(imported, policy, "type.boundary") == []
+
+
+def test_rust_boundary_results_reach_the_binding_when_not_converted() -> None:
+    policy = Policy(third_party_modules=("vendor_api",))
+    content = (
+        "use vendor_api::Client;\n"
+        "pub fn run() { let raw = vendor_api::Client::fetch(); send(raw); }\n"
+    )
+    assert [(f.line, f.column) for f in _rules(content, policy, "type.boundary")] == [(2, 20)]
+
+
+@pytest.mark.parametrize(
+    ("body", "reported"),
+    [
+        ('println!("{{payload}}");', True),
+        ('println!("{payload_more}");', True),
+        ('println!("{payload:?}");', False),
+        ('println!("{p}", p = payload);', False),
+        ('println!("{payload}"); send(payload);', True),
+        ('let label = format!("{payload}"); println!("{label}");', True),
+        (
+            'let label = format!("{payload}"); println!("{payload}"); let _used = label;',
+            True,
+        ),
+        ('println!("{payload}");', False),
+    ],
+)
+def test_rust_inline_capture_is_exact_and_function_scoped(body: str, reported: bool) -> None:
+    content = (
+        "struct User;\nfn send(_value: String) {}\n"
+        "pub fn run(user: &User) -> Result<(), String> { "
+        "let payload = serde_json::to_string(&user)?; " + body + " Ok(()) }\n"
+    )
+    findings = _rules(content, Policy(), "type.broad")
+    assert bool(findings) is reported
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        'fn inner() { println!("{payload}"); } inner();',
+        'let printer = || println!("{payload}"); printer();',
+    ],
+)
+def test_rust_inline_capture_inside_a_nested_function_does_not_exempt(body: str) -> None:
+    content = (
+        "struct User;\n"
+        "pub fn run(user: &User) -> Result<(), String> { "
+        "let payload = serde_json::to_string(&user)?; " + body + " Ok(()) }\n"
+    )
+    assert len(_rules(content, Policy(), "type.broad")) == 1
+
+
+def test_rust_inline_capture_of_another_function_does_not_exempt() -> None:
+    content = (
+        "struct User;\n"
+        'fn other() { let payload = String::new(); println!("{payload}"); }\n'
+        "pub fn run(user: &User) -> Result<(), String> { "
+        "let payload = serde_json::to_string(&user)?; Ok(()) }\n"
+    )
+    findings = _rules(content, Policy(), "type.broad")
+    assert [(f.line, f.column) for f in findings] == [(3, 63)]
+
+
+@pytest.mark.parametrize(
+    ("arguments", "body", "permitted"),
+    [
+        ([1], 'vendor::publish!("tag", payload.len());', False),
+        ([1], "vendor::publish!(payload);", False),
+        ([0], 'vendor::publish!("{}", payload);', True),
+        ([0], "vendor::publish!(payload);", True),
+        ([0], 'vendor::publish!("tag", payload);', False),
+        ([1], 'vendor::publish!("tag", payload);', True),
+    ],
+)
+def test_rust_configured_macro_slots_count_after_the_format_string(
+    arguments: list[int], body: str, permitted: bool
+) -> None:
+    policy = Policy.model_validate_json(
+        '{"checkers": {"type.broad": {"encoding": {"outputs": [{"call": '
+        '"vendor::publish", "arguments": ' + repr(arguments).replace("'", '"') + "}]}}}}"
+    )
+    content = (
+        "struct User;\n"
+        "pub fn run(user: &User) -> Result<(), String> { "
+        "let payload = serde_json::to_string(&user)?; " + body + " Ok(()) }\n"
+    )
+    assert (len(_rules(content, policy, "type.broad")) == 0) is permitted
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "assert!(!true);",
+        "assert_eq!(-1, 1);",
+        "assert_eq!(pick::<u8, u8>(1), 2);",
+        "assert!(value != value);",
+        "assert!(first == second);",
+        "assert_ne!(value, value);",
+        "assert_eq!(value, 1);",
+    ],
+)
+def test_rust_non_mirrored_assertions_are_not_tautologies(body: str) -> None:
+    content = (
+        "#[test]\nfn checks() { let (value, first, second) = (1, 1, 2); " + body + " }\n"
+        "fn pick<A, B>(input: A) -> A { input }\n"
+    )
+    findings = _check(content, path="tests/sample.rs")
+    assert not [f for f in findings if f.rule in {"test.tautology", "test.vacuous"}]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "assert!(value == value);",
+        "debug_assert!(value == value);",
+        "assert_eq!(pick::<u8, u8>(value), pick::<u8, u8>(value));",
+        "assert!(true);",
+        "assert_eq!(-1, -1);",
+    ],
+)
+def test_rust_mirrored_assertions_remain_tautologies(body: str) -> None:
+    content = (
+        "#[test]\nfn checks() { let value = 1; " + body + " }\n"
+        "fn pick<A, B>(input: A) -> A { input }\n"
+    )
+    findings = _rules(content, Policy(), "test.tautology", path="tests/sample.rs")
+    assert [(f.line, f.column) for f in findings] == [(2, 30)]
+
+
+def test_rust_declared_wrapper_keeps_field_ownership() -> None:
+    content = (
+        "struct P { size: usize }\n"
+        "struct Wrap<T> { size: usize, inner: T }\n"
+        "impl P { pub fn get(h: &Wrap<Self>) -> usize { h.size } }\n"
+        "pub fn run() { let w = Wrap { size: 1, inner: P { size: 2 } }; "
+        "let _value = w.inner.get(&w); }\n"
+    )
+    assert [(f.line, f.column) for f in _check(content) if f.rule == "unused.field"] == [(1, 12)]
+
+
+def test_rust_standard_wrapper_keeps_the_impl_type_as_owner() -> None:
+    content = (
+        "struct P { size: usize }\n"
+        "impl P { pub fn get(h: &Option<Self>) -> usize { h.size } }\n"
+        "pub fn run() { let p = P { size: 1 }; let _value = p.get(&Some(P { size: 2 })); }\n"
+    )
+    assert [f for f in _check(content) if f.rule == "unused.field"] == []
+
+
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        (
+            "fn h() -> i32 { 1 }\npub fn run() { crate::h(); }\n",
+            [(2, 16)],
+        ),
+        (
+            "fn h() -> i32 { 1 }\npub fn run() { self::h(); }\n",
+            [(2, 16)],
+        ),
+        (
+            "fn b() -> i32 { 1 }\nmod inner { pub fn run() { super::b(); } }\n"
+            "pub fn main() { let _value = inner::run(); }\n",
+            [(2, 28)],
+        ),
+        (
+            "fn h() -> i32 { 1 }\nmod m { use super::h as g; pub fn run() { g(); } }\n"
+            "pub fn main() { let _value = m::run(); }\n",
+            [(2, 43)],
+        ),
+        (
+            "fn h() -> i32 { 1 }\nmod m { use super::{h}; pub fn run() { h(); } }\n"
+            "pub fn main() { let _value = m::run(); }\n",
+            [(2, 40)],
+        ),
+        (
+            "fn a() -> i32 { 1 }\nmod m { pub mod n { pub fn f() { super::super::a(); } } }\n"
+            "pub fn main() { m::n::f(); }\n",
+            [(2, 34)],
+        ),
+    ],
+)
+def test_rust_module_paths_resolve_to_the_called_declaration(
+    content: str, expected: list[tuple[int, int]]
+) -> None:
+    findings = _check(content)
+    assert [(f.line, f.column) for f in findings if f.rule == "unused.return"] == expected
+    assert not [f for f in findings if f.rule == "unused.function"]
+
+
+def test_rust_inner_module_self_path_hits_the_inner_declaration() -> None:
+    content = (
+        "fn h() -> i32 { 1 }\n"
+        "mod m { fn h() -> i32 { 2 } pub fn run() { let _value = self::h(); } }\n"
+        "pub fn main() { let _value = h(); m::run(); }\n"
+    )
+    assert _check(content) == ()
+
+
+def test_rust_root_level_super_path_is_conservatively_exempt() -> None:
+    content = "fn a() -> i32 { 1 }\npub fn run() { super::a(); }\n"
+    findings = _check(content)
+    assert [f for f in findings if f.rule == "unused.function"] == []
+    assert [f for f in findings if f.rule == "unused.return"] == []
+
+
+def test_rust_external_module_exempts_module_level_declarations_only() -> None:
+    private_field = "mod child;\nstruct S { value: i32 }\npub fn run() {}\n"
+    assert [f for f in _check(private_field) if f.rule == "unused.field"] == []
+    nested = "mod child;\npub fn run() { fn local_dead() {} }\n"
+    assert [(f.rule, f.line, f.column) for f in _check(nested)] == [("unused.function", 2, 19)]
+    closure = "mod child;\npub fn run() { let dead = || {}; }\n"
+    assert [(f.rule, f.line, f.column) for f in _check(closure)] == [("unused.function", 2, 20)]
+    method = "mod child;\nstruct S;\nimpl S { fn helper(&self) {} }\n"
+    assert [f for f in _check(method) if f.rule == "unused.function"] == []
+
+
+def test_rust_inline_module_constants_are_not_fields() -> None:
+    content = (
+        "pub mod config { pub const TIMEOUT: u64 = 30; pub static LIMIT: u64 = 3; }\n"
+        "pub fn run() {}\n"
+    )
+    assert [f for f in _check(content) if f.rule == "unused.field"] == []
+
+
+@pytest.mark.parametrize(
+    ("pattern", "reported"),
+    [
+        ("P { v: 0 }", False),
+        ("P { v: Some(_) }", False),
+        ("P { v: bound }", False),
+        ("P { v: _ }", True),
+    ],
+)
+def test_rust_struct_pattern_reads_every_bound_subpattern(pattern: str, reported: bool) -> None:
+    content = "struct P { v: Option<i32> }\npub fn run(p: P) { let " + pattern + " = p; }\n"
+    findings = [f for f in _check(content) if f.rule == "unused.field"]
+    assert bool(findings) is reported
+
+
+def test_rust_struct_pattern_wildcard_reads_no_field() -> None:
+    content = (
+        "struct Q { value: i32, other: i32 }\npub fn run(q: Q) { let Q { value: _, .. } = q; }\n"
+    )
+    findings = [f for f in _check(content) if f.rule == "unused.field"]
+    assert [(f.line, f.column) for f in findings] == [(1, 12), (1, 24)]
+
+
+@pytest.mark.parametrize(
+    ("body", "reported"),
+    [
+        ("let f = || { return (1); }; f();", True),
+        ("let f = || { return i(); }; f();", True),
+        ("let f = || { return *&(); }; f();", False),
+        ("let f = || { untracked() }; f();", False),
+        ("let f = || { () }; f();", False),
+        ("let f = || { helper() }; f();", True),
+    ],
+)
+def test_rust_return_values_require_proven_expressions(body: str, reported: bool) -> None:
+    content = (
+        "fn i() -> i32 { 1 }\nfn helper() -> i32 { 1 }\nfn untracked() {}\n"
+        "pub fn run() { " + body + " }\n"
+    )
+    findings = [f for f in _check(content) if f.rule == "unused.return"]
+    assert bool(findings) is reported
+
+
+def test_rust_parenthesized_stream_receiver_is_terminal() -> None:
+    content = (
+        "pub fn run() -> Result<(), String> { let bytes = serde_json::to_vec(&1)?; "
+        "(&mut std::io::stdout()).write_all(&bytes)?; Ok(()) }\n"
+    )
+    assert _rules(content, Policy(), "type.broad") == []
+
+
+def test_rust_explicit_write_requires_a_proven_stream_receiver() -> None:
+    permitted = (
+        "pub fn run() -> Result<(), String> { let bytes = serde_json::to_vec(&1)?; "
+        "std::io::Write::write_all(&mut std::io::stdout(), &bytes)?; Ok(()) }\n"
+    )
+    assert _rules(permitted, Policy(), "type.broad") == []
+    memory = (
+        "pub fn run() -> Result<(), String> { let bytes = serde_json::to_vec(&1)?; "
+        "std::io::Write::write_all(&mut Vec::new(), &bytes)?; Ok(()) }\n"
+    )
+    assert len(_rules(memory, Policy(), "type.broad")) == 1
+    writeln = (
+        "pub fn run() -> Result<(), String> { let bytes = serde_json::to_vec(&1)?; "
+        "std::io::stdout().writeln(&bytes)?; Ok(()) }\n"
+    )
+    assert len(_rules(writeln, Policy(), "type.broad")) == 1
+
+
+@pytest.mark.parametrize(
+    ("body", "permitted"),
+    [
+        ('let s = serde_json::to_string(&1).unwrap(); println!("{s}");', True),
+        ('let s = serde_json::to_string(&1).expect("boom"); println!("{s}");', True),
+        (
+            "let bytes = serde_json::to_vec(&1)?; "
+            'std::fs::File::create("x").unwrap().write_all(&bytes)?;',
+            True,
+        ),
+        (
+            "let bytes = serde_json::to_vec(&1)?; "
+            'let mut f = std::fs::File::create("x").unwrap(); f.write_all(&bytes)?;',
+            True,
+        ),
+        ("let n = serde_json::to_string(&1).unwrap().len(); let _n = n;", False),
+    ],
+)
+def test_rust_unwrap_and_expect_are_transparent(body: str, permitted: bool) -> None:
+    content = (
+        "pub fn run() -> Result<(), String> { " + body + " Ok(()) }\n"
+        if "?" in body
+        else "pub fn run() { " + body + " }\n"
+    )
+    assert (_rules(content, Policy(), "type.broad") == []) is permitted
+
+
+def test_rust_closure_parameters_count_by_top_level_pattern() -> None:
+    content = (
+        "pub fn run() { let f = |(a, b), (c, d)| a + b + c + d; let _value = f((1, 2), (3, 4)); }\n"
+    )
+    policy = Policy(checkers=Checkers(function_size=FunctionSizeOptions(parameters=1)))
+    findings = _rules(content, policy, "size.parameters")
+    assert [(f.line, f.column) for f in findings] == [(1, 24)]
+    assert "is 2;" in findings[0].message
+
+
+def test_rust_control_statements_count_in_blocks() -> None:
+    content = "fn foo() {}\npub fn run() { if true {} foo(); }\n"
+    policy = Policy(checkers=Checkers(function_size=FunctionSizeOptions(statements=1)))
+    findings = _rules(content, policy, "size.statements")
+    assert [(f.line, f.column) for f in findings] == [(2, 1)]
+    assert "is 2;" in findings[0].message
+
+
+def test_rust_import_evidence_is_expanded_once_and_not_retained(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import gc
+    import weakref
+
+    from tree_sitter import Node
+
+    from pluvy.languages.rust import imports as rust_imports
+    from pluvy.languages.rust.plugin import RustLanguage
+    from pluvy.languages.rust.semantic_syntax import RustSemanticSyntax
+
+    calls: list[int] = []
+    original = rust_imports._expand_use
+
+    def counted(argument: Node) -> tuple[rust_imports.UseEntry, ...]:
+        calls.append(argument.id)
+        return original(argument)
+
+    monkeypatch.setattr(rust_imports, "_expand_use", counted)
+    use_list = ", ".join(f"name{index}" for index in range(20))
+    content = (
+        "use serde_json::{" + use_list + "};\n"
+        "pub fn run(" + ", ".join(f"v{index}: serde_json::Value" for index in range(40)) + ") {}\n"
+    )
+    findings = _check(content)
+    assert findings
+    assert len(calls) == 1
+    context = RustLanguage().parser.parse(
+        Source("Example.rs", content.encode(), Language.RUST), Policy()
+    )
+    syntax = RustSemanticSyntax()
+    evidence = syntax.import_evidence(context)
+    assert syntax.import_evidence(context) is evidence
+    reference = weakref.ref(context)
+    del context
+    gc.collect()
+    assert reference() is None
+
+
+def test_rust_extern_crate_bindings_keep_their_identity() -> None:
+    content = (
+        "extern crate serde_json as sj;\n"
+        "pub fn run() -> Result<(), String> { let _ = sj::to_string(&1)?; Ok(()) }\n"
+    )
+    findings = _rules(content, Policy(), "type.broad")
+    assert [(f.line, f.column) for f in findings] == [(2, 46)]
+
+
+def test_rust_turbofish_calls_resolve_without_losing_boundary_evidence() -> None:
+    unresolved = (
+        "struct User;\nfn decode<T>(input: &str) -> T { consume(input) }\n"
+        "fn consume<T>(_input: &str) -> T { unimplemented!() }\n"
+        'pub fn run() { let _value = decode::<User>("x"); }\n'
+    )
+    assert [f for f in _check(unresolved) if f.rule == "unused.function"] == []
+    policy = Policy(third_party_modules=("vendor_api",))
+    concrete = (
+        "struct User;\npub fn run() -> User { vendor_api::Client::fetch::<User>().unwrap() }\n"
+    )
+    assert _rules(concrete, policy, "type.boundary") == []
+    erased = (
+        "use serde_json::Value as Json;\n"
+        "pub fn run() -> usize { vendor_api::Client::fetch::<Json>().len() }\n"
+    )
+    assert [(f.rule, f.line, f.column) for f in _rules(erased, policy, "type.boundary")] == [
+        ("type.boundary", 2, 25)
+    ]

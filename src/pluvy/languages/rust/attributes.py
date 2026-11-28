@@ -78,5 +78,5 @@ def _groups(arguments: Node) -> tuple[tuple[Node, ...], ...]:
 
 def _group_path(group: tuple[Node, ...]) -> str | None:
     """Spell one conditional argument's attribute path, ignoring its own arguments."""
-    path = next((node for node in group if node.type in _PATHS), None)
-    return node_text(path) if path is not None else None
+    names = [node_text(node) for node in group if node.type == "identifier"]
+    return "::".join(names) if names else None

@@ -12,6 +12,47 @@ from pluvy.parsing.treesitter import field, spelling, walk
 from pluvy.source import Source
 
 _DECLARATIONS = frozenset({"let_declaration", "const_item", "static_item"})
+_SKIPPED_CHILDREN = frozenset({"line_comment", "block_comment"})
+_STATEMENT_ONLY = frozenset(
+    {
+        "if_expression",
+        "match_expression",
+        "while_expression",
+        "for_expression",
+        "loop_expression",
+        "block",
+        "unsafe_block",
+        "async_block",
+        "const_block",
+    }
+)
+_VALUE_BLOCK_OWNERS = frozenset(
+    {
+        "arguments",
+        "array_expression",
+        "assignment_expression",
+        "binary_expression",
+        "compound_assignment_expr",
+        "else_clause",
+        "field_initializer",
+        "for_expression",
+        "if_expression",
+        "index_expression",
+        "let_declaration",
+        "match_arm",
+        "parenthesized_expression",
+        "reference_expression",
+        "return_expression",
+        "struct_expression",
+        "tuple_expression",
+        "type_cast_expression",
+        "unary_expression",
+        "unsafe_block",
+        "async_block",
+        "const_block",
+        "while_expression",
+    }
+)
 _ITEMS = frozenset(
     {
         "function_item",
@@ -53,18 +94,35 @@ def _semicolon(node: Node) -> bool:
     return any(child.type == ";" for child in node.children)
 
 
-def _statement_position(node: Node) -> bool:
-    """Report whether a node occupies a statement position, inheriting through trailing values."""
-    parent = node.parent
-    if parent is None:
+def _children(node: Node) -> tuple[Node, ...]:
+    return tuple(child for child in node.named_children if child.type not in _SKIPPED_CHILDREN)
+
+
+def _is_tail(node: Node, block: Node) -> bool:
+    children = _children(block)
+    return bool(children) and children[-1].id == node.id
+
+
+def _value_block(block: Node) -> bool:
+    parent = block.parent
+    return parent is not None and parent.type in _VALUE_BLOCK_OWNERS
+
+
+def _block_value(block: Node) -> bool:
+    """Report a block whose statements beyond the tail are at most one."""
+    children = _children(block)
+    return len(children[:-1]) <= 1 if children else False
+
+
+def _value_statement(node: Node) -> bool:
+    """Report an expression without a semicolon that is a real value, not control flow."""
+    children = [child for child in node.named_children if child.type not in _SKIPPED_CHILDREN]
+    if len(children) != 1:
         return False
-    if parent.type in {"function_item", "closure_expression"}:
-        return True
-    if parent.type == "expression_statement":
-        return _semicolon(parent) or _statement_position(parent)
-    if parent.type == "block":
-        return _statement_position(parent)
-    return parent.type in _NESTED and _statement_position(parent)
+    inner = children[0]
+    if inner.type == "block":
+        return _block_value(inner)
+    return inner.type not in _STATEMENT_ONLY
 
 
 def _receiver(node: Node) -> bool:
@@ -72,10 +130,6 @@ def _receiver(node: Node) -> bool:
     return node.type == "self_parameter" or (
         node.type == "parameter" and pattern is not None and pattern.type == "self"
     )
-
-
-def _parameter(node: Node) -> bool:
-    return node.type in {"identifier", "parameter"}
 
 
 class RustMetrics(GrammarMetrics):
@@ -92,7 +146,7 @@ class RustMetrics(GrammarMetrics):
         if parameters is None:
             return 0
         if parameters.type == "closure_parameters":
-            return sum(1 for child in parameters.named_children if _parameter(child))
+            return len(_children(parameters))
         return sum(
             1
             for child in parameters.named_children
@@ -106,14 +160,15 @@ class RustMetrics(GrammarMetrics):
         return super().decisions(node, source) + int(node.type in _DECISIONS)
 
     def is_statement(self, node: Node) -> bool:
+        """Count statements, keeping only a value block's tail expression out of the total."""
         parent = node.parent
         if node.type in _DECLARATIONS:
             return True
         if parent is None or parent.type != "block" or node.type in _ITEMS:
             return False
-        if node.type == "expression_statement" and not _semicolon(node):
-            return False
-        return _statement_position(parent)
+        if node.type == "expression_statement":
+            return _semicolon(node) or not _value_statement(node)
+        return not (_value_block(parent) and _is_tail(node, parent))
 
 
 class RustImports(TreeImports):
