@@ -48,11 +48,11 @@ def _bytes(node: Node, group: tuple[Node, ...]) -> bytes:
 _PRECEDENCE = (
     frozenset({"||"}),
     frozenset({"&&"}),
+    frozenset({"==", "!="}),
+    frozenset({"<", ">", "<=", ">="}),
     frozenset({"|"}),
     frozenset({"^"}),
     frozenset({"&"}),
-    frozenset({"==", "!="}),
-    frozenset({"<", ">", "<=", ">="}),
     frozenset({"<<", ">>"}),
     frozenset({"+", "-"}),
     frozenset({"*", "/", "%"}),

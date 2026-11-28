@@ -91,7 +91,7 @@ def _value_block(block: Node) -> bool:
     parent = block.parent
     if parent is None:
         return False
-    if parent.type in _VALUE_SLOTS:
+    if parent.type in _VALUE_SLOTS or _function_body(block):
         return True
     if parent.type == "block":
         return _value_block(parent)
@@ -103,12 +103,36 @@ def _value_block(block: Node) -> bool:
     return owner is not None and _value_position(owner)
 
 
+def _function_body(block: Node) -> bool:
+    """Report a block written as the body of a function or closure."""
+    parent = block.parent
+    if parent is None or parent.type not in {"function_item", "closure_expression"}:
+        return False
+    body = field(parent, "body")
+    return body is not None and body.id == block.id
+
+
+def _two_armed(node: Node) -> bool:
+    """Report an if expression whose else arm can make it produce a value."""
+    return node.type == "if_expression" and field(node, "alternative") is not None
+
+
+def _control_statement(node: Node) -> bool:
+    """Report a statement whose own expression is a control construct."""
+    if node.type in _CONTROL:
+        return True
+    return node.type == "expression_statement" and any(
+        child.type in _CONTROL for child in node.named_children
+    )
+
+
 def _branch_owner(node: Node) -> Node | None:
     """Return the construct whose position a branch body inherits."""
     if node.type == "if_expression":
-        return node
+        return node if _two_armed(node) else None
     if node.type == "else_clause":
-        return node.parent
+        owner = node.parent
+        return owner if owner is not None and _two_armed(owner) else None
     if node.type in _LOOPS:
         return None
     current = node.parent if node.type == "match_arm" else None
@@ -183,6 +207,8 @@ class RustMetrics(GrammarMetrics):
         if parent is None or parent.type != "block" or node.type in _ITEMS:
             return False
         if node.type == "expression_statement" and _semicolon(node):
+            return True
+        if _function_body(parent) and _control_statement(node):
             return True
         return not (_value_block(parent) and _is_tail(node, parent))
 

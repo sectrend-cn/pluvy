@@ -8,6 +8,7 @@ from tree_sitter import Node
 
 from pluvy.analysis.context import TreeContext
 from pluvy.languages.rust.attributes import _attribute_paths
+from pluvy.languages.rust.bindings import _visible_binding
 from pluvy.languages.rust.captures import _internal_capture
 from pluvy.languages.rust.consumed_fields import RustConsumedFields
 from pluvy.languages.rust.imports import (
@@ -20,11 +21,9 @@ from pluvy.languages.rust.imports import (
     PATHS as _PATHS,
 )
 from pluvy.languages.rust.imports import (
-    _absolute_use,
     _declaration_entries,
-    _expand_use,
+    _item_absolute,
     _module_root,
-    _module_scope,
     _qualified_root,
     _root_node,
     _scope_modules,
@@ -40,7 +39,7 @@ from pluvy.languages.rust.modules import (
 from pluvy.languages.rust.paths import RustPathNames, _qualified_path, _transparent_call
 from pluvy.languages.rust.patterns import _pattern_names
 from pluvy.languages.semantic_nodes import SemanticNodes
-from pluvy.parsing.treesitter import field, node_text, spelling, walk
+from pluvy.parsing.treesitter import field, node_text, walk
 from pluvy.semantics.aliases import QualifiedNames
 from pluvy.semantics.index import SemanticIndex
 from pluvy.semantics.model import ImportedName, Symbol
@@ -199,6 +198,7 @@ class ImportEvidence:
 
     entries: tuple[ImportedName, ...]
     modules: dict[int, str]
+    aliases: dict[int, tuple[tuple[str, str], ...]]
 
 
 class RustSemanticSyntax(SemanticNodes):
@@ -294,10 +294,10 @@ class RustSemanticSyntax(SemanticNodes):
 
     def result_annotation(self, node: Node) -> Node | None:
         """Spell a bare Self result as the type of the impl that declares it."""
-        return _self_type(node, super().result_annotation(node))
+        return _self_type(node, _alias_type(node, super().result_annotation(node)))
 
     def parameter_annotation(self, node: Node, stop: Node) -> Node | None:
-        return _self_type(node, super().parameter_annotation(node, stop))
+        return _self_type(node, _alias_type(node, super().parameter_annotation(node, stop)))
 
     def function_name(self, node: Node) -> Node | None:
         if node.type == "closure_expression":
@@ -356,11 +356,11 @@ class RustSemanticSyntax(SemanticNodes):
         return self._named_value(node)
 
     def _named_value(self, node: Node) -> Node | None:
-        """Reduce turbofish calls and keyword or absolute paths to the declared name."""
+        """Reduce turbofish calls and module paths to the declared name they reach."""
         if node.type == "generic_function":
             return field(node, "function")
         if node.type in _PATHS and _module_rooted(node):
-            return _path_target(node)
+            return _path_value(node)
         if node.type in _PATHS and _absolute_path(node):
             return field(node, "name")
         return super().wrapped_value(node)
@@ -410,15 +410,39 @@ class RustSemanticSyntax(SemanticNodes):
         return _token_parts(node) or super().member_parts(node)
 
     def call(self, node: Node) -> Node | None:
-        """Resolve a call target, following in-file keyword-rooted alias imports."""
+        """Resolve a call target, following the alias binding visible at the call site."""
         if node.type == "macro_invocation":
             return field(node, "macro")
         callee = super().call(node)
-        if callee is not None and callee.type == "identifier":
-            target = _alias_target(callee)
-            if target is not None:
-                return target
-        return callee
+        if callee is None or callee.type != "identifier":
+            return callee
+        evidence = self._evidence_for(callee)
+        if evidence is None or not evidence.aliases:
+            return callee
+        if _visible_binding(callee, node_text(callee)) is not None:
+            return callee
+        return self._alias_target(callee, evidence) or callee
+
+    def _alias_target(self, node: Node, evidence: ImportEvidence) -> Node | None:
+        """Resolve an identifier bound by a keyword-rooted use alias to its declaration."""
+        name = node_text(node)
+        for scope in _module_scopes(node):
+            for declaration in scope.named_children:
+                if declaration.type != "use_declaration":
+                    continue
+                target = _declared_alias(declaration, name, evidence)
+                if target is not None:
+                    return target
+        return None
+
+    def _evidence_for(self, node: Node) -> ImportEvidence | None:
+        """Reuse the expanded use evidence of the snapshot that owns one node."""
+        root = _tree_root(node)
+        for reference, evidence in self._imports_cache.values():
+            context = reference()
+            if context is not None and context.root.id == root.id:
+                return evidence
+        return None
 
     def iteration(self, node: Node) -> tuple[tuple[Node, ...], Node | None]:
         if node.type != "for_expression":
@@ -459,13 +483,18 @@ class RustSemanticSyntax(SemanticNodes):
 
     def call_result(self, call: Node, symbol: Symbol, results: ResultResolver) -> ResultKind:
         """Prove a result from the annotation, or from values resolved in this snapshot."""
-        text = symbol.annotation_text.strip().lstrip(":").strip() if symbol.annotation else ""
         if symbol.annotation is not None:
-            return ResultKind.NONE if text in self.no_results else ResultKind.VALUE
+            return ResultKind.NONE if _unit_annotation(symbol.annotation) else ResultKind.VALUE
         if symbol.value is None or field(symbol.value, "body") is None:
             return ResultKind.UNRESOLVED
         index = results.index_for(symbol.node)
         return ResultKind.VALUE if _proven_values(symbol.value, index) else ResultKind.NONE
+
+    def has_result(self, symbol: Symbol) -> bool:
+        """Treat a unit return spelled with comments as the unit value it means."""
+        if _unit_annotation(symbol.annotation):
+            return False
+        return super().has_result(symbol)
 
     def returned_values(self, node: Node) -> tuple[Node, ...]:
         body = field(node, "body")
@@ -573,9 +602,8 @@ class RustSemanticSyntax(SemanticNodes):
         return name in self.builtin_converters
 
     def dictionary(self, node: Node, context: TreeContext) -> bool:
-        """Judge erased value types on the same canonical path the type rules use."""
-        text = spelling(node, context.source).replace(" ", "")
-        if text in _JSON_VALUES or self._imported_module(node, context) in _JSON_VALUES:
+        """Judge erased value types on the binding identity, never on the written text."""
+        if self._imported_module(node, context) in _JSON_VALUES:
             return True
         if node.type not in _PATHS:
             return False
@@ -634,12 +662,15 @@ def _import_evidence(context: TreeContext) -> ImportEvidence:
     own = posixpath.splitext(context.source.path)[0]
     entries: list[ImportedName] = []
     modules: dict[int, str] = {}
+    aliases: dict[int, tuple[tuple[str, str], ...]] = {}
     for declaration, expanded in _declaration_entries(context.root):
-        argument = field(declaration, "argument") or declaration
         local = _scope_modules(declaration)
-        absolute = _absolute_use(argument)
-        root = _root_node(argument)
+        root = _root_node(field(declaration, "argument") or declaration)
+        aliases[declaration.id] = tuple(
+            (entry.name, entry.module) for entry in expanded if not entry.wildcard
+        )
         for entry in expanded:
+            absolute = _item_absolute(entry.node)
             module = entry.module if absolute else _local_identity(entry.module, local, own)
             if entry.wildcard:
                 entries.append(ImportedName(_module_root(module), _module_root(module), entry.node))
@@ -649,7 +680,7 @@ def _import_evidence(context: TreeContext) -> ImportEvidence:
             entries.extend(_root_binding(root, entry.name, local, own, absolute))
     for module, node in _configured_roots(context):
         entries.append(ImportedName(module, module, node))
-    return ImportEvidence(tuple(entries), modules)
+    return ImportEvidence(tuple(entries), modules, aliases)
 
 
 def _root_binding(
@@ -770,17 +801,25 @@ def _proven_values(node: Node, index: SemanticIndex) -> bool:
     body = field(node, "body")
     if body is None:
         return False
-    values = [
-        child
-        for statement in walk(body)
-        if statement.type == "return_expression"
-        for child in statement.named_children
-        if child.type not in _COMMENTS
-    ]
+    values = list(_body_values(body))
     tail = _tail_value(body)
     if tail is not None:
         values.append(tail)
     return any(_resolved_value(value, index) for value in values)
+
+
+def _body_values(body: Node) -> tuple[Node, ...]:
+    """Collect one body's return operands, never entering a nested function or closure."""
+    pending = [body]
+    values: list[Node] = []
+    while pending:
+        node = pending.pop()
+        if node.id != body.id and node.type in _FUNCTIONS:
+            continue
+        if node.type == "return_expression":
+            values.extend(child for child in node.named_children if child.type not in _COMMENTS)
+        pending.extend(reversed(node.named_children))
+    return tuple(values)
 
 
 def _tail_value(body: Node) -> Node | None:
@@ -795,17 +834,41 @@ def _tail_value(body: Node) -> Node | None:
 
 def _resolved_value(node: Node, index: SemanticIndex) -> bool:
     """Prove a value expression or a call whose resolved declaration returns a value."""
-    if _proven_value(node):
-        return True
     value = _parenthesized_value(node)
-    if value is None or value.type != "call_expression":
+    if value is None:
         return False
-    callee = field(value, "function")
-    symbol = index.resolve(callee) if callee is not None else None
+    if _proven_value(value) or value.type == "closure_expression":
+        return True
+    if value.type in {"unary_expression", "binary_expression"}:
+        return _proven_operands(value, index)
+    return _proven_call(value, index)
+
+
+def _proven_operands(node: Node, index: SemanticIndex) -> bool:
+    """Require every operand of an operator expression to be a proven value."""
+    return all(
+        _resolved_value(child, index)
+        for child in node.named_children
+        if child.type not in _COMMENTS
+    )
+
+
+def _proven_call(node: Node, index: SemanticIndex) -> bool:
+    """Prove a plain function call whose resolved declaration returns a value."""
+    if node.type != "call_expression":
+        return False
+    callee = field(node, "function")
+    if callee is None or callee.type == "field_expression":
+        return False
+    symbol = index.resolve(callee)
     if symbol is None or symbol.kind != "function" or symbol.annotation is None:
         return False
-    result = symbol.annotation_text.strip().lstrip(":").strip()
-    return result not in {"()", "!"}
+    return not _unit_annotation(symbol.annotation)
+
+
+def _unit_annotation(annotation: Node | None) -> bool:
+    """Report a unit or never return type on its syntax, ignoring spacing and comments."""
+    return annotation is not None and annotation.type in {"unit_type", "never_type"}
 
 
 def _parenthesized_value(node: Node) -> Node | None:
@@ -818,44 +881,54 @@ def _parenthesized_value(node: Node) -> Node | None:
     return node
 
 
-def _alias_target(node: Node) -> Node | None:
-    """Resolve an identifier bound by a keyword-rooted use alias to its declaration."""
-    name = node_text(node)
-    for scope in _module_scopes(node):
-        for declaration in scope.named_children:
-            if declaration.type != "use_declaration":
-                continue
-            target = _declared_alias(declaration, name)
-            if target is not None:
-                return target
-    return None
-
-
-def _declared_alias(declaration: Node, name: str) -> Node | None:
-    argument = field(declaration, "argument")
-    if argument is None:
-        return None
-    for entry in _expand_use(argument):
-        if entry.wildcard or entry.name != name:
+def _declared_alias(declaration: Node, name: str, evidence: ImportEvidence) -> Node | None:
+    for alias, module in evidence.aliases.get(declaration.id, ()):
+        if alias != name or _module_root(module) not in _MODULES:
             continue
-        if _module_root(entry.module) not in _MODULES:
-            continue
-        target = _target(entry.node, tuple(entry.module.split("::")))
+        target = _target(declaration, tuple(module.split("::")))
         if target is not None:
             return target
     return None
 
 
 def _module_scopes(node: Node) -> tuple[Node, ...]:
-    """Collect the module item lists enclosing a node, innermost first."""
+    """Collect the item lists that can declare a visible use, innermost first."""
     scopes: list[Node] = []
     current: Node | None = node
     while current is not None:
-        scope = _module_scope(current)
-        scopes.append(scope)
-        owner = scope.parent if scope.type == "declaration_list" else None
-        current = owner
+        if current.type == "block" or current.type == "source_file":
+            scopes.append(current)
+        elif current.type == "declaration_list" and current.parent is not None:
+            if current.parent.type == "mod_item":
+                scopes.append(current)
+        current = current.parent
     return tuple(scopes)
+
+
+def _path_value(node: Node) -> Node | None:
+    """Resolve a keyword-rooted path to the declaration whose name it reaches."""
+    target = _path_target(node)
+    if target is None:
+        return None
+    if not _declaration_shadowed(target):
+        return target
+    name = field(node, "name")
+    if name is None or _visible_binding(name, node_text(name)) is not None:
+        return None
+    return name
+
+
+def _declaration_shadowed(target: Node) -> bool:
+    """Report a declaration whose own scope binds the name it is declared under."""
+    owner = target.parent
+    parameters = field(owner, "parameters") if owner is not None else None
+    if parameters is None:
+        return False
+    return any(
+        node_text(binding) == node_text(target)
+        for child in parameters.named_children
+        for binding in _pattern_names(field(child, "pattern") or child)
+    )
 
 
 def _internally_captured(pattern: Node) -> bool:
@@ -984,6 +1057,43 @@ def _declared_type(root: Node, name: str) -> bool:
     declared = name.rsplit("::", 1)[-1]
     owners = _CLASSES | {"type_item"}
     return any(child.type in owners and _named_item(child, declared) for child in walk(root))
+
+
+def _alias_type(node: Node, annotation: Node | None) -> Node | None:
+    """Replace a local type alias with the local field-owning type it declares."""
+    base = _annotation_base(annotation)
+    if base is None:
+        return annotation
+    root = _tree_root(node)
+    target = _alias_declaration(root, node_text(base))
+    target_base = _annotation_base(target)
+    if target_base is None or not _declared_type(root, node_text(target_base)):
+        return annotation
+    return target
+
+
+def _annotation_base(annotation: Node | None) -> Node | None:
+    """Return the outer type name of an annotation, looking through references."""
+    outer = annotation
+    while outer is not None and outer.type == "reference_type":
+        outer = field(outer, "type")
+    if outer is None:
+        return None
+    if outer.type == "generic_type":
+        return field(outer, "type")
+    return outer if outer.type == "type_identifier" else None
+
+
+def _alias_declaration(root: Node, name: str) -> Node | None:
+    """Return the type a file-level type alias declaration stands for."""
+    return next(
+        (
+            field(item, "type")
+            for item in walk(root)
+            if item.type == "type_item" and _named_item(item, name)
+        ),
+        None,
+    )
 
 
 def _named_item(item: Node, name: str) -> bool:

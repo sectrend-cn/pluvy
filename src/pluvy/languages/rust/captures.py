@@ -2,13 +2,18 @@
 
 from tree_sitter import Node
 
+from pluvy.languages.rust.bindings import _visible_binding
 from pluvy.languages.rust.imports import COMMENTS
+from pluvy.languages.rust.patterns import _CONTAINERS as _PATTERN_CONTAINERS
 from pluvy.parsing.treesitter import field, node_text
 
 FORMATS = frozenset({"string_literal", "raw_string_literal"})
 PRINT_MACROS = frozenset({"println", "print", "eprintln", "eprint"})
 DELIMITERS = frozenset({"(", ")", "[", "]", "{", "}"})
 _FUNCTIONS = frozenset({"function_item", "closure_expression"})
+_BINDING_OWNERS = frozenset(
+    {"let_declaration", "for_expression", "let_condition", "match_arm", "parameter"}
+)
 
 
 def _token_groups(container: Node) -> tuple[tuple[Node, ...], ...]:
@@ -27,8 +32,9 @@ def _token_groups(container: Node) -> tuple[tuple[Node, ...], ...]:
                 groups[-1].append(child)
             previous = child
             continue
-        if child.type not in COMMENTS:
-            groups[-1].append(child)
+        if child.type in COMMENTS:
+            continue
+        groups[-1].append(child)
         previous = child
     return tuple(tuple(group) for group in groups if group)
 
@@ -52,7 +58,9 @@ def _angle_depth(node: Node, previous: Node | None, depth: int) -> int:
         return depth
     if node.type == "<" and (depth > 0 or (previous is not None and previous.type == "::")):
         return depth + 1
-    return max(depth - 1, 0) if node.type == ">" else depth
+    if node.type == ">":
+        return max(depth - 1, 0)
+    return max(depth - 2, 0) if node.type == ">>" else depth
 
 
 def _format_string(invocation: Node) -> str:
@@ -102,14 +110,31 @@ def _macro_name(invocation: Node) -> str:
 
 
 def _internal_capture(owner: Node, name: str) -> bool:
-    """Report a capture of the name whose macro is not a standard print macro."""
+    """Report a capture of this binding whose macro is not a standard print macro."""
+    declaration = _binding_declaration(owner)
     scope = _enclosing_function(owner) or _tree_root(owner)
     return any(
         node.type == "macro_invocation"
         and _macro_name(node) not in PRINT_MACROS
         and _captures_name(node, name)
+        and _declared_at(node, name, declaration)
         for node in _scope_nodes(scope)
     )
+
+
+def _declared_at(node: Node, name: str, declaration: Node | None) -> bool:
+    """Require a capture to resolve to this binding at the capture point."""
+    resolved = _visible_binding(node, name)
+    return resolved is not None and declaration is not None and resolved.id == declaration.id
+
+
+def _binding_declaration(pattern: Node) -> Node | None:
+    """Return the declaration that owns one bound identifier of a pattern."""
+    current = pattern
+    while current.parent is not None and current.parent.type in _PATTERN_CONTAINERS:
+        current = current.parent
+    parent = current.parent
+    return parent if parent is not None and parent.type in _BINDING_OWNERS else None
 
 
 def _enclosing_function(node: Node) -> Node | None:

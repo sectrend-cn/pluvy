@@ -17,7 +17,12 @@ from pluvy.languages.rust.imports import COMMENTS
 from pluvy.languages.rust.paths import (
     TRANSPARENT_CALLS as _TRANSPARENT_CALLS,
 )
-from pluvy.languages.rust.paths import RustPathNames, _qualified_path, _transparent_call
+from pluvy.languages.rust.paths import (
+    RustPathNames,
+    _argument_count,
+    _qualified_path,
+    _transparent_call,
+)
 from pluvy.parsing.treesitter import field, node_text, walk
 from pluvy.semantics.aliases import QualifiedNames
 from pluvy.semantics.index import SemanticIndex
@@ -317,14 +322,20 @@ _IGNORED_TOKENS = _COMMENTS | {"mutable_specifier"}
 
 
 def _argument_members(group: tuple[Node, ...]) -> list[Node]:
-    """Strip `&`, `&mut` and wrapping parentheses so the payload leads the argument."""
-    members = [child for child in group if child.is_named and child.type not in _IGNORED_TOKENS]
-    while len(members) == 1 and members[0].type == "token_tree":
-        inner = [child for child in members[0].children[1:-1] if child.type not in _IGNORED_TOKENS]
-        if not inner:
-            break
-        members = inner
+    """Strip recognized borrow and parenthesized wrappers from one macro argument."""
+    members = _named_members(group)
+    while len(members) == 1 and _parenthesized(members[0]):
+        members = _named_members(members[0].children[1:-1])
     return members
+
+
+def _named_members(tokens: tuple[Node, ...] | list[Node]) -> list[Node]:
+    return [child for child in tokens if child.is_named and child.type not in _IGNORED_TOKENS]
+
+
+def _parenthesized(node: Node) -> bool:
+    """Report a token tree wrapped in parentheses rather than brackets or braces."""
+    return node.type == "token_tree" and bool(node.children) and node.children[0].type == "("
 
 
 def _direct_group(group: tuple[Node, ...], value: Node) -> bool:
@@ -344,23 +355,19 @@ def _transparent_members(members: list[Node]) -> bool:
             return False
         if index + 1 >= len(members):
             return False
-        if not _call_arguments(members[index + 1], _TRANSPARENT_CALLS[node_text(member)]):
+        if _argument_count(members[index + 1]) != _TRANSPARENT_CALLS[node_text(member)]:
             return False
         index += 2
     return True
 
 
-def _call_arguments(node: Node, expected: int) -> bool:
-    """Require a call token tree whose named arguments match the transparent arity."""
-    if node.type != "token_tree" or not node.children or node.children[0].type != "(":
-        return False
-    return sum(1 for child in node.named_children if child.type not in _COMMENTS) == expected
-
-
 def _named_group(group: tuple[Node, ...], value: Node, literal: str) -> bool:
     """Accept an explicit named format argument whose value is the payload itself."""
     members = [child for child in group if child.is_named and child.type not in _COMMENTS]
-    if len(members) != 2 or members[1].id != value.id:
+    if len(members) != 2:
+        return False
+    packed = _argument_members((members[1],))
+    if len(packed) != 1 or packed[0].id != value.id:
         return False
     return members[0].type == "identifier" and node_text(members[0]) in _capture_names(literal)
 

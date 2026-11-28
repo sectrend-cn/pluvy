@@ -77,16 +77,35 @@ def _scope_modules(node: Node) -> frozenset[str]:
     return _mod_item_names(_module_scope(node))
 
 
-def _absolute_use(argument: Node) -> bool:
-    """Report a use path written with a leading ::, which always names another crate."""
-    node: Node | None = argument
-    while node is not None and node.type == "scoped_use_list":
-        node = field(node, "path")
-    while node is not None and node.type in PATHS:
-        path = field(node, "path")
-        if path is None:
-            return any(child.type == "::" for child in node.children)
-        node = path
+def _item_absolute(node: Node) -> bool:
+    """Report one expanded use item whose full path carries a leading :: marker."""
+    leftmost = _item_path(node)
+    parent = node.parent
+    while parent is not None and parent.type != "use_declaration":
+        if parent.type == "scoped_use_list" and field(parent, "path") is not None:
+            leftmost = field(parent, "path")
+        parent = parent.parent
+    return leftmost is not None and _starts_absolute(leftmost)
+
+
+def _item_path(node: Node) -> Node | None:
+    """Return the path node that spells one expanded use item's own segments."""
+    parent = node.parent
+    if parent is not None and parent.type == "use_as_clause" and field(parent, "alias") == node:
+        return field(parent, "path")
+    if node.type == "use_wildcard":
+        return _wildcard_value(node)
+    return node
+
+
+def _starts_absolute(node: Node) -> bool:
+    """Follow a use path to its root segment and report a leading :: marker."""
+    current: Node | None = node
+    while current is not None and current.type in PATHS:
+        inner = field(current, "path")
+        if inner is None:
+            return any(child.type == "::" for child in current.children)
+        current = inner
     return False
 
 

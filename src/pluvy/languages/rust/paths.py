@@ -3,6 +3,7 @@
 from tree_sitter import Node
 
 from pluvy.languages.alias_syntax import GrammarNames
+from pluvy.languages.rust.captures import _token_groups
 from pluvy.languages.rust.imports import COMMENTS, PATHS
 from pluvy.parsing.treesitter import field, node_text
 from pluvy.semantics.aliases import QualifiedNames
@@ -37,6 +38,15 @@ class RustPathNames(GrammarNames):
         return entry.module
 
 
+def _argument_count(node: Node | None) -> int:
+    """Count top-level arguments in a call's argument list or a macro token tree."""
+    if node is None:
+        return 0
+    if node.type == "token_tree":
+        return len(_token_groups(node))
+    return sum(1 for child in node.named_children if child.type not in _COMMENTS)
+
+
 def _transparent_call(node: Node) -> bool:
     """Report a call Rust treats as a transparent unwrap or expect wrapper."""
     if node.type != "call_expression":
@@ -47,13 +57,7 @@ def _transparent_call(node: Node) -> bool:
     member = field(callee, "field")
     if member is None or node_text(member) not in TRANSPARENT_CALLS:
         return False
-    arguments = field(node, "arguments")
-    count = (
-        0
-        if arguments is None
-        else sum(1 for child in arguments.named_children if child.type not in _COMMENTS)
-    )
-    return count == TRANSPARENT_CALLS[node_text(member)]
+    return _argument_count(field(node, "arguments")) == TRANSPARENT_CALLS[node_text(member)]
 
 
 def _qualified_path(
