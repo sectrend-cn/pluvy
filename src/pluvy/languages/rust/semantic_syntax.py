@@ -357,7 +357,11 @@ class RustSemanticSyntax(SemanticNodes):
         return target
 
     def _visible_alias(self, node: Node, name: str) -> Node | None:
-        """Follow the type aliases visible around one node to the type they name."""
+        """Follow the type aliases visible around one node to the type they name.
+
+        Each hop resolves the alias' right-hand name in the scope that declares the alias,
+        not in the scope of the annotation that started the chain.
+        """
         root = _tree_root(node)
         aliases = self._aliases.get(root.id)
         if aliases is None:
@@ -377,6 +381,7 @@ class RustSemanticSyntax(SemanticNodes):
             if base is None:
                 break
             current = node_text(base)
+            scopes = _module_scopes(declared)
         return target
 
     def function_name(self, node: Node) -> Node | None:
@@ -490,30 +495,26 @@ class RustSemanticSyntax(SemanticNodes):
         return _token_parts(node) or super().member_parts(node)
 
     def call(self, node: Node) -> Node | None:
-        """Resolve a call target, following the alias binding visible at the call site."""
+        """Resolve a call target through turbofish and the alias bound at the call site."""
         if node.type == "macro_invocation":
             return field(node, "macro")
         callee = super().call(node)
-        if callee is None or callee.type != "identifier":
+        if callee is None:
+            return None
+        name = _call_name(callee)
+        if name is None or name.type != "identifier":
             return callee
-        evidence = self._evidence_for(callee)
-        if evidence is None or not evidence.aliases:
-            return callee
-        if _visible_binding(callee, node_text(callee)) is not None:
-            return callee
-        return self._alias_target(callee, evidence) or callee
+        return self._aliased_name(name) or callee
 
-    def _alias_target(self, node: Node, evidence: ImportEvidence) -> Node | None:
-        """Resolve an identifier bound by a keyword-rooted use alias to its declaration."""
-        name = node_text(node)
-        for scope in _module_scopes(node):
-            for declaration in scope.named_children:
-                if declaration.type != "use_declaration":
-                    continue
-                target = _declared_alias(declaration, name, evidence)
-                if target is not None:
-                    return target
-        return None
+    def _aliased_name(self, name: Node) -> Node | None:
+        """Resolve an identifier that a keyword-rooted use alias binds at this point."""
+        evidence = self._evidence_for(name)
+        if evidence is None:
+            return None
+        declaration = _visible_binding(name, node_text(name))
+        if declaration is None or declaration.type != "use_declaration":
+            return None
+        return _declared_alias(declaration, node_text(name), evidence)
 
     def _evidence_for(self, node: Node) -> ImportEvidence | None:
         """Reuse the expanded use evidence of the snapshot that owns one node."""
@@ -940,22 +941,39 @@ def _proven_call(node: Node, index: SemanticIndex) -> bool:
     return not _unit_annotation(symbol.annotation)
 
 
-def _plain_callee(callee: Node | None) -> Node | None:
-    """Read a turbofish specialization down to its callee, excluding method receivers."""
+def _call_name(callee: Node | None) -> Node | None:
+    """Read a turbofish specialization down to the name it calls."""
     while callee is not None and callee.type == "generic_function":
         callee = field(callee, "function")
+    return callee
+
+
+def _plain_callee(callee: Node | None) -> Node | None:
+    """Read a turbofish specialization down to its callee, excluding method receivers."""
+    callee = _call_name(callee)
     if callee is None or callee.type == "field_expression":
         return None
     return callee
 
 
 def _unit_annotation(annotation: Node | None) -> bool:
-    """Report a unit or never return type, ignoring wrapping parentheses and comments."""
+    """Report a unit or never return type, ignoring wrapping parentheses and comments.
+
+    A type node with its own anonymous comma is a tuple, so ``((),)`` and ``(i32,)`` carry a
+    value even though their only named child is the empty type.
+    """
     current = annotation
     while current is not None and current.type in {"tuple_type", "parenthesized_type"}:
+        if _tuple_comma(current):
+            return False
         children = [child for child in current.named_children if child.type not in _COMMENTS]
         current = children[0] if len(children) == 1 else None
     return current is not None and current.type in {"unit_type", "never_type"}
+
+
+def _tuple_comma(node: Node) -> bool:
+    """Report a type node whose own anonymous comma makes it a one-element tuple."""
+    return any(child.type == "," for child in node.children)
 
 
 def _parenthesized_value(node: Node) -> Node | None:
@@ -1126,7 +1144,11 @@ def _declared_type(root: Node, name: str) -> bool:
 
 
 def _scoped_aliases(root: Node) -> RustTypeAliases:
-    """Collect each scope's type aliases once for every annotation lookup."""
+    """Collect each scope's type aliases once for every annotation lookup.
+
+    An associated type declared in an ``impl`` or ``trait`` body belongs to that body, so
+    it never joins the plain type names of the module around it.
+    """
     scopes: dict[int, dict[str, Node]] = {}
     for node in walk(root):
         if node.type != "type_item":
@@ -1134,6 +1156,8 @@ def _scoped_aliases(root: Node) -> RustTypeAliases:
         declared, target = field(node, "name"), field(node, "type")
         holders = _module_scopes(node)
         if declared is None or target is None or not holders:
+            continue
+        if node.parent is None or node.parent.id != holders[0].id:
             continue
         scopes.setdefault(holders[0].id, {})[node_text(declared)] = target
     return RustTypeAliases(scopes)
