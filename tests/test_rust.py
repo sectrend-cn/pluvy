@@ -1967,6 +1967,18 @@ def test_rust_local_value_type_is_not_the_erased_json_value(annotation: str) -> 
     assert [(f.line, f.column) for f in _rules(external, policy, "type.boundary")] == [(4, 35)]
 
 
+def test_rust_local_and_absolute_paths_mix_within_one_function() -> None:
+    content = (
+        "mod vendor_api { pub struct Client; "
+        "impl Client { pub fn fetch() -> String { String::new() } } }\n"
+        "pub fn mixed() -> String { let _local = vendor_api::Client::fetch(); "
+        "::vendor_api::Client::fetch() }\n"
+    )
+    assert [
+        (f.line, f.column) for f in _rules(content, _configured("vendor_api"), "type.boundary")
+    ] == [(2, 70)]
+
+
 @pytest.mark.parametrize(
     ("content", "options", "expected"),
     [
