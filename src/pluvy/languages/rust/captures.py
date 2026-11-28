@@ -1,0 +1,139 @@
+"""Inline format captures of Rust print macros and the macro arguments they name."""
+
+from tree_sitter import Node
+
+from pluvy.languages.rust.imports import COMMENTS
+from pluvy.parsing.treesitter import field, node_text
+
+FORMATS = frozenset({"string_literal", "raw_string_literal"})
+PRINT_MACROS = frozenset({"println", "print", "eprintln", "eprint"})
+DELIMITERS = frozenset({"(", ")", "[", "]", "{", "}"})
+_FUNCTIONS = frozenset({"function_item", "closure_expression"})
+
+
+def _token_groups(container: Node) -> tuple[tuple[Node, ...], ...]:
+    """Group top-level comma separated tokens, keeping operators and turbofish commas."""
+    groups: list[list[Node]] = [[]]
+    depth = 0
+    previous: Node | None = None
+    for child in container.children:
+        if not child.is_named:
+            if child.type == "," and depth == 0:
+                groups.append([])
+                previous = child
+                continue
+            depth = _angle_depth(child, previous, depth)
+            if child.type not in DELIMITERS:
+                groups[-1].append(child)
+            previous = child
+            continue
+        if child.type not in COMMENTS:
+            groups[-1].append(child)
+        previous = child
+    return tuple(tuple(group) for group in groups if group)
+
+
+def _top_level_operators(tokens: tuple[Node, ...]) -> tuple[Node, ...]:
+    """Collect anonymous operators that are not inside turbofish angle brackets."""
+    operators: list[Node] = []
+    depth = 0
+    previous: Node | None = None
+    for child in tokens:
+        if not child.is_named and depth == 0 and child.type not in DELIMITERS:
+            operators.append(child)
+        depth = _angle_depth(child, previous, depth)
+        previous = child
+    return tuple(operators)
+
+
+def _angle_depth(node: Node, previous: Node | None, depth: int) -> int:
+    """Track nested turbofish angle brackets so their commas stay inside one argument."""
+    if node.is_named:
+        return depth
+    if node.type == "<" and (depth > 0 or (previous is not None and previous.type == "::")):
+        return depth + 1
+    return max(depth - 1, 0) if node.type == ">" else depth
+
+
+def _format_string(invocation: Node) -> str:
+    """Read the format string only from the macro's first argument position."""
+    tree = _token_tree(invocation)
+    if tree is None:
+        return ""
+    children = [child for child in tree.named_children if child.type not in COMMENTS]
+    if not children or children[0].type not in FORMATS:
+        return ""
+    return node_text(children[0])
+
+
+def _token_tree(invocation: Node) -> Node | None:
+    return next((child for child in invocation.named_children if child.type == "token_tree"), None)
+
+
+def _captures_name(invocation: Node, name: str) -> bool:
+    """Report an exact inline capture of the name in one macro invocation."""
+    return name in _capture_names(_format_string(invocation))
+
+
+def _capture_names(literal: str) -> frozenset[str]:
+    """Parse exact inline captures out of one format string, honouring escapes."""
+    names: set[str] = set()
+    index = 0
+    while index < len(literal):
+        if literal.startswith("{{", index) or literal.startswith("}}", index):
+            index += 2
+            continue
+        if literal[index] != "{":
+            index += 1
+            continue
+        end = literal.find("}", index + 1)
+        if end < 0:
+            break
+        argument = literal[index + 1 : end].split(":", 1)[0].split(".", 1)[0].strip()
+        if argument.isidentifier():
+            names.add(argument)
+        index = end + 1
+    return frozenset(names)
+
+
+def _macro_name(invocation: Node) -> str:
+    macro = field(invocation, "macro")
+    return node_text(macro) if macro is not None else ""
+
+
+def _internal_capture(owner: Node, name: str) -> bool:
+    """Report a capture of the name whose macro is not a standard print macro."""
+    scope = _enclosing_function(owner) or _tree_root(owner)
+    return any(
+        node.type == "macro_invocation"
+        and _macro_name(node) not in PRINT_MACROS
+        and _captures_name(node, name)
+        for node in _scope_nodes(scope)
+    )
+
+
+def _enclosing_function(node: Node) -> Node | None:
+    current = node.parent
+    while current is not None and current.type not in _FUNCTIONS:
+        current = current.parent
+    return current
+
+
+def _scope_nodes(scope: Node) -> tuple[Node, ...]:
+    """Collect one function's own nodes, excluding nested functions and closures."""
+    pending = [scope]
+    collected: list[Node] = []
+    while pending:
+        node = pending.pop()
+        collected.append(node)
+        if node.id != scope.id and node.type in _FUNCTIONS:
+            continue
+        pending.extend(reversed(node.named_children))
+    return tuple(collected)
+
+
+def _tree_root(node: Node) -> Node:
+    root = node
+    while root.parent is not None:
+        root = root.parent
+    return root

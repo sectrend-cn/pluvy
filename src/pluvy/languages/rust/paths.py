@@ -3,12 +3,12 @@
 from tree_sitter import Node
 
 from pluvy.languages.alias_syntax import GrammarNames
-from pluvy.languages.rust.imports import COMMENTS
+from pluvy.languages.rust.imports import COMMENTS, PATHS
 from pluvy.parsing.treesitter import field, node_text
 from pluvy.semantics.aliases import QualifiedNames
 from pluvy.semantics.model import ImportedName
 
-_PATHS = frozenset({"scoped_identifier", "scoped_type_identifier"})
+_PATHS = PATHS
 _WRAPPERS = frozenset(
     {
         "parenthesized_expression",
@@ -18,7 +18,7 @@ _WRAPPERS = frozenset(
         "type_cast_expression",
     }
 )
-TRANSPARENT_CALLS = frozenset({"unwrap", "expect"})
+TRANSPARENT_CALLS = {"unwrap": 0, "expect": 1}
 _COMMENTS = COMMENTS
 
 
@@ -35,6 +35,25 @@ class RustPathNames(GrammarNames):
     def imported(self, entry: ImportedName) -> str:
         """An imported binding keeps the canonical path of the item it names."""
         return entry.module
+
+
+def _transparent_call(node: Node) -> bool:
+    """Report a call Rust treats as a transparent unwrap or expect wrapper."""
+    if node.type != "call_expression":
+        return False
+    callee = field(node, "function")
+    if callee is None or callee.type != "field_expression":
+        return False
+    member = field(callee, "field")
+    if member is None or node_text(member) not in TRANSPARENT_CALLS:
+        return False
+    arguments = field(node, "arguments")
+    count = (
+        0
+        if arguments is None
+        else sum(1 for child in arguments.named_children if child.type not in _COMMENTS)
+    )
+    return count == TRANSPARENT_CALLS[node_text(member)]
 
 
 def _qualified_path(
@@ -83,29 +102,34 @@ def _member(node: Node, names: QualifiedNames, seen: frozenset[int]) -> str:
 def _callee(call: Node, names: QualifiedNames, seen: frozenset[int]) -> str:
     """Spell a call, keeping a transparent unwrap or expect wrapper out of the identity."""
     callee = field(call, "function")
-    if callee is not None and callee.type == "field_expression" and _transparent_member(callee):
+    if callee is not None and callee.type == "field_expression" and _transparent_call(call):
         return _qualified_path(field(callee, "value"), names, seen | {call.id})
     path = _qualified_path(callee, names, seen)
     return f"{path}()" if path else ""
 
 
 def _root(node: Node, names: QualifiedNames, seen: frozenset[int]) -> str:
+    """Resolve a root segment, choosing the imported entry that owns this binding."""
     symbol = names.index.resolve(node)
     if symbol is None:
         name = node_text(node)
         if node.type == "type_identifier" or _path_root(node) or names.syntax.builtin(name):
             return name
         return ""
-    imported = names.imports.get(symbol.node.id)
+    imported = _imported_entry(names, symbol.node.id, symbol.name)
     if imported is not None:
         return names.syntax.imported(imported)
     value = names.assigned(node)
     return _qualified_path(value, names, seen) if value is not None else ""
 
 
-def _transparent_member(node: Node) -> bool:
-    member = field(node, "field")
-    return member is not None and node_text(member) in TRANSPARENT_CALLS
+def _imported_entry(names: QualifiedNames, node_id: int, name: str) -> ImportedName | None:
+    """Select the import binding by node and name; configured roots share one policy node."""
+    entries = names.index.syntax.imports(names.index.context)
+    return next(
+        (entry for entry in entries if entry.node.id == node_id and entry.name == name),
+        None,
+    )
 
 
 def _path_root(node: Node) -> bool:

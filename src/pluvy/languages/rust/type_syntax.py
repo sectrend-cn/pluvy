@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from tree_sitter import Node
 
 from pluvy.analysis.context import TreeContext
+from pluvy.languages.rust.imports import PATHS
 from pluvy.languages.rust.paths import _qualified_path
 from pluvy.parsing.treesitter import field, spelling
 from pluvy.policy.type_options import ASSERTION
@@ -23,7 +24,7 @@ _TRANSMUTE = frozenset(
     }
 )
 _TYPES = frozenset({"type_identifier", "scoped_type_identifier"})
-_PATHS = frozenset({"scoped_identifier", "scoped_type_identifier"})
+_PATHS = PATHS
 _CALLEE_NAMES = frozenset({"identifier", "scoped_identifier"})
 
 

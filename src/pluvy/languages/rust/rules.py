@@ -13,6 +13,7 @@ from pluvy.languages.rust.attributes import (
     _attribute_path,
     _conditional_attributes,
 )
+from pluvy.languages.rust.imports import COMMENTS
 from pluvy.languages.rust.paths import RustPathNames
 from pluvy.languages.rust.type_syntax import RustTypeChecks
 from pluvy.languages.type_checks import TypeMarkers
@@ -47,7 +48,7 @@ class RustSuppressions(GrammarComments):
     """Recognize Rust lint suppression attributes and foreign comment directives."""
 
     def comments(self, root: Node) -> tuple[Node, ...]:
-        return tuple(node for node in walk(root) if node.type in {"line_comment", "block_comment"})
+        return tuple(node for node in walk(root) if node.type in COMMENTS)
 
     def disabled_types(self, context: TreeContext) -> tuple[Node, ...]:
         return tuple(item for item in _attribute_items(context.root) if _suppresses(item))

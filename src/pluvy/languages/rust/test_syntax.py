@@ -3,6 +3,7 @@
 from tree_sitter import Node
 
 from pluvy.languages.rust.attributes import _attribute_paths
+from pluvy.languages.rust.captures import _token_groups, _top_level_operators
 from pluvy.languages.rust.imports import COMMENTS
 from pluvy.parsing.treesitter import field, node_text, walk
 from pluvy.semantics.testing.contracts import TestAssertion, TestDeclaration
@@ -32,60 +33,10 @@ def _macro(node: Node) -> str:
     return node_text(macro) if macro is not None else ""
 
 
-_DELIMITERS = frozenset({"(", ")", "[", "]", "{", "}"})
-
-
-def _tokens(tree: Node) -> tuple[Node, ...]:
-    """Return the tokens between a token tree's outer delimiters."""
-    return tuple(tree.children[1:-1] if len(tree.children) > 1 else ())
-
-
 def _groups(node: Node) -> tuple[tuple[Node, ...], ...]:
-    """Group one macro invocation's tokens by top-level commas.
-
-    Anonymous operators stay part of their argument, and a comma inside turbofish
-    angle brackets does not start a new argument.
-    """
+    """Group one macro invocation's tokens by top-level commas."""
     tree = next((child for child in node.named_children if child.type == "token_tree"), None)
-    if tree is None:
-        return ()
-    return _grouped(_tokens(tree))
-
-
-def _grouped(tokens: tuple[Node, ...]) -> tuple[tuple[Node, ...], ...]:
-    """Split tokens into arguments, keeping operators and turbofish commas inside one."""
-    groups: list[list[Node]] = [[]]
-    depth = 0
-    previous: Node | None = None
-    for child in tokens:
-        if _separator(child, depth):
-            groups.append([])
-            previous = child
-            continue
-        depth = _angle_depth(child, previous, depth)
-        if _counted(child):
-            groups[-1].append(child)
-        previous = child
-    return tuple(tuple(group) for group in groups if group)
-
-
-def _separator(node: Node, depth: int) -> bool:
-    return not node.is_named and node.type == "," and depth == 0
-
-
-def _angle_depth(node: Node, previous: Node | None, depth: int) -> int:
-    """Track turbofish angle brackets so their commas stay inside one argument."""
-    if node.is_named:
-        return depth
-    if node.type == "<" and previous is not None and previous.type == "::":
-        return depth + 1
-    return max(depth - 1, 0) if node.type == ">" else depth
-
-
-def _counted(node: Node) -> bool:
-    if node.is_named:
-        return node.type not in _COMMENTS
-    return node.type not in _DELIMITERS
+    return _token_groups(tree) if tree is not None else ()
 
 
 def _bytes(node: Node, group: tuple[Node, ...]) -> bytes:
@@ -94,15 +45,51 @@ def _bytes(node: Node, group: tuple[Node, ...]) -> bytes:
     return (node.text or b"")[group[0].start_byte - offset : group[-1].end_byte - offset]
 
 
+_PRECEDENCE = (
+    frozenset({"||"}),
+    frozenset({"&&"}),
+    frozenset({"|"}),
+    frozenset({"^"}),
+    frozenset({"&"}),
+    frozenset({"==", "!="}),
+    frozenset({"<", ">", "<=", ">="}),
+    frozenset({"<<", ">>"}),
+    frozenset({"+", "-"}),
+    frozenset({"*", "/", "%"}),
+)
+
+
+def _outer_operator(tokens: tuple[Node, ...]) -> Node | None:
+    """Return the loosest-binding top-level operator of one operand."""
+    operators = _top_level_operators(tokens)
+    for level in _PRECEDENCE:
+        found = next((token for token in operators if token.type in level), None)
+        if found is not None:
+            return found
+    return None
+
+
+def _unwrapped(group: tuple[Node, ...]) -> tuple[Node, ...]:
+    """Reduce a parenthesized operand to the tokens it carries."""
+    tokens = group
+    while len(tokens) == 1 and tokens[0].type == "token_tree":
+        groups = _token_groups(tokens[0])
+        if not groups or not groups[0]:
+            return tokens
+        tokens = groups[0]
+    return tokens
+
+
 def _equality_mirrored(node: Node, group: tuple[Node, ...]) -> bool:
-    """Report a mirrored positive comparison such as `a == a` inside a truth assertion."""
-    for index, token in enumerate(group):
-        if token.is_named or token.type != "==" or index == 0 or index + 1 == len(group):
-            continue
-        left = _bytes(node, group[:index])
-        right = _bytes(node, group[index + 1 :])
-        return left == right
-    return False
+    """Report a mirrored positive comparison whose outermost operator is ==."""
+    tokens = _unwrapped(group)
+    operator = _outer_operator(tokens)
+    if operator is None or operator.type != "==":
+        return False
+    index = next(position for position, token in enumerate(tokens) if token.id == operator.id)
+    if index == 0 or index + 1 == len(tokens):
+        return False
+    return _bytes(node, tokens[:index]) == _bytes(node, tokens[index + 1 :])
 
 
 def _mirrored(node: Node) -> bool:

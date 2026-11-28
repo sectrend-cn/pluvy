@@ -8,6 +8,7 @@ from tree_sitter import Node
 
 from pluvy.analysis.context import TreeContext
 from pluvy.languages.rust.attributes import _attribute_paths
+from pluvy.languages.rust.captures import _internal_capture
 from pluvy.languages.rust.consumed_fields import RustConsumedFields
 from pluvy.languages.rust.imports import (
     COMMENTS as _COMMENTS,
@@ -19,24 +20,30 @@ from pluvy.languages.rust.imports import (
     PATHS as _PATHS,
 )
 from pluvy.languages.rust.imports import (
+    _absolute_use,
     _declaration_entries,
-    _local_modules,
+    _expand_use,
     _module_root,
+    _module_scope,
     _qualified_root,
     _root_node,
+    _scope_modules,
 )
 from pluvy.languages.rust.modules import (
     ModuleUses,
     _module_reachable,
+    _module_rooted,
     _module_uses,
     _path_target,
+    _target,
 )
-from pluvy.languages.rust.paths import TRANSPARENT_CALLS
+from pluvy.languages.rust.paths import RustPathNames, _qualified_path, _transparent_call
 from pluvy.languages.rust.patterns import _pattern_names
 from pluvy.languages.semantic_nodes import SemanticNodes
 from pluvy.parsing.treesitter import field, node_text, spelling, walk
+from pluvy.semantics.aliases import QualifiedNames
 from pluvy.semantics.index import SemanticIndex
-from pluvy.semantics.model import ImportedName
+from pluvy.semantics.model import ImportedName, Symbol
 from pluvy.semantics.results import ResultKind, ResultResolver
 
 _FUNCTIONS = frozenset({"function_item", "function_signature_item", "closure_expression"})
@@ -184,7 +191,6 @@ _CONVERTERS = frozenset(
 )
 _JSON_VALUES = frozenset({"serde_json::Value", "serde_json::value::Value"})
 _CLIMB = frozenset({"generic_function", "parenthesized_expression", "reference_expression"})
-_TRANSPARENT_METHODS = TRANSPARENT_CALLS
 
 
 @dataclass(frozen=True)
@@ -216,29 +222,29 @@ class RustSemanticSyntax(SemanticNodes):
     no_results = frozenset({"()", "!"})
     outgoing_wrappers = _WRAPPERS | {"parenthesized_expression"}
     builtin_converters = _CONVERTERS
-    nonvalue_children = frozenset({"line_comment", "block_comment"})
+    nonvalue_children = _COMMENTS
     block_scopes = _BLOCK_SCOPES
 
     def __init__(self) -> None:
-        self._module_evidence: tuple[weakref.ref[TreeContext], ModuleUses] | None = None
-        self._imports_cache: tuple[weakref.ref[TreeContext], ImportEvidence] | None = None
+        self._module_evidence: dict[int, tuple[weakref.ref[TreeContext], ModuleUses]] = {}
+        self._imports_cache: dict[int, tuple[weakref.ref[TreeContext], ImportEvidence]] = {}
 
     def module_uses(self, context: TreeContext) -> ModuleUses:
-        """Reuse one snapshot's resolved module paths instead of rescanning per declaration."""
-        cached = self._module_evidence
+        """Reuse each snapshot's resolved module paths instead of rescanning per declaration."""
+        cached = self._module_evidence.get(id(context))
         if cached is not None and cached[0]() is context:
             return cached[1]
         uses = _module_uses(context.root)
-        self._module_evidence = (weakref.ref(context), uses)
+        self._module_evidence[id(context)] = _weak_entry(context, uses, self._module_evidence)
         return uses
 
     def import_evidence(self, context: TreeContext) -> ImportEvidence:
         """Expand each snapshot's use tree once and reuse it for bindings and identities."""
-        cached = self._imports_cache
+        cached = self._imports_cache.get(id(context))
         if cached is not None and cached[0]() is context:
             return cached[1]
         evidence = _import_evidence(context)
-        self._imports_cache = (weakref.ref(context), evidence)
+        self._imports_cache[id(context)] = _weak_entry(context, evidence, self._imports_cache)
         return evidence
 
     def consumed_fields(self, index: SemanticIndex) -> frozenset[int]:
@@ -404,9 +410,15 @@ class RustSemanticSyntax(SemanticNodes):
         return _token_parts(node) or super().member_parts(node)
 
     def call(self, node: Node) -> Node | None:
+        """Resolve a call target, following in-file keyword-rooted alias imports."""
         if node.type == "macro_invocation":
             return field(node, "macro")
-        return super().call(node)
+        callee = super().call(node)
+        if callee is not None and callee.type == "identifier":
+            target = _alias_target(callee)
+            if target is not None:
+                return target
+        return callee
 
     def iteration(self, node: Node) -> tuple[tuple[Node, ...], Node | None]:
         if node.type != "for_expression":
@@ -432,10 +444,28 @@ class RustSemanticSyntax(SemanticNodes):
         return False
 
     def read(self, node: Node) -> bool:
+        """Attribute a keyword-rooted path to its target declaration, not to a local name."""
         parent = node.parent
+        if (
+            parent is not None
+            and parent.type in _PATHS
+            and field(parent, "name") == node
+            and (_module_rooted(parent) or _absolute_path(parent))
+        ):
+            return False
         if parent is not None and parent.type == "compound_assignment_expr":
             return True
         return super().read(node)
+
+    def call_result(self, call: Node, symbol: Symbol, results: ResultResolver) -> ResultKind:
+        """Prove a result from the annotation, or from values resolved in this snapshot."""
+        text = symbol.annotation_text.strip().lstrip(":").strip() if symbol.annotation else ""
+        if symbol.annotation is not None:
+            return ResultKind.NONE if text in self.no_results else ResultKind.VALUE
+        if symbol.value is None or field(symbol.value, "body") is None:
+            return ResultKind.UNRESOLVED
+        index = results.index_for(symbol.node)
+        return ResultKind.VALUE if _proven_values(symbol.value, index) else ResultKind.NONE
 
     def returned_values(self, node: Node) -> tuple[Node, ...]:
         body = field(node, "body")
@@ -488,21 +518,23 @@ class RustSemanticSyntax(SemanticNodes):
         return node.type == "struct_expression"
 
     def input_container(self, node: Node, parent: Node) -> bool:
-        """Follow volatile and unwrap/expect wrappers as containers that keep a value."""
+        """Follow volatile and proven unwrap/expect wrappers as value containers."""
         if parent.type in _CONTAINERS | _WRAPPERS:
             return True
         if parent.type == "field_expression":
-            return field(parent, "value") == node and _transparent_member(parent)
-        return parent.type == "call_expression" and _transparent_callee(field(parent, "function"))
+            return field(parent, "value") == node and _transparent_receiver(parent)
+        return parent.type == "call_expression" and _transparent_call(parent)
 
     def forwarded_assignment(self, node: Node) -> Node | None:
+        """Forward a single-assignment local unless an internal capture consumes it."""
         parent = node.parent
         if parent is None:
             return None
         if parent.type in _WRAPPERS:
             return self.forwarded_assignment(parent)
         if parent.type == "let_declaration" and field(parent, "value") == node:
-            return field(parent, "pattern")
+            pattern = field(parent, "pattern")
+            return None if pattern is not None and _internally_captured(pattern) else pattern
         if parent.type in _ASSIGNMENTS and field(parent, "right") == node:
             return field(parent, "left")
         return None
@@ -541,11 +573,14 @@ class RustSemanticSyntax(SemanticNodes):
         return name in self.builtin_converters
 
     def dictionary(self, node: Node, context: TreeContext) -> bool:
+        """Judge erased value types on the same canonical path the type rules use."""
         text = spelling(node, context.source).replace(" ", "")
-        if text in _JSON_VALUES:
+        if text in _JSON_VALUES or self._imported_module(node, context) in _JSON_VALUES:
             return True
-        module = self._imported_module(node, context)
-        return module in _JSON_VALUES
+        if node.type not in _PATHS:
+            return False
+        names = QualifiedNames(context.require_index(), RustPathNames())
+        return _qualified_path(node, names) in _JSON_VALUES
 
     def _imported_module(self, node: Node, context: TreeContext) -> str:
         """Read one binding's canonical module from the snapshot's expanded use tree."""
@@ -585,35 +620,44 @@ class RustSemanticSyntax(SemanticNodes):
         return self.import_evidence(context).entries
 
     def import_target(self, entry: ImportedName, context: TreeContext) -> str:
-        """Link a crate, self or super import to this file's own module scope."""
-        if _module_root(entry.module) in _MODULES:
-            return posixpath.splitext(context.source.path)[0]
-        return super().import_target(entry, context)
+        """Link a keyword-rooted import to the file-level declaration it names."""
+        if _module_root(entry.module) not in _MODULES:
+            return super().import_target(entry, context)
+        target = _target(entry.node, tuple(entry.module.split("::")))
+        if target is None or target.parent is None or target.parent.type != "source_file":
+            return ""
+        return posixpath.splitext(context.source.path)[0]
 
 
 def _import_evidence(context: TreeContext) -> ImportEvidence:
     """Expand every use declaration once and resolve the identities its bindings carry."""
-    local = _local_modules(context.root)
     own = posixpath.splitext(context.source.path)[0]
     entries: list[ImportedName] = []
     modules: dict[int, str] = {}
     for declaration, expanded in _declaration_entries(context.root):
-        root = _root_node(field(declaration, "argument") or declaration)
+        argument = field(declaration, "argument") or declaration
+        local = _scope_modules(declaration)
+        absolute = _absolute_use(argument)
+        root = _root_node(argument)
         for entry in expanded:
-            module = _local_identity(entry.module, local, own)
+            module = entry.module if absolute else _local_identity(entry.module, local, own)
             if entry.wildcard:
-                entries.append(ImportedName(_module_root(module), module, declaration))
+                entries.append(ImportedName(_module_root(module), _module_root(module), entry.node))
                 continue
             entries.append(ImportedName(entry.name, module, entry.node, entry.original))
             modules[entry.node.id] = module
-            entries.extend(_root_binding(root, entry.name, local, own))
-    for module, root in _configured_roots(context, local):
-        entries.append(ImportedName(module, module, root))
+            entries.extend(_root_binding(root, entry.name, local, own, absolute))
+    for module, node in _configured_roots(context):
+        entries.append(ImportedName(module, module, node))
     return ImportEvidence(tuple(entries), modules)
 
 
 def _root_binding(
-    root: Node | None, name: str, local: frozenset[str], own: str
+    root: Node | None,
+    name: str,
+    local: frozenset[str],
+    own: str,
+    absolute: bool,
 ) -> tuple[ImportedName, ...]:
     """Bind the crate root that makes qualified paths resolve to the declaring crate."""
     if root is None:
@@ -621,7 +665,8 @@ def _root_binding(
     text = node_text(root)
     if text == name:
         return ()
-    return (ImportedName(text, _local_identity(text, local, own), root),)
+    module = text if absolute else _local_identity(text, local, own)
+    return (ImportedName(text, module, root),)
 
 
 def _local_identity(module: str, local: frozenset[str], own: str) -> str:
@@ -629,19 +674,53 @@ def _local_identity(module: str, local: frozenset[str], own: str) -> str:
     return f"{own}::{module}" if _module_root(module) in local else module
 
 
-def _configured_roots(context: TreeContext, local: frozenset[str]) -> tuple[tuple[str, Node], ...]:
-    """Yield each configured crate root once, bound in the file's own scope."""
-    roots = frozenset(
-        name
-        for node in walk(context.root)
-        if node.type == "identifier" and _qualified_root(node)
-        for name in (node_text(node),)
+def _configured_roots(context: TreeContext) -> tuple[tuple[str, Node], ...]:
+    """Yield every configured crate root once, bound at the file's own scope."""
+    configured = {module for module in context.policy.third_party_modules if "::" not in module}
+    occurrences = _root_occurrences(context.root) & configured
+    return tuple((name, context.root) for name in sorted(occurrences))
+
+
+def _root_occurrences(root: Node) -> frozenset[str]:
+    """Collect the crate roots this file spells, skipping locally shadowed ones."""
+    found: set[str] = set()
+    for node in walk(root):
+        if node.type != "identifier" or not _qualified_root(node):
+            continue
+        name = node_text(node)
+        if name in found:
+            continue
+        if not _root_absolute(node) and name in _scope_modules(node):
+            continue
+        found.add(name)
+    return frozenset(found)
+
+
+def _root_absolute(node: Node) -> bool:
+    """Report whether a path root was written with a leading ::."""
+    parent = node.parent
+    return (
+        parent is not None
+        and parent.type in _PATHS
+        and field(parent, "path") is None
+        and any(child.type == "::" for child in parent.children)
     )
-    return tuple(
-        (module, context.root)
-        for module in context.policy.third_party_modules
-        if "::" not in module and module not in local and module in roots
-    )
+
+
+def _weak_entry[Evidence](
+    context: TreeContext,
+    value: Evidence,
+    store: dict[int, tuple[weakref.ref[TreeContext], Evidence]],
+) -> tuple[weakref.ref[TreeContext], Evidence]:
+    """Keep one weak snapshot entry and drop it when the snapshot is released."""
+    key = id(context)
+
+    def discard(reference: weakref.ref[TreeContext]) -> None:
+        entry = store.get(key)
+        if entry is not None and entry[0] is reference:
+            store.pop(key, None)
+
+    return weakref.ref(context, discard), value
 
 
 def _tree_root(node: Node) -> Node:
@@ -649,17 +728,6 @@ def _tree_root(node: Node) -> Node:
     while root.parent is not None:
         root = root.parent
     return root
-
-
-def _module_rooted(node: Node) -> bool:
-    """Report whether a path starts at the crate, the current module or its parent."""
-    root = node
-    while root.type in _PATHS:
-        path = field(root, "path")
-        if path is None:
-            return False
-        root = path
-    return node_text(root) in _MODULES
 
 
 def _absolute_path(node: Node) -> bool:
@@ -683,44 +751,125 @@ _PROVEN_VALUES = frozenset(
 
 
 def _proven_value(node: Node) -> bool:
-    """Report a literal, composite value or call to a function with a proven result."""
-    while node.type == "parenthesized_expression" and node.named_child_count == 1:
-        node = node.named_children[0]
+    """Report a literal, composite value, closure or operator over proven values."""
+    while node.type == "parenthesized_expression":
+        children = [child for child in node.named_children if child.type not in _COMMENTS]
+        if len(children) != 1:
+            return False
+        node = children[0]
     if node.type in _PROVEN_VALUES:
         return True
-    return node.type == "call_expression" and _annotated_call(node)
+    if node.type in {"unary_expression", "binary_expression"}:
+        return all(
+            _proven_value(child) for child in node.named_children if child.type not in _COMMENTS
+        )
+    return False
 
 
-def _annotated_call(node: Node) -> bool:
-    """Require a same-file declaration whose return annotation is not a unit."""
-    callee = field(node, "function")
-    while callee is not None and callee.type == "generic_function":
-        callee = field(callee, "function")
-    if callee is None:
+def _proven_values(node: Node, index: SemanticIndex) -> bool:
+    """Prove one function body's result from values and resolved in-snapshot calls."""
+    body = field(node, "body")
+    if body is None:
         return False
-    name = node_text(callee).rsplit("::", 1)[-1]
-    return any(
-        child.type in {"function_item", "function_signature_item"} and _non_unit_result(child, name)
-        for child in walk(_tree_root(node))
-    )
+    values = [
+        child
+        for statement in walk(body)
+        if statement.type == "return_expression"
+        for child in statement.named_children
+        if child.type not in _COMMENTS
+    ]
+    tail = _tail_value(body)
+    if tail is not None:
+        values.append(tail)
+    return any(_resolved_value(value, index) for value in values)
 
 
-def _non_unit_result(node: Node, name: str) -> bool:
-    declared = field(node, "name")
-    if declared is None or node_text(declared) != name:
+def _tail_value(body: Node) -> Node | None:
+    if body.type not in {"block"}:
+        return body
+    for child in reversed(body.named_children):
+        if child.type in _COMMENTS or child.type in _ITEMS:
+            continue
+        return child if child.type != "expression_statement" else None
+    return None
+
+
+def _resolved_value(node: Node, index: SemanticIndex) -> bool:
+    """Prove a value expression or a call whose resolved declaration returns a value."""
+    if _proven_value(node):
+        return True
+    value = _parenthesized_value(node)
+    if value is None or value.type != "call_expression":
         return False
-    result = field(node, "return_type")
-    return result is not None and node_text(result).replace(" ", "") not in {"()", "!"}
+    callee = field(value, "function")
+    symbol = index.resolve(callee) if callee is not None else None
+    if symbol is None or symbol.kind != "function" or symbol.annotation is None:
+        return False
+    result = symbol.annotation_text.strip().lstrip(":").strip()
+    return result not in {"()", "!"}
 
 
-def _transparent_member(node: Node) -> bool:
-    """Report a member call Rust treats as a transparent unwrap or expect."""
-    member = field(node, "field")
-    return member is not None and node_text(member) in _TRANSPARENT_METHODS
+def _parenthesized_value(node: Node) -> Node | None:
+    """Reduce nested parentheses to the single expression they carry."""
+    while node.type == "parenthesized_expression":
+        children = [child for child in node.named_children if child.type not in _COMMENTS]
+        if len(children) != 1:
+            return None
+        node = children[0]
+    return node
 
 
-def _transparent_callee(node: Node | None) -> bool:
-    return node is not None and node.type == "field_expression" and _transparent_member(node)
+def _alias_target(node: Node) -> Node | None:
+    """Resolve an identifier bound by a keyword-rooted use alias to its declaration."""
+    name = node_text(node)
+    for scope in _module_scopes(node):
+        for declaration in scope.named_children:
+            if declaration.type != "use_declaration":
+                continue
+            target = _declared_alias(declaration, name)
+            if target is not None:
+                return target
+    return None
+
+
+def _declared_alias(declaration: Node, name: str) -> Node | None:
+    argument = field(declaration, "argument")
+    if argument is None:
+        return None
+    for entry in _expand_use(argument):
+        if entry.wildcard or entry.name != name:
+            continue
+        if _module_root(entry.module) not in _MODULES:
+            continue
+        target = _target(entry.node, tuple(entry.module.split("::")))
+        if target is not None:
+            return target
+    return None
+
+
+def _module_scopes(node: Node) -> tuple[Node, ...]:
+    """Collect the module item lists enclosing a node, innermost first."""
+    scopes: list[Node] = []
+    current: Node | None = node
+    while current is not None:
+        scope = _module_scope(current)
+        scopes.append(scope)
+        owner = scope.parent if scope.type == "declaration_list" else None
+        current = owner
+    return tuple(scopes)
+
+
+def _internally_captured(pattern: Node) -> bool:
+    """Report a binding that an inline capture outside a print macro consumes."""
+    if pattern.type != "identifier":
+        return False
+    return _internal_capture(pattern, node_text(pattern))
+
+
+def _transparent_receiver(node: Node) -> bool:
+    """Report the receiver slot of a proven unwrap or expect call."""
+    call = node.parent
+    return call is not None and call.type == "call_expression" and _transparent_call(call)
 
 
 def _wrapped(node: Node) -> bool:
@@ -834,7 +983,8 @@ def _declared_outer(node: Node, annotation: Node) -> bool:
 
 def _declared_type(root: Node, name: str) -> bool:
     declared = name.rsplit("::", 1)[-1]
-    return any(child.type in _CLASSES and _named_item(child, declared) for child in walk(root))
+    owners = _CLASSES | {"type_item"}
+    return any(child.type in owners and _named_item(child, declared) for child in walk(root))
 
 
 def _named_item(item: Node, name: str) -> bool:

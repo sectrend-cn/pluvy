@@ -2,12 +2,13 @@
 
 from tree_sitter import Node
 
+from pluvy.languages.rust.imports import COMMENTS
 from pluvy.parsing.treesitter import field, node_text, walk
 
 _ITEMS = frozenset({"attribute_item", "inner_attribute_item"})
 _SKIPPED = frozenset({"attribute_item", "line_comment", "block_comment"})
-_PATHS = frozenset({"identifier", "scoped_identifier"})
-_COMMENTS = frozenset({"line_comment", "block_comment"})
+_ATTRIBUTE_PATHS = frozenset({"identifier", "scoped_identifier"})
+_COMMENTS = COMMENTS
 _CONDITIONAL = "cfg_attr"
 
 
@@ -54,7 +55,10 @@ def _path(item: Node) -> tuple[str, ...]:
     attribute = next((child for child in item.named_children if child.type == "attribute"), None)
     if attribute is None:
         return ()
-    target = next((child for child in attribute.named_children if child.type in _PATHS), None)
+    target = next(
+        (child for child in attribute.named_children if child.type in _ATTRIBUTE_PATHS),
+        None,
+    )
     return (node_text(target),) if target is not None else ()
 
 

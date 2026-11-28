@@ -7,52 +7,36 @@ from pluvy.architecture.models import Import
 from pluvy.languages.design_syntax import GrammarDesignSyntax
 from pluvy.languages.import_syntax import TreeImports
 from pluvy.languages.metric_syntax import GrammarMetrics
-from pluvy.languages.rust.imports import UseEntry, _expand_use
+from pluvy.languages.rust.imports import COMMENTS, UseEntry, _expand_use
 from pluvy.parsing.treesitter import field, spelling, walk
 from pluvy.source import Source
 
 _DECLARATIONS = frozenset({"let_declaration", "const_item", "static_item"})
-_SKIPPED_CHILDREN = frozenset({"line_comment", "block_comment"})
-_STATEMENT_ONLY = frozenset(
-    {
-        "if_expression",
-        "match_expression",
-        "while_expression",
-        "for_expression",
-        "loop_expression",
-        "block",
-        "unsafe_block",
-        "async_block",
-        "const_block",
-    }
-)
-_VALUE_BLOCK_OWNERS = frozenset(
+_SKIPPED_CHILDREN = COMMENTS
+_VALUE_SLOTS = frozenset(
     {
         "arguments",
         "array_expression",
         "assignment_expression",
+        "await_expression",
         "binary_expression",
         "compound_assignment_expr",
-        "else_clause",
         "field_initializer",
-        "for_expression",
-        "if_expression",
         "index_expression",
         "let_declaration",
-        "match_arm",
+        "match_expression",
         "parenthesized_expression",
         "reference_expression",
         "return_expression",
         "struct_expression",
+        "try_expression",
         "tuple_expression",
         "type_cast_expression",
         "unary_expression",
-        "unsafe_block",
-        "async_block",
-        "const_block",
-        "while_expression",
     }
 )
+_VALUE_WRAPPERS = frozenset({"unsafe_block", "async_block", "const_block"})
+_LOOPS = frozenset({"while_expression", "for_expression", "loop_expression"})
 _ITEMS = frozenset(
     {
         "function_item",
@@ -87,7 +71,6 @@ _DECISIONS = frozenset(
         "try_expression",
     }
 )
-_NESTED = _CONTROL | {"else_clause", "match_arm", "match_block", "let_condition", "unsafe_block"}
 
 
 def _semicolon(node: Node) -> bool:
@@ -104,25 +87,54 @@ def _is_tail(node: Node, block: Node) -> bool:
 
 
 def _value_block(block: Node) -> bool:
+    """Report a block whose tail expression inherits a value position."""
     parent = block.parent
-    return parent is not None and parent.type in _VALUE_BLOCK_OWNERS
-
-
-def _block_value(block: Node) -> bool:
-    """Report a block whose statements beyond the tail are at most one."""
-    children = _children(block)
-    return len(children[:-1]) <= 1 if children else False
-
-
-def _value_statement(node: Node) -> bool:
-    """Report an expression without a semicolon that is a real value, not control flow."""
-    children = [child for child in node.named_children if child.type not in _SKIPPED_CHILDREN]
-    if len(children) != 1:
+    if parent is None:
         return False
-    inner = children[0]
-    if inner.type == "block":
-        return _block_value(inner)
-    return inner.type not in _STATEMENT_ONLY
+    if parent.type in _VALUE_SLOTS:
+        return True
+    if parent.type == "block":
+        return _value_block(parent)
+    if parent.type == "expression_statement":
+        return _value_position(parent)
+    if parent.type in _VALUE_WRAPPERS:
+        return _value_position(parent)
+    owner = _branch_owner(parent)
+    return owner is not None and _value_position(owner)
+
+
+def _branch_owner(node: Node) -> Node | None:
+    """Return the construct whose position a branch body inherits."""
+    if node.type == "if_expression":
+        return node
+    if node.type == "else_clause":
+        return node.parent
+    if node.type in _LOOPS:
+        return None
+    current = node.parent if node.type == "match_arm" else None
+    while current is not None and current.type == "match_block":
+        current = current.parent
+    return current
+
+
+def _value_position(node: Node) -> bool:
+    """Report whether the node's own value is consumed by an enclosing expression."""
+    parent = node.parent
+    if parent is None:
+        return False
+    if parent.type in _VALUE_SLOTS:
+        return True
+    if parent.type == "block":
+        return _value_block(parent) and _is_tail(node, parent)
+    if parent.type == "expression_statement":
+        outer = parent.parent
+        return (
+            outer is not None
+            and outer.type == "block"
+            and _value_block(outer)
+            and _is_tail(parent, outer)
+        )
+    return False
 
 
 def _receiver(node: Node) -> bool:
@@ -139,14 +151,18 @@ class RustMetrics(GrammarMetrics):
         return node.type in {"function_item", "closure_expression"}
 
     def ignored_line(self, node: Node) -> bool:
-        return node.type in {"line_comment", "block_comment"}
+        return node.type in COMMENTS
 
     def parameters(self, node: Node, source: Source) -> int:
         parameters = field(node, "parameters")
         if parameters is None:
             return 0
         if parameters.type == "closure_parameters":
-            return len(_children(parameters))
+            return sum(
+                1
+                for child in parameters.children
+                if child.type not in {"|", ",", *_SKIPPED_CHILDREN}
+            )
         return sum(
             1
             for child in parameters.named_children
@@ -166,8 +182,8 @@ class RustMetrics(GrammarMetrics):
             return True
         if parent is None or parent.type != "block" or node.type in _ITEMS:
             return False
-        if node.type == "expression_statement":
-            return _semicolon(node) or not _value_statement(node)
+        if node.type == "expression_statement" and _semicolon(node):
+            return True
         return not (_value_block(parent) and _is_tail(node, parent))
 
 

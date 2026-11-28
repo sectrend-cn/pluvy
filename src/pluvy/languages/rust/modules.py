@@ -68,6 +68,17 @@ def _module_uses(root: Node) -> ModuleUses:
     return ModuleUses(frozenset(unresolved), _external_module(root))
 
 
+def _module_rooted(node: Node) -> bool:
+    """Report whether a path starts at the crate, the current module or its parent."""
+    root = node
+    while root.type in PATHS:
+        path = field(root, "path")
+        if path is None:
+            return False
+        root = path
+    return node_text(root) in MODULES
+
+
 def _path_target(node: Node) -> Node | None:
     """Resolve a keyword-rooted path to the name node of the declaration it reaches."""
     segments = _segments(node)
@@ -109,6 +120,9 @@ def _start_container(node: Node, keyword: str) -> Node | None:
 
 
 def _parent_container(container: Node) -> Node | None:
+    """Return the enclosing module scope; the file root has no parent module."""
+    if container.parent is None:
+        return None
     enclosing = _enclosing_modules(container)
     return enclosing[0] if enclosing else _tree_root(container)
 

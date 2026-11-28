@@ -62,15 +62,49 @@ def _path_text(node: Node) -> str:
     return node_text(node)
 
 
-def _local_modules(root: Node) -> frozenset[str]:
-    """Return the names of modules declared directly in this file."""
+def _module_scope(node: Node) -> Node:
+    """Return the item list of the module scope that contains the node."""
+    current = node.parent
+    while current is not None:
+        if current.type == "mod_item":
+            return field(current, "body") or current
+        current = current.parent
+    return _tree_root(node)
+
+
+def _scope_modules(node: Node) -> frozenset[str]:
+    """Return the modules declared in the same module scope as the node."""
+    return _mod_item_names(_module_scope(node))
+
+
+def _absolute_use(argument: Node) -> bool:
+    """Report a use path written with a leading ::, which always names another crate."""
+    node: Node | None = argument
+    while node is not None and node.type == "scoped_use_list":
+        node = field(node, "path")
+    while node is not None and node.type in PATHS:
+        path = field(node, "path")
+        if path is None:
+            return any(child.type == "::" for child in node.children)
+        node = path
+    return False
+
+
+def _mod_item_names(scope: Node) -> frozenset[str]:
     return frozenset(
         node_text(name)
-        for child in root.named_children
+        for child in scope.named_children
         if child.type == "mod_item"
         for name in (field(child, "name"),)
         if name is not None
     )
+
+
+def _tree_root(node: Node) -> Node:
+    root = node
+    while root.parent is not None:
+        root = root.parent
+    return root
 
 
 def _qualified_root(node: Node) -> bool:
