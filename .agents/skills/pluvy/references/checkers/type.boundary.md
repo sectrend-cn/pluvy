@@ -51,11 +51,18 @@ parameter or in `Client::fetch::<serde_json::Value>()` does not report
 configuring a crate root (`"vendor_api"`) binds per qualifying use site and
 classifies direct crate-qualified paths anywhere in the file
 (`vendor_api::Client::fetch()` or `::vendor_api::Client::fetch()`, across any
-scope) as well as a crate-root alias (`use vendor_api as v; v::Client::fetch()`)
-via exact module matching; multiple crate-root entries do not interfere with one
-another regardless of configuration order, and names brought into scope via
-sub-item imports (`use vendor_api::Client`) are not classified under a
-crate-root entry because matching is exact. Configuring a full item path
+scope), crate-root aliases (`use vendor_api as v; v::Client::fetch()`) and
+sub-item imports from that external crate (including single items
+`use vendor_api::Client;`, grouped imports `use vendor_api::{Client};`, aliases
+`use vendor_api::Client as Api;`, deep paths `use vendor_api::a::b::Client;`,
+and `use ::vendor_api::Client;` even when a same-named local `mod` exists);
+multiple crate-root entries do not interfere with one another regardless of
+configuration order. Relative imports from a local `mod`, keyword roots (such as
+`use crate::m::Client;` when `crate`, `self` or `super` is configured), sibling
+crates (`use vendor_api_ext::Client;`) and wildcard imports (`use vendor_api::*;`)
+are not classified; Python, Go, Java, JavaScript, TypeScript and TSX retain
+exact import matching (configuring a package root such as `"vendor"` does not
+classify `vendor.sub`). Configuring a full item path
 (`"vendor_api::Client"`) classifies only names imported through an explicit
 `use` declaration (including aliases and grouped `use` lists); direct crate
 paths and sibling items (`vendor_api::Other::fetch()`) are not classified.
@@ -66,7 +73,13 @@ report both `type.boundary` and `type.broad` regardless of entry order. Local
 declaration or path (so a nested `mod inner { mod vendor_api { ... } }` shadows
 only inside `inner` and does not affect root-level paths), whereas a leading
 `::` path (`::vendor_api::Client::fetch()`) always targets the external crate
-and is never shadowed by a local `mod`. Typed ingress is recognized along
+and is never shadowed by a local `mod`. Known limit: within one block, a
+relative path placed after a leading `::` path—or inside the same expression as
+a leading `::` path (such as
+`(vendor_api::Client::fetch(), ::vendor_api::Client::fetch())` or
+`sink(vendor_api::Client::fetch(), ::vendor_api::Client::fetch())`)—is
+conservatively classified as the external crate; a relative path placed before a
+leading `::` path, cross-function usage and single-form usage remain exact. Typed ingress is recognized along
 single-assignment dataflow for turbofish `generic_function` calls
 (`decode::<User>(&input)`, `input.parse::<User>()`, including parenthesized
 receivers such as `(input).parse::<User>()` and `(input).to_string()`) and calls
@@ -80,8 +93,10 @@ rather than at later uses of that local.
 ## Configuration
 
 **Options**: None beyond `enabled` (boolean, default `true`). Classification comes
-from the top-level `third_party_modules` list of exact import specifiers; import
-aliases retain that identity. An empty list is the default. This setting grants a
+from the top-level `third_party_modules` list of exact import specifiers
+(adapters may extend a configured crate root to sub-items imported from that
+external crate in Rust); import aliases retain that identity. An empty list is
+the default. This setting grants a
 directional boundary exception, not a file or checker exemption, and disabling
 `type.boundary` does not change the third-party classification that other type
 and field checks use.

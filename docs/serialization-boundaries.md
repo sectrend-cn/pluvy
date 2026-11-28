@@ -16,8 +16,10 @@ Declare third-party import specifiers explicitly at policy level:
 }
 ```
 
-The default is an empty list. Entries match the actual import module exactly;
-import aliases retain that identity. Do not list application modules to bypass
+The default is an empty list. Entries match the actual import module exactly
+(adapters may extend a configured crate root to sub-items imported from that
+external crate in Rust); import aliases retain that identity. Do not list
+application modules to bypass
 typing. This setting grants a directional boundary exception, not a file or
 checker exemption. Internal dictionaries and other broad carriers remain checked.
 Disabling `type.boundary` disables its diagnostics but does not alter third-party
@@ -149,16 +151,28 @@ implementations, and `#[derive]` items (including `#[cfg_attr(..., derive(...))]
 and struct patterns count as field reads. In `third_party_modules`, configuring a
 crate root (such as `vendor_api`) binds per qualifying use site and classifies
 direct crate-qualified paths anywhere in the file (`vendor_api::Client::fetch()`
-or `::vendor_api::Client::fetch()`) as well as crate-root aliases
-(`use vendor_api as v; v::Client::fetch()`); multiple crate roots do not
-interfere regardless of configuration order, and sub-item imports
-(`use vendor_api::Client`) are not classified under a crate-root entry because
-matching is exact. Configuring a full item path (such as `vendor_api::Client`)
-classifies only explicitly `use`-imported names (including aliases and groups)
-and does not classify direct paths. Local `mod` shadowing is checked in the
-module directly enclosing the `use` declaration or path (a nested `mod` does not
-affect root-level paths), whereas leading `::` paths always target external
-crates and are never shadowed by a local `mod`. Listing an encoder crate itself
+or `::vendor_api::Client::fetch()`), crate-root aliases
+(`use vendor_api as v; v::Client::fetch()`) and sub-item imports from that
+external crate (including single items `use vendor_api::Client;`, grouped
+imports `use vendor_api::{Client};`, aliases `use vendor_api::Client as Api;`,
+deep paths `use vendor_api::a::b::Client;`, and `use ::vendor_api::Client;` under
+a same-named local `mod`); multiple crate roots do not interfere regardless of
+configuration order. Relative imports from a local `mod`, keyword roots (such as
+`use crate::m::Client;` when `crate`, `self` or `super` is configured), sibling
+crates (`use vendor_api_ext::Client;`) and wildcard imports (`use vendor_api::*;`)
+are not classified; Python, Go, Java, JavaScript, TypeScript and TSX retain
+exact import matching (configuring a package root such as `vendor` does not
+classify `vendor.sub`). Configuring a full item path (such as
+`vendor_api::Client`) classifies only explicitly `use`-imported names (including
+aliases and groups) and does not classify direct paths. Local `mod` shadowing is
+checked in the module directly enclosing the `use` declaration or path (a nested
+`mod` does not affect root-level paths), whereas leading `::` paths always
+target external crates and are never shadowed by a local `mod` (known limit:
+within one block, a relative path placed after a leading `::` path—or inside the
+same expression as a leading `::` path—is conservatively classified as the
+external crate, whereas a relative path placed before a leading `::` path,
+cross-function usage and single-form usage remain exact). Listing an encoder
+crate itself
 (such as `serde_json`) in `third_party_modules` reports both `type.boundary` and
 `type.broad` on an unemitted encoding result regardless of configuration order.
 

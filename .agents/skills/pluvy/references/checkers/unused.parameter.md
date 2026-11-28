@@ -42,14 +42,20 @@ semantic declarations.
 Closure parameters (`|a, b|`, including typed and pattern forms such as
 `|(a, b)|`) are declared parameters of the closure's own scope, so an unread
 closure parameter is reported like any other. Receiver forms `self`, `&self`,
-`&mut self` and `self: Box<Self>` are excluded. Names bound by `for`, `while`,
-`loop` and `match`-arm patterns are local variables that shadow an outer
-parameter of the same name, so an outer parameter that is shadowed without being
-read itself is still reported. Rebinding an existing parameter or local variable
-of the same name in the same scope with `let` or `if let` is recorded by the
-shared index as a reassignment to the original binding rather than a fresh
-binding, so an outer parameter that is never read before being rebound may go
-unreported. Trait implementations do not share
+`&mut self` and `self: Box<Self>` are excluded. Names bound by `for`, `while`, `loop` and `match`-arm patterns are local
+variables that shadow an outer parameter of the same name, so an outer parameter
+that is shadowed without being read itself is still reported. Same-scope `let`,
+`if let` and `let`-`else` bindings open sequential scope regions visible only to
+subsequent statements while their initializer expressions evaluate in the
+enclosing scope: shadowing a parameter before any read—such as
+`fn f(x: i32) { let x = 5; let _v = x; }`, `if let Some(x) = Some(d)` or
+`let Some(x) = d else { return; }`—reports `unused.parameter`, whereas reading
+the parameter in the rebinding's own initializer or iterable does not (including
+`let x = x + 1`, `if let Some(x) = x`, `match x { Some(x) => x, None => 0 }`,
+`for x in x`, `while let Some(x) = x`, and `let` chains such as
+`if let Some(x) = x && let Some(y) = y`, where each `let` evaluates its value
+where earlier chain bindings are visible and its own binding is not yet
+visible). Trait implementations do not share
 parameter-read evidence across `impl` blocks: each `impl` is checked
 independently, matching rustc's `unused_variables` behavior. Explicit argument
 reads inside macro bodies (`println!("{}", value)`) count, whereas a parameter

@@ -57,7 +57,9 @@ Extract only the typed facts needed by consumers; reuse canonical contracts.
 Do not build a generic dictionary AST, a second universal AST or a capability bag
 requiring casts. Grammar adapters interpret syntax; shared analysis owns resolution
 and reusable evidence; rules apply policy. An analysis session owns each exact
-snapshot's parse lifetime and mutable resolution state. Required unsupported
+snapshot's parse lifetime and mutable resolution state. Adapters that cache
+per-snapshot evidence keep that state on the instance returned by
+`for_session()`. Required unsupported
 capabilities fail registration; optional unavailable analysis is explicitly
 reported. Rule identity ownership is unique within each composed execution.
 
@@ -264,7 +266,9 @@ Python `elif` alternatives share their parent's depth.
 These are syntax metrics, not compiler CFG metrics; case/exception semantics differ
 between languages. Formatting/line length remain language-tool checks.
 
-Third-party classification uses exact import specifiers in `third_party_modules`.
+Third-party classification uses exact import specifiers in `third_party_modules`;
+adapters may extend a configured crate root to sub-items imported from that
+external crate (Rust).
 See [Boundaries, usage and serialization](serialization-boundaries.md#third-party-boundaries-and-usage)
 for directional examples and semantic resolution limits.
 

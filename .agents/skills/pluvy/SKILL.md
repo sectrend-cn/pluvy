@@ -295,9 +295,10 @@ Rules that apply to every checker:
   key.
 - `include` and `exclude` are the only global file selectors and must stay at
   the top level.
-- `third_party_modules` is a top-level list of exact import specifiers. It
-  grants a directional library-input exception for erased dictionaries, not a
-  file or checker exemption.
+- `third_party_modules` is a top-level list of exact import specifiers; adapters
+  may extend a configured crate root to sub-items imported from that external
+  crate (Rust). It grants a directional library-input exception for erased
+  dictionaries, not a file or checker exemption.
 - `type.broad.encoding` holds four lists, all empty by default: `encoders`,
   `decoders`, `outputs` and `instance_outputs`. They extend built-in
   serialization recognition; they never exempt broad annotations, casts or

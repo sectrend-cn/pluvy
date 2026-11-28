@@ -122,15 +122,12 @@ leading string contains `{`, so `vendor::publish!("{}", payload)` places
 `vendor::publish!(tag::/*c*/<A, B>(), payload)` place `payload` at `1`, and
 `vendor::publish!(payload)` places `payload` at `0`; the
 configured slot must receive the encoded value itself rather than a derived
-value such as `payload.len()`, `&payload[..1]` or `payload[0]`). Known limits: rebinding an encoded result with `let` to a name
-already used by a parameter in the same scope is treated by the shared index as a
-reassignment rather than a single-assignment binding and may report `type.broad`
-even when the rebound value reaches a permitted output; method names alone never
-prove a terminal output (local trait methods such as `write_all` cannot be
-distinguished without receiver proof); `OpenOptions::new()...open(...)` and async
-runtime file APIs such as `tokio::fs::write(...).await` are not recognized
-built-in outputs; and nested `#[cfg_attr(..., cfg_attr(...))]` attributes are not
-expanded recursively.
+value such as `payload.len()`, `&payload[..1]` or `payload[0]`). Known limits:
+method names alone never prove a terminal output (local trait methods such as
+`write_all` cannot be distinguished without receiver proof);
+`OpenOptions::new()...open(...)` and async runtime file APIs such as
+`tokio::fs::write(...).await` are not recognized built-in outputs; and nested
+`#[cfg_attr(..., cfg_attr(...))]` attributes are not expanded recursively.
 
 ## Configuration
 

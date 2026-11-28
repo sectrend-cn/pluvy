@@ -17,7 +17,7 @@ compatibility behavior.
 | Application policy | `AnalysisProfile` specifies required diagnostic coverage and explicitly unavailable optional analysis |
 | Composition | `plugins/builtins.py` connects language adapters, shared rules and language-specific checks |
 | Execution | `TypedAnalyzer` validates its composition, uses the session's parse and runs enabled bundles |
-| Session lifetime | `AnalysisSession` owns exact snapshot parsing and reusable semantic evidence within one execution |
+| Session lifetime | `AnalysisSession` owns exact snapshot parsing, reusable semantic evidence and session-scoped adapter instances created by `for_session()` within one execution |
 | Registration | Language discovery and rule ownership are registered separately; `AnalyzerRegistry` validates composed analyzers |
 
 Checker configuration and its compatibility contract are described in
@@ -64,10 +64,15 @@ attaches only directly declared methods to an `impl` type, resolves `self` recei
 and associated functions (including `Self::new()`) against that `impl` type, replaces
 `Self` (including nested annotations such as `&Self`, `&mut Self`, `Option<Self>`
 and `Box<Self>` when the outer type is not declared in the same file, while a
-locally declared outer struct or `type` alias such as `Wrap<Self>` or `Alias<Self>`
-keeps that outer type as owner), binds pattern introducers (`let`, `for`, `while`,
-`loop`, `if let`, `match` arms, closures) as lexical declarations (same-scope
-`let`/`if let` rebindings are recorded as reassignments by the shared index; see
+locally declared outer struct keeps that outer type as owner and `type` aliases
+resolve to the actual field owner declared in the same file, so
+`h: &Alias<Self>` with `type Alias<T> = Wrap<T>` behaves identically to
+`h: &Wrap<Self>`), binds pattern introducers (`let`, `for`, `while`, `loop`,
+`if let`, `match` arms, closures) as lexical declarations (same-scope `let` and
+`if let` bindings open sequential scope regions visible only to subsequent
+siblings through the shared `sequential_scope` hook, with `scope_exterior`
+evaluating initializers and `if`-`else` branches in the enclosing scope and
+`hoisted` keeping inner items visible across the block; see
 [`unused.parameter`](../.agents/skills/pluvy/references/checkers/unused.parameter.md)),
 treats `const_item`/`static_item` in any scope as non-fields, and treats fields of
 `#[derive]` items (including single-level `#[cfg_attr(..., derive(...))]`) and
@@ -91,16 +96,33 @@ by name without producing `unused.return`. Files declaring an external submodule
 (`mod child;`) exempt private functions and methods declared directly at file level
 or inside inline `mod`/`impl`/`trait` bodies as well as all `struct`/`union` fields
 (including `pub`), without exempting nested functions or named closures inside
-function bodies. `RustSemanticSyntax` stores `ImportEvidence` and `ModuleUses` in
-multi-slot weak caches keyed by `id(context)` with weak-reference cleanup callbacks,
-so in multi-file runs each snapshot's `use` tree and module evidence are expanded
-once on the semantic side and freed when the `TreeContext` snapshot is collected,
-without holding strong references to `TreeContext` (architecture `RustImports` and
+function bodies. Session-scoped adapter instances are created through `for_session()`.
+`RustSemanticSyntax.for_session()` returns a fresh instance per
+`AnalysisSession` whose `ImportEvidence` and `ModuleUses` caches are plain
+dictionaries keyed by snapshot root (`context.root.id`) and released with the
+session, while the composition-time instance holds no per-snapshot evidence.
+Semantic alias resolution reuses `ImportEvidence.aliases` instead of
+re-expanding `use` declarations directly (architecture `RustImports` and
 `RustConsumedFields` still expand `use` declarations directly). `exported` keeps
 `pub`/`pub(crate)` items, attributed items, trait impl methods and root `fn main`
 outside `lib.rs`, while `implicit_use()` exempts `_`-prefixed names, matching
 rustc's own dead-code conventions. Rust registers no failure-flow rule because it
 has no exception handlers.
+
+Shared semantic analysis exposes five narrow adapter hooks with safe defaults on
+`SemanticNodes` so existing languages retain unchanged behavior:
+`BindingSyntax.sequential_scope(node)` defaults to `False` (when `True`, a
+declaration's targets become visible only to subsequent siblings in a new scope
+region); `BindingSyntax.scope_exterior(node)` defaults to `()` (subtrees inside
+a scope-owning node that evaluate in the enclosing scope);
+`BindingSyntax.hoisted(node)` defaults to `False` (items declared in the
+enclosing block scope across sequential regions);
+`SemanticSyntax.configured_import(entry, context)` defaults to exact module
+matching (`entry.module in context.policy.third_party_modules`), letting Rust
+extend a configured external crate root to its imported sub-items; and
+`SemanticSyntax.for_session()` defaults to returning `self` for stateless
+adapters while letting stateful adapters keep per-snapshot caches inside the
+active `AnalysisSession`.
 
 ## Shared alias and output analysis
 
@@ -164,7 +186,10 @@ and `std::io::Write::write_all`/`write` with a proven receiver argument), and
 `std::fs::write` payload slots as terminal outputs, following a carrier directly
 through `?`, `.await`, zero-argument `.unwrap()`, single-argument `.expect(...)`
 (calls with other argument counts such as `.unwrap(1)`, `.expect()` or
-`.expect(a, b)` are not transparent), borrows, parentheses and `as` conversions
+`.expect(a, b)` are not transparent, including inside macro arguments where
+top-level argument groups decide arity, so `p.expect(msg())` is permitted;
+`.map_err(...)` is also not transparent), borrows, parentheses and `as`
+conversions
 without treating arbitrary `Write` calls, memory buffers, `OpenOptions`,
 `tokio::fs::*`, literal containers or derived values as outputs.
 Shared flow checks that binding's every read and leaves sibling error results
