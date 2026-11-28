@@ -22,7 +22,26 @@ callback's declared contract takes precedence over its body.
 | Language | Discarded-return rules |
 | --- | --- |
 | Java | A Java overload family that mixes void and non-void members does not produce a discarded-return warning. |
-| Rust | A declared `-> T` return type proves a result unless it is `()` or `!`, while calls returning `()`, `return ();` and `return *&();` do not count. An unannotated function or closure proves a result only when a `return` or tail expression is a literal, composite value (including parenthesized values) or a call resolving to a same-file function with a non-unit return annotation; calls to unannotated functions (such as `let f = \|\| { helper() }; f();` when `helper` has no return annotation, whereas `fn helper() -> i32` warns), local identifiers, cross-file or imported callees and calls inside macro bodies are not guessed or classified. |
+
+#### Rust
+
+A declared `-> T` return type proves a result unless it is `()` or `!`, while
+calls returning `()`, `return ();` and `return *&();` do not count. An
+unannotated function or closure proves a result only when a `return` or tail
+expression is a value expression: a literal (integer, float, string, boolean or
+char), struct literal, array, tuple, closure, unary or binary expression whose
+operands are all value expressions (such as `-1` or `3 + 4`), a parenthesized
+value (ignoring comments, such as `(/*note*/1)`), or a call resolved via the
+shared index to a same-file function carrying a non-unit return annotation
+(matched by the resolved target declaration rather than by name, so a root
+`fn h() {}` is not confused with `mod m { pub fn h() -> i32 { 1 } }`). Unit
+values, identifiers, paths, `if`/`match` expressions, method calls, unannotated
+or unresolved callees (such as `let f = || { helper() }; f();` when `helper` has
+no return annotation, whereas `fn helper() -> i32` warns), cross-file or
+imported callees, and calls inside macro bodies are not treated as value
+expressions.
+
+## Configuration
 
 **Options**: None beyond `enabled` (boolean, default `true`).
 

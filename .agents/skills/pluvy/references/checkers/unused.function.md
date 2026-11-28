@@ -46,12 +46,16 @@ annotations (such as `&Self`) resolve through their declaring target. Within a
 single file, `crate::`, file-root `self::`, inline `mod` `super::`/`self::`
 paths (including repeated `super::`, with `self::h()` targeting that inline
 module's own `h`) and `use super::name`/`use crate::name` bindings (including
-groups and aliases) resolve directly to their target declarations so downstream
-rules such as `unused.return` match bare calls; the final-segment exemption
-applies only to keyword-rooted paths that cannot be resolved within the file
-(such as a file-root `super::name` referencing a parent module in another file),
-acting conservatively by name across the entire file without producing
-`unused.return`. Files declaring an external submodule (`mod child;`) exempt
+groups and aliases such as `use super::h as alias`,
+`use super::m::{h as alias}` and `use crate::m::k as mk`) resolve by target
+declaration identity directly to their target declarations—so inside an inline
+module that also defines a same-named `fn h()`, `crate::h()` marks the root `h`
+used and leaves the inner `h` unused, and downstream rules such as
+`unused.return` match bare calls. Paths whose `super::` steps past the file root
+(such as a root-level `use super::h as g; g();` or `super::super::h()` inside a
+single-level inline module) stay unresolved and do not match an in-file `h` or
+emit `unused.return`, instead applying a conservative whole-file final-segment
+exemption by name. Files declaring an external submodule (`mod child;`) exempt
 private functions and methods declared directly at file level or inside inline
 `mod`/`impl`/`trait` bodies, while nested functions and named closures inside
 function bodies remain candidates; cross-file `use crate::...` or `super::...`

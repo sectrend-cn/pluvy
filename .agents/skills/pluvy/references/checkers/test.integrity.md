@@ -68,14 +68,16 @@ applying one (such as `#[cfg_attr(test, tokio::test)]`; nested `cfg_attr`
 attributes are not expanded recursively), and `#[should_panic]` counts as the
 test's assertion. The `assert!`, `assert_eq!`, `assert_ne!`, `debug_assert!`,
 `debug_assert_eq!` and `debug_assert_ne!` macros are recognized assertions.
-Tautology detection covers `assert!(true)`, `debug_assert!(true)`, and mirrored
-operands of `assert!` (on top-level `==`; expressions containing bare `<` or `>`
-are conservatively skipped), `debug_assert!` (on top-level `==`), `assert_eq!`
-and `debug_assert_eq!`; `assert_ne!` and `debug_assert_ne!` are recognized
-assertions but are never reported as tautologies. Operands are compared by full
-token span (including unary operators such as `!` and `-`), so `assert!(!true)`
-and `assert_eq!(-1, 1)` are not tautologies. Arguments are grouped by top-level
-commas so commas inside string literals, turbofish type lists or nested
+Tautology detection covers `assert!(true)`, `debug_assert!(true)`, mirrored
+operands of `assert_eq!` and `debug_assert_eq!`, and `assert!` / `debug_assert!`
+when the first argument (after stripping outer parentheses) has `==` as its
+outermost operator with identical operand token spans (`assert!(a < b == a < b)`
+is reported, whereas `assert!(a && b == a && b)` is not); `assert_ne!` and
+`debug_assert_ne!` are recognized assertions but are never reported as
+tautologies. Operands are compared by full token span (including unary operators
+such as `!` and `-`), so `assert!(!true)` and `assert_eq!(-1, 1)` are not
+tautologies. Arguments are grouped by top-level commas so commas inside string
+literals, nested turbofish angle brackets (`f::<Option<u8>, u32>()`) or nested
 delimiters do not split them; string operands participate in comparison, and
 optional format messages are skipped only after the assertion expressions.
 Control-flow and abort statements for the conservative missing-assertion check

@@ -39,12 +39,14 @@ declared `struct` and `union` fields (including `pub`) are treated as consumed.
 In struct patterns (`let Point { x, .. } = point` or `match` arms, including
 closure and function parameter patterns), every named field whose subpattern is
 not a bare wildcard (`_`) counts as a read—concrete, nested and binding patterns
-such as `v: 0`, `v: Some(_)`, `v @ x` and shorthand `v` all count as reads,
+such as `v: 0`, `v: Some(_)`, `v: x @ 1` and shorthand `v` all count as reads,
 while `v: _` and fields omitted via `..` do not. `self.field` reads resolve
 through the `impl` type, including associated functions returning `Self` and
 nested `Self` annotations such as `&Self`, `&mut Self`, `Option<Self>` or
 `Box<Self>` when the outer type is not declared in the same file (a locally
-declared outer type such as `Wrap<Self>` keeps `Wrap` as the field owner); a bare
+declared outer `struct` or `type` alias—such as `Wrap<Self>` or
+`type Alias<T> = Wrap<T>` with `h: &Alias<Self>`—retains that outer type or
+alias as owner instead of mapping `Self` to the `impl` type); a bare
 `Self` in a trait is not resolved, and `pub` fields never read in the selected
 snapshots remain candidates, as in Go and Java.
 

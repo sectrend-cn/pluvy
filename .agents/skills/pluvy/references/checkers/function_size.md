@@ -38,19 +38,26 @@ measured independently.
 Rust measures functions and closures; `self` receivers (including `self`, `&self`,
 `&mut self` and typed receivers such as `self: Box<Self>`) do not consume the
 argument budget, comments inside a parameter list are not counted, and each
-top-level parameter pattern counts once (for example `(a, b): (i32, i32)` counts
-as one and `|(a, b), (c, d)|` counts as two). Complexity counts
+top-level parameter pattern counts once, including wildcard `_` closure
+parameters (for example `(a, b): (i32, i32)` counts as one, while
+`|(a, b), (c, d)| 0` and `|_, _| 0` each count as two). Complexity counts
 `if`/`else if` and `if let` expressions, `for`, `while` and `loop` expressions,
 each `match` arm, the `?` operator and short-circuit operators; `else if` chains
 nest one level deeper, as in Java. Statements include `let`, `const` and `static`
 declarations, expression statements (including semicolon-free control expressions
-such as `if true {}` in statement position), and tail expressions written in
-statement position (the value of a block used as a function or closure body); a
-`let` binding with a single-value block initializer such as
-`let x = if cond { a } else { b };` or `let x = unsafe { a + b };` counts as one
-statement, whereas statements inside a multi-statement value block such as
-`let x = { one(); two(); 3 };` are still counted (excluding only its tail value).
-Nested closures and nested items are measured independently.
+such as `if true {}` in statement position), loop body statements (`while`, `for`
+and `loop`), branch tails of non-value `if`/`match` expressions (such as
+`if true { foo() }`, which counts as two statements), and tail expressions
+written in statement position (the value of a block used as a function or closure
+body). Semicolon-free expressions inherit value position only in true value
+positions (`let` initializers, call arguments, `return`, function/closure tail
+expressions, and branch tails of `if`/`match` themselves in value position): a
+`let` binding with a single-value or nested-value block initializer such as
+`let x = if cond { 1 } else { 2 };`, `let x = unsafe { a + b };` or
+`let x = {{1}};` counts as one statement, whereas inner statements inside a
+multi-statement value block such as `let x = { one(); two(); 3 };` are still
+counted (excluding only its tail value). Nested closures and nested items are
+measured independently.
 
 ## Configuration
 

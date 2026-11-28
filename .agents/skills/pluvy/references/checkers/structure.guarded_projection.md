@@ -18,11 +18,10 @@ projection syntax differ:
 | Python | Indented blocks and the module body | `None` with `is`/`is not` or `==`/`!=`; literal equality with `==`; boolean identity with `is` | Guarded attribute or literal-string-key assignments; conditional dictionary unpacking |
 | Go | Statement lists | Unshadowed `nil` with `==`/`!=`; equality to unshadowed booleans, numbers or strings | Guarded selector assignments; no conditional spread form |
 | Java | Method and constructor bodies | `null` with `==`/`!=`; equality to boolean, number, character or string literals | Guarded field assignments; no conditional spread form |
-| Rust | Blocks in statement position and struct literals | Unshadowed `None` with `==`/`!=`; equality to boolean, number or plain string literals. `if let Some(v) = ...` patterns, `is_none()`/`is_some()` calls and `Option::is_some` paths are not predicates | Guarded `target.field = source.field` assignments and struct-literal entries such as `field: if src.f != None { src.f } else {}` or `else { None }` (with the struct name as destination); no spread form |
+| Rust | Blocks in statement position and struct literals | Unshadowed `None` with `==`/`!=`; equality to boolean, number or plain string literals. `if let Some(v) = ...` patterns, `is_none()`/`is_some()` calls and `Option::is_some` paths are not predicates | Guarded `target.field = source.field` assignments and struct-literal entries such as `field: if src.f != None { src.f } else {}` or `else { None }` (both `else {}` and `else { None }` count as an empty opposite branch, with the struct name as destination); no spread form |
 
 A candidate copies the tested source field or a primitive literal established by
-equality, with an absent or empty opposite branch (in Rust, both `else {}` and
-`else { None }` count as an empty opposite branch). Signed numeric literals are
+equality, with an absent or empty opposite branch. Signed numeric literals are
 supported. String recognition is conservative: plain quoted literals and Go raw
 strings without escapes or newlines are recognized, while triple-quoted strings,
 interpolation and escape decoding are not inferred. Go map indexing, Java

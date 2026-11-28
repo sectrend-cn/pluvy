@@ -35,32 +35,41 @@ bindings.
 #### Rust
 
 A `serde_json::Value` path (fully qualified or explicitly imported, including
-aliases such as `use serde_json::Value as Json`) receives the dictionary-carrier
-exception when every read supplies an argument to a configured library, whereas a
-`Value` or `Json` returned from a configured library (for example
-`Client::fetch::<Json>()`) or received as a callback parameter still requires
-typed ingress conversion and reports both `type.boundary` and `type.broad` if
-left unconverted (whether aliased or fully qualified). In `third_party_modules`,
-configuring a crate root (`"vendor_api"`) classifies only direct crate-qualified
-paths anywhere in the file (`vendor_api::Client::fetch()` or
-`::vendor_api::Client::fetch()`, across any scope), provided no local
-`mod vendor_api` exists in the file; names brought into scope via
-`use vendor_api::Client` are not classified under a crate-root entry because
-matching is exact. Configuring a full item path (`"vendor_api::Client"`)
-classifies only names imported through an explicit `use` declaration (including
-aliases and grouped `use` lists); direct crate paths and sibling items
-(`vendor_api::Other::fetch()`) are not classified. A locally declared `mod` of
-the same name shadows the external crate across direct paths, `use ...::name` and
-`use ... as` aliases. Typed ingress is recognized along single-assignment
-dataflow for turbofish `generic_function` calls (`decode::<User>(&raw)`,
-`raw.parse::<User>()`, including parenthesized receivers such as
-`(raw).parse::<User>()` and `(raw).to_string()`) and calls whose local target
-returns a concrete non-`dyn Any`/`Value` type; built-in converters include
-`to_string`, `to_owned`, `into`, `try_into`, `parse`, `String::from`,
-`String::from_utf8`, `str::from_utf8` and the primitive `::from` conversions.
-When a raw third-party result is bound by a `let` declaration without conversion,
-`type.boundary` is reported at the `let` binding declaration rather than at later
-uses of that local.
+aliases such as `use serde_json::Value as Json`, `use serde_json as sj; sj::Value`,
+leading `::serde_json::Value` or commented `serde_json /*a*/ :: Value`) receives
+the dictionary-carrier exception when every read supplies an argument to a
+configured library, whereas a `Value` or `Json` returned from a configured
+library (for example `Client::fetch::<Json>()`) or received as a callback
+parameter still requires typed ingress conversion and reports both
+`type.boundary` and `type.broad` if left unconverted. In `third_party_modules`,
+configuring a crate root (`"vendor_api"`) binds per qualifying use site and
+classifies direct crate-qualified paths anywhere in the file
+(`vendor_api::Client::fetch()` or `::vendor_api::Client::fetch()`, across any
+scope) as well as a crate-root alias (`use vendor_api as v; v::Client::fetch()`)
+via exact module matching; multiple crate-root entries do not interfere with one
+another regardless of configuration order, and names brought into scope via
+sub-item imports (`use vendor_api::Client`) are not classified under a
+crate-root entry because matching is exact. Configuring a full item path
+(`"vendor_api::Client"`) classifies only names imported through an explicit
+`use` declaration (including aliases and grouped `use` lists); direct crate
+paths and sibling items (`vendor_api::Other::fetch()`) are not classified.
+Listing an encoder crate itself (such as `"serde_json"`) in
+`third_party_modules` causes an unemitted `serde_json::to_string(...)` result to
+report both `type.boundary` and `type.broad` regardless of entry order. Local
+`mod` shadowing is checked in the module directly enclosing the `use`
+declaration or path (so a nested `mod inner { mod vendor_api { ... } }` shadows
+only inside `inner` and does not affect root-level paths), whereas a leading
+`::` path (`::vendor_api::Client::fetch()`) always targets the external crate
+and is never shadowed by a local `mod`. Typed ingress is recognized along
+single-assignment dataflow for turbofish `generic_function` calls
+(`decode::<User>(&input)`, `input.parse::<User>()`, including parenthesized
+receivers such as `(input).parse::<User>()` and `(input).to_string()`) and calls
+whose local target returns a concrete non-`dyn Any`/`Value` type; built-in
+converters include `to_string`, `to_owned`, `into`, `try_into`, `parse`,
+`String::from`, `String::from_utf8`, `str::from_utf8` and the primitive `::from`
+conversions. When a raw third-party result is bound by a `let` declaration
+without conversion, `type.boundary` is reported at the `let` binding declaration
+rather than at later uses of that local.
 
 ## Configuration
 
