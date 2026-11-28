@@ -3,6 +3,7 @@
 from tree_sitter import Node
 
 from pluvy.languages.rust.attributes import _attribute_paths
+from pluvy.languages.rust.patterns import _pattern_names
 from pluvy.parsing.treesitter import field, node_text, walk
 from pluvy.semantics.index import SemanticIndex
 
@@ -10,7 +11,7 @@ _OWNERS = frozenset({"struct_item", "enum_item", "union_item"})
 _DERIVE = "derive"
 
 
-class RustFieldReads:
+class RustConsumedFields:
     """Treat fields of derived items and fields bound by struct patterns as read."""
 
     def __init__(self, index: SemanticIndex) -> None:
@@ -32,18 +33,24 @@ class RustFieldReads:
         owner = self._owner(field(pattern, "type"))
         if owner is None:
             return ()
-        bound = {
-            node_text(name)
-            for child in pattern.named_children
-            if child.type == "field_pattern"
-            for name in (field(child, "name"),)
-            if name is not None
-        }
-        return _declared(owner, frozenset(bound))
+        return _declared(owner, frozenset(_bound(pattern)))
 
     def _owner(self, type_node: Node | None) -> Node | None:
         symbol = self.index.resolve(type_node) if type_node is not None else None
         return symbol.class_scope.node if symbol is not None and symbol.class_scope else None
+
+
+def _bound(pattern: Node) -> tuple[str, ...]:
+    """Return the field names a struct pattern binds or reads without binding a wildcard."""
+    names: list[str] = []
+    for child in pattern.named_children:
+        if child.type != "field_pattern":
+            continue
+        name = field(child, "name")
+        nested = field(child, "pattern")
+        if name is not None and (nested is None or _pattern_names(nested)):
+            names.append(node_text(name))
+    return tuple(names)
 
 
 def _declared(owner: Node, bound: frozenset[str] | None) -> tuple[Node, ...]:

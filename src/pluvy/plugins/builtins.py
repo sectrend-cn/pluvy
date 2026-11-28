@@ -291,7 +291,7 @@ def _rust_analyzer(plugin: LanguagePlugin) -> TypedAnalyzer:
         RustProjection(),
         RustTestSyntax(),
     )
-    directives = comments.DirectiveSyntax(frozenset({"line_comment"}), "//")
+    directives = comments.DirectiveSyntax(frozenset({"line_comment", "block_comment"}), "//")
     rules = (
         RustTypeRule(EncodingRule(RustEncodingSyntax())),
         SuppressionRule(RustSuppressions(), directives=directives),

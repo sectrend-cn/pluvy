@@ -23,8 +23,8 @@ _TRANSMUTE = frozenset(
     }
 )
 _TYPES = frozenset({"type_identifier", "scoped_type_identifier"})
+_PATHS = frozenset({"scoped_identifier", "scoped_type_identifier"})
 _CALLEE_NAMES = frozenset({"identifier", "scoped_identifier"})
-_CALLEES = frozenset({"call_expression", "generic_function"})
 
 
 @dataclass(frozen=True)
@@ -39,8 +39,12 @@ class RustTypeChecks:
             return self._dynamic(node)
         if node.type in _TYPES:
             return self._value(node)
+        if node.type == "identifier":
+            return self._imported_value(node) or self._transmute(node)
         if node.type == "type_cast_expression":
             return self._cast(node, source)
+        if node.type in _PATHS:
+            return self._path_value(node) or self._transmute(node)
         return self._transmute(node)
 
     def _dynamic(self, node: Node) -> tuple[str, str] | None:
@@ -53,16 +57,26 @@ class RustTypeChecks:
         parent = node.parent
         if parent is not None and parent.type == "scoped_type_identifier":
             return None
-        if _qualified_path(node, self.names) in _JSON_VALUE or self._variant(node) in _JSON_VALUE:
+        if _qualified_path(node, self.names) in _JSON_VALUE:
             return BROAD_TYPE.name, "Use a concrete contract instead of serde_json::Value"
         return None
 
-    def _variant(self, node: Node) -> str:
-        """Spell the path of a variant constructor such as serde_json::Value::Null."""
+    def _path_value(self, node: Node) -> tuple[str, str] | None:
+        """Flag qualified expressions and variant constructors that name the erased value."""
+        if _import_path(node):
+            return None
+        if _qualified_path(node, self.names) in _JSON_VALUE:
+            return BROAD_TYPE.name, "Use a concrete contract instead of serde_json::Value"
+        return None
+
+    def _imported_value(self, node: Node) -> tuple[str, str] | None:
+        """Flag an imported alias used as the first segment of a variant path."""
         parent = node.parent
         if parent is None or parent.type != "scoped_identifier":
-            return ""
-        return _qualified_path(parent, self.names)
+            return None
+        if field(parent, "path") != node:
+            return None
+        return self._path_value(node)
 
     def _cast(self, node: Node, source: Source) -> tuple[str, str] | None:
         target = field(node, "type")
@@ -83,8 +97,27 @@ class RustTypeChecks:
         return None
 
 
+def _import_path(node: Node) -> bool:
+    """Report whether a path only names the binding a use declaration introduces."""
+    current = node.parent
+    while current is not None:
+        if current.type == "use_declaration":
+            return True
+        if current.type in {"function_item", "block", "source_file"}:
+            return False
+        current = current.parent
+    return False
+
+
 def _callee_slot(parent: Node | None) -> Node | None:
-    """Return the callee node when the parent is a call or turbofish wrapper."""
-    if parent is None or parent.type not in _CALLEES:
+    """Return the callee name node only where a call actually invokes it."""
+    if parent is None:
+        return None
+    if parent.type == "call_expression":
+        return field(parent, "function")
+    if parent.type != "generic_function":
+        return None
+    call = parent.parent
+    if call is None or call.type != "call_expression" or field(call, "function") != parent:
         return None
     return field(parent, "function")

@@ -7,15 +7,20 @@ from pluvy.parsing.treesitter import field, node_text, walk
 _ITEMS = frozenset({"attribute_item", "inner_attribute_item"})
 _SKIPPED = frozenset({"attribute_item", "line_comment", "block_comment"})
 _PATHS = frozenset({"identifier", "scoped_identifier"})
+_COMMENTS = frozenset({"line_comment", "block_comment"})
+_CONDITIONAL = "cfg_attr"
 
 
 def _attribute_paths(node: Node) -> tuple[str, ...]:
-    """Return the paths of every attribute item attached ahead of an item."""
+    """Return the paths of every attribute item attached ahead of an item.
+
+    Conditional attributes contribute the attributes they apply as well.
+    """
     sibling = node.prev_named_sibling
     paths: list[str] = []
     while sibling is not None and sibling.type in _SKIPPED:
         if sibling.type == "attribute_item":
-            paths.extend(_path(sibling))
+            paths.extend(_expanded_paths(sibling))
         sibling = sibling.prev_named_sibling
     return tuple(paths)
 
@@ -26,15 +31,18 @@ def _attribute_path(item: Node) -> str:
     return path
 
 
-def _attribute_arguments(item: Node) -> tuple[str, ...]:
-    """Return the identifier arguments inside one attribute's token tree."""
-    attribute = next((child for child in item.named_children if child.type == "attribute"), None)
-    if attribute is None:
-        return ()
-    arguments = field(attribute, "arguments")
-    if arguments is None:
-        return ()
-    return tuple(node_text(node) for node in walk(arguments) if node.type == "identifier")
+def _conditional_attributes(item: Node) -> tuple[str, ...]:
+    """Return the attribute paths a cfg_attr applies after its first predicate argument."""
+    arguments = _arguments(item)
+    groups = _groups(arguments) if arguments is not None else ()
+    return tuple(name for group in groups[1:] for name in (_group_path(group),) if name is not None)
+
+
+def _expanded_paths(item: Node) -> tuple[str, ...]:
+    path = _attribute_path(item)
+    if path != _CONDITIONAL:
+        return (path,) if path else ()
+    return _conditional_attributes(item)
 
 
 def _attribute_items(root: Node) -> tuple[Node, ...]:
@@ -48,3 +56,27 @@ def _path(item: Node) -> tuple[str, ...]:
         return ()
     target = next((child for child in attribute.named_children if child.type in _PATHS), None)
     return (node_text(target),) if target is not None else ()
+
+
+def _arguments(item: Node) -> Node | None:
+    attribute = next((child for child in item.named_children if child.type == "attribute"), None)
+    return field(attribute, "arguments") if attribute is not None else None
+
+
+def _groups(arguments: Node) -> tuple[tuple[Node, ...], ...]:
+    """Group an attribute's token tree children by their top-level commas."""
+    groups: list[list[Node]] = [[]]
+    for child in arguments.children:
+        if not child.is_named:
+            if child.type == ",":
+                groups.append([])
+            continue
+        if child.type not in _COMMENTS:
+            groups[-1].append(child)
+    return tuple(tuple(group) for group in groups if group)
+
+
+def _group_path(group: tuple[Node, ...]) -> str | None:
+    """Spell one conditional argument's attribute path, ignoring its own arguments."""
+    path = next((node for node in group if node.type in _PATHS), None)
+    return node_text(path) if path is not None else None

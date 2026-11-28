@@ -6,7 +6,14 @@ from tree_sitter import Node
 
 from pluvy.analysis.context import TreeContext
 from pluvy.languages.rust.attributes import _attribute_paths
-from pluvy.languages.rust.field_reads import RustFieldReads
+from pluvy.languages.rust.consumed_fields import RustConsumedFields
+from pluvy.languages.rust.imports import _expand_use
+from pluvy.languages.rust.modules import (
+    ModuleUses,
+    _module_reachable,
+    _module_uses,
+    _qualified_root,
+)
 from pluvy.languages.rust.patterns import _pattern_names
 from pluvy.languages.semantic_nodes import SemanticNodes
 from pluvy.parsing.treesitter import field, node_text, spelling, walk
@@ -15,9 +22,19 @@ from pluvy.semantics.model import ImportedName
 from pluvy.semantics.results import ResultKind, ResultResolver
 
 _FUNCTIONS = frozenset({"function_item", "function_signature_item", "closure_expression"})
-_CLASSES = frozenset({"struct_item", "enum_item", "trait_item", "union_item"})
+_CLASSES = frozenset({"struct_item", "enum_item", "trait_item", "union_item", "mod_item"})
 _FIELD_OWNERS = frozenset({"struct_item", "union_item"})
-_BLOCK_SCOPES = frozenset({"block", "mod_item", "declaration_list"})
+_BLOCK_SCOPES = frozenset(
+    {
+        "block",
+        "mod_item",
+        "declaration_list",
+        "for_expression",
+        "while_expression",
+        "loop_expression",
+        "match_arm",
+    }
+)
 _PATHS = frozenset({"scoped_identifier", "scoped_type_identifier"})
 _PATTERNS = frozenset(
     {
@@ -48,9 +65,15 @@ _BINDING_OWNERS = frozenset(
 _PATTERN_BINDINGS = frozenset({"for_expression", "let_condition", "match_arm"})
 _ASSIGNMENTS = frozenset({"assignment_expression", "compound_assignment_expr"})
 _WRAPPERS = frozenset(
-    {"parenthesized_expression", "reference_expression", "try_expression", "await_expression"}
+    {
+        "parenthesized_expression",
+        "reference_expression",
+        "try_expression",
+        "await_expression",
+        "type_cast_expression",
+    }
 )
-_SUBSCRIPTS = frozenset({"index_expression", "slice_expression"})
+_SUBSCRIPTS = frozenset({"index_expression"})
 _ITEMS = frozenset(
     {
         "function_item",
@@ -91,17 +114,7 @@ _VALUE_EXPRESSIONS = frozenset(
 _ELEMENTS = frozenset(
     {b"Vec", b"VecDeque", b"LinkedList", b"HashSet", b"BTreeSet", b"BinaryHeap", b"Box", b"Cow"}
 )
-_CONTAINERS = frozenset(
-    {
-        "array_expression",
-        "tuple_expression",
-        "struct_expression",
-        "parenthesized_expression",
-        "field_initializer",
-        "field_initializer_list",
-        "shorthand_field_initializer",
-    }
-)
+_CONTAINERS = frozenset({"parenthesized_expression"})
 _TYPE_NODES = frozenset(
     {
         "type_arguments",
@@ -155,7 +168,8 @@ _CONVERTERS = frozenset(
     }
 )
 _JSON_VALUES = frozenset({"serde_json::Value", "serde_json::value::Value"})
-_CLIMB = frozenset({"subscript", "keyword_argument", "reference_expression"})
+_CLIMB = frozenset({"parenthesized_expression", "reference_expression"})
+_COMMENTS = frozenset({"line_comment", "block_comment"})
 
 
 class RustSemanticSyntax(SemanticNodes):
@@ -182,8 +196,27 @@ class RustSemanticSyntax(SemanticNodes):
     nonvalue_children = frozenset({"line_comment", "block_comment"})
     block_scopes = _BLOCK_SCOPES
 
+    def __init__(self) -> None:
+        self._module_evidence: tuple[TreeContext, ModuleUses] | None = None
+
+    def module_uses(self, context: TreeContext) -> ModuleUses:
+        """Reuse one snapshot's resolved module paths instead of rescanning per declaration."""
+        cached = self._module_evidence
+        if cached is not None and cached[0] is context:
+            return cached[1]
+        uses = _module_uses(context.root)
+        self._module_evidence = (context, uses)
+        return uses
+
     def consumed_fields(self, index: SemanticIndex) -> frozenset[int]:
-        return RustFieldReads(index).used_declarations()
+        return RustConsumedFields(index).used_declarations()
+
+    def block_scope(self, node: Node) -> bool:
+        """Keep an inline module's items in the module's own owner scope."""
+        parent = node.parent
+        if node.type == "declaration_list" and parent is not None and parent.type == "mod_item":
+            return False
+        return super().block_scope(node)
 
     def implicit_use(self, name: str) -> bool:
         return name.startswith("_") or super().implicit_use(name)
@@ -283,11 +316,15 @@ class RustSemanticSyntax(SemanticNodes):
         return super().wrapped_value(node)
 
     def value_type_node(self, node: Node) -> Node | None:
-        return field(node, "name") if node.type == "struct_expression" else None
+        if node.type == "struct_expression":
+            return field(node, "name")
+        if node.type == "identifier" and node_text(node) == "Self":
+            return _self_annotation(node)
+        return None
 
     def element_type(self, node: Node) -> Node | None:
         """Reduce owned and borrowed single-element containers to their element type."""
-        if node.type in {"reference_type", "parenthesized_type"}:
+        if node.type == "reference_type":
             inner = field(node, "type")
             return self.element_type(inner) if inner is not None else None
         if node.type != "generic_type":
@@ -364,6 +401,7 @@ class RustSemanticSyntax(SemanticNodes):
             for statement in self._body_nodes(body)
             if statement.type == "return_expression"
             for value in statement.named_children
+            if value.type in _VALUE_EXPRESSIONS
         )
         tail = self._tail(body)
         return (*returns, tail) if tail is not None else returns
@@ -426,20 +464,26 @@ class RustSemanticSyntax(SemanticNodes):
         return callee if consumer.type == "macro_invocation" else self._converter(callee)
 
     def _consumer(self, node: Node) -> Node | None:
-        """Return the call or macro invocation that first consumes the value."""
+        """Return the innermost call or macro invocation that first consumes the value."""
         current = node
-        while current.parent is not None and _wrapped(current):
-            current = current.parent
-            if current.type == "call_expression":
-                return current
-        parent = current.parent
-        if parent is None or parent.parent is None:
-            return None
-        return parent.parent if parent.type in {"arguments", "token_tree"} else None
+        while current.parent is not None:
+            parent = current.parent
+            if parent.type in {"arguments", "token_tree"}:
+                return parent.parent
+            if parent.type == "call_expression":
+                return parent
+            if not _wrapped(current):
+                return None
+            current = parent
+        return None
 
     def _converter(self, callee: Node | None) -> Node | None:
-        member = field(callee, "field") if callee is not None else None
-        return member if member is not None else callee
+        """Spell the converter name through turbofish and member call syntax."""
+        while callee is not None and callee.type == "generic_function":
+            callee = field(callee, "function")
+        if callee is not None and callee.type == "field_expression":
+            return field(callee, "field")
+        return callee
 
     def builtin_converter(self, name: str) -> bool:
         return name in self.builtin_converters
@@ -448,12 +492,25 @@ class RustSemanticSyntax(SemanticNodes):
         text = spelling(node, context.source).replace(" ", "")
         if text in _JSON_VALUES:
             return True
-        return text == "Value" and self._imports_value(context)
+        module = self._imported_module(node, context)
+        return module in _JSON_VALUES
 
-    def _imports_value(self, context: TreeContext) -> bool:
-        return any(
-            entry.name == "Value" and entry.module in _JSON_VALUES
-            for entry in self.imports(context)
+    def _imported_module(self, node: Node, context: TreeContext) -> str:
+        """Resolve one binding's declared module from the use declaration that owns it."""
+        symbol = context.require_index().resolve(node)
+        if symbol is None or symbol.kind != "import":
+            return ""
+        declaration = _enclosing(symbol.node, "use_declaration")
+        argument = field(declaration, "argument") if declaration is not None else None
+        if argument is None:
+            return ""
+        return next(
+            (
+                entry.module
+                for entry in _expand_use(argument)
+                if entry.node.id == symbol.node.id or entry.name == symbol.name
+            ),
+            "",
         )
 
     def specialized(self, node: Node, context: TreeContext) -> bool:
@@ -479,7 +536,9 @@ class RustSemanticSyntax(SemanticNodes):
             return True
         if _attribute_paths(node) or any(c.type == "visibility_modifier" for c in node.children):
             return True
-        return _contract_member(node)
+        if _contract_member(node):
+            return True
+        return _module_reachable(node, self.module_uses(context))
 
     def imports(self, context: TreeContext) -> tuple[ImportedName, ...]:
         result: list[ImportedName] = []
@@ -487,10 +546,10 @@ class RustSemanticSyntax(SemanticNodes):
             if node.type == "use_declaration":
                 argument = field(node, "argument")
                 if argument is not None:
-                    result.extend(self._entries(argument, "", context))
+                    result.extend(self._entries(argument))
             elif node.type == "extern_crate_declaration":
                 result.extend(self._extern(node, context))
-        return tuple(result)
+        return (*result, *self._configured_roots(context))
 
     def _extern(self, node: Node, context: TreeContext) -> tuple[ImportedName, ...]:
         name = field(node, "name")
@@ -505,51 +564,55 @@ class RustSemanticSyntax(SemanticNodes):
             ),
         )
 
-    def _entries(self, node: Node, prefix: str, context: TreeContext) -> tuple[ImportedName, ...]:
-        if node.type == "use_wildcard":
-            return self._root(node.named_children[0], context) if node.named_children else ()
-        if node.type == "scoped_use_list":
-            return self._use_list(node, prefix, context)
-        if node.type == "use_as_clause":
-            return self._alias(node, prefix, context)
-        if node.type == "self":
-            return (ImportedName(prefix.rsplit("::", 1)[-1], prefix, node),)
-        text = _join(prefix, spelling(node, context.source))
-        roots = self._root(node, context) if node.type in _PATHS else ()
-        return (*roots, ImportedName(text.rsplit("::", 1)[-1], text, node))
+    def _entries(self, argument: Node) -> tuple[ImportedName, ...]:
+        """Bind each use entry and the crate root that makes qualified paths resolve."""
+        entries = [
+            ImportedName(entry.name, entry.module, entry.node)
+            for entry in _expand_use(argument)
+            if not entry.wildcard
+        ]
+        root = _root_node(argument)
+        if root is not None:
+            entries.append(ImportedName(node_text(root), node_text(root), root))
+        return tuple(entries)
 
-    def _use_list(self, node: Node, prefix: str, context: TreeContext) -> tuple[ImportedName, ...]:
-        path, entries = field(node, "path"), field(node, "list")
-        if path is None or entries is None:
-            return ()
-        base = _join(prefix, spelling(path, context.source))
-        return (
-            *self._root(path, context),
-            *(
-                entry
-                for child in entries.named_children
-                for entry in self._entries(child, base, context)
-            ),
+    def _configured_roots(self, context: TreeContext) -> tuple[ImportedName, ...]:
+        """Bind configured third-party crate roots so direct paths keep their library identity."""
+        roots: dict[str, Node] = {}
+        for node in walk(context.root):
+            if node.type == "identifier" and _qualified_root(node):
+                roots.setdefault(node_text(node), node)
+        return tuple(
+            ImportedName(root, module, roots[root])
+            for module in context.policy.third_party_modules
+            for root in (module.split("::")[0],)
+            if root in roots
         )
 
-    def _alias(self, node: Node, prefix: str, context: TreeContext) -> tuple[ImportedName, ...]:
-        alias, path = field(node, "alias"), field(node, "path")
-        if alias is None or path is None:
-            return ()
-        module = _join(prefix, spelling(path, context.source))
-        return (
-            *self._root(path, context),
-            ImportedName(spelling(alias, context.source), module, alias),
-        )
 
-    def _root(self, node: Node | None, context: TreeContext) -> tuple[ImportedName, ...]:
-        """Bind the first segment of a path so qualified uses resolve to its crate."""
-        root = node
-        while root is not None and root.type in _PATHS:
-            root = field(root, "path")
-        if root is None or root.type != "identifier":
-            return ()
-        return (ImportedName(spelling(root, context.source), spelling(root, context.source), root),)
+def _root_node(argument: Node) -> Node | None:
+    """Return the identifier that roots a use declaration's path."""
+    root = _use_root(_wildcard_value(argument) or argument)
+    return root if root is not None and root.type == "identifier" else None
+
+
+def _wildcard_value(node: Node) -> Node | None:
+    if node.type != "use_wildcard":
+        return None
+    children = [child for child in node.named_children if child.type not in _COMMENTS]
+    return children[0] if children else None
+
+
+def _use_root(node: Node) -> Node | None:
+    current: Node | None = node
+    while current is not None and current.type == "scoped_use_list":
+        current = field(current, "path")
+    while current is not None and current.type in _PATHS:
+        inner = field(current, "path")
+        current = inner if inner is not None else field(current, "name")
+        if inner is None:
+            return current
+    return current
 
 
 def _wrapped(node: Node) -> bool:
@@ -572,7 +635,7 @@ _ACCESS = frozenset({".", "::"})
 def _member_token(node: Node) -> bool:
     """Report macro tokens that name a member, since macro bodies stay untyped token trees."""
     parent = node.parent
-    previous = node.prev_sibling
+    previous = _previous(node)
     return (
         node.type == "identifier"
         and parent is not None
@@ -584,10 +647,24 @@ def _member_token(node: Node) -> bool:
 
 def _token_parts(node: Node) -> tuple[Node, Node] | None:
     """Pair a macro member token with the receiver token written ahead of it."""
-    receiver = node.prev_named_sibling
+    receiver = _previous_named(node)
     if not _member_token(node) or receiver is None:
         return None
     return receiver, node
+
+
+def _previous(node: Node) -> Node | None:
+    sibling = node.prev_sibling
+    while sibling is not None and sibling.type in _COMMENTS:
+        sibling = sibling.prev_sibling
+    return sibling
+
+
+def _previous_named(node: Node) -> Node | None:
+    sibling = node.prev_named_sibling
+    while sibling is not None and sibling.type in _COMMENTS:
+        sibling = sibling.prev_named_sibling
+    return sibling
 
 
 def _receiver(child: Node) -> bool:
@@ -598,21 +675,47 @@ def _receiver(child: Node) -> bool:
 
 
 def _implemented(node: Node) -> Node | None:
+    """Return the impl type only for a method declared directly in that impl's list."""
+    declarations = node.parent
+    owner = declarations.parent if declarations is not None else None
+    if (
+        declarations is None
+        or declarations.type != "declaration_list"
+        or owner is None
+        or owner.type != "impl_item"
+    ):
+        return None
+    return field(owner, "type")
+
+
+def _enclosing_impl(node: Node) -> Node | None:
     current = node.parent
     while current is not None and current.type != "impl_item":
         current = current.parent
-    return field(current, "type") if current is not None else None
+    return current
+
+
+def _self_annotation(node: Node) -> Node | None:
+    impl = _enclosing_impl(node)
+    return field(impl, "type") if impl is not None else None
 
 
 def _self_type(node: Node, annotation: Node | None) -> Node | None:
-    """Replace a bare Self annotation with the impl type, keeping trait declarations untouched."""
-    if (
-        annotation is not None
-        and annotation.type == "type_identifier"
-        and annotation.text == b"Self"
+    """Replace a Self annotation with the impl type, keeping trait declarations untouched."""
+    if annotation is None:
+        return None
+    if not any(
+        child.type == "type_identifier" and child.text == b"Self" for child in walk(annotation)
     ):
-        return _implemented(node) or annotation
-    return annotation
+        return annotation
+    return _self_annotation(node) or annotation
+
+
+def _enclosing(node: Node, kind: str) -> Node | None:
+    current: Node | None = node
+    while current is not None and current.type != kind:
+        current = current.parent
+    return current
 
 
 def _crate_root(node: Node, context: TreeContext) -> bool:
@@ -634,7 +737,3 @@ def _contract_member(node: Node) -> bool:
         or owner.type == "trait_item"
         or (owner.type == "impl_item" and field(owner, "trait") is not None)
     )
-
-
-def _join(prefix: str, path: str) -> str:
-    return f"{prefix}::{path}" if prefix else path

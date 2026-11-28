@@ -7,7 +7,16 @@ from pluvy.parsing.treesitter import field, node_text
 from pluvy.semantics.aliases import QualifiedNames
 
 _PATHS = frozenset({"scoped_identifier", "scoped_type_identifier"})
-_WRAPPERS = frozenset({"reference_expression", "try_expression", "await_expression"})
+_WRAPPERS = frozenset(
+    {
+        "parenthesized_expression",
+        "reference_expression",
+        "try_expression",
+        "await_expression",
+        "type_cast_expression",
+    }
+)
+_COMMENTS = frozenset({"line_comment", "block_comment"})
 
 
 class RustPathNames(GrammarNames):
@@ -33,7 +42,7 @@ def _qualified_path(
     if node.type == "call_expression":
         return _callee(node, names, seen | {node.id})
     if node.type in _WRAPPERS:
-        return _qualified_path(field(node, "value"), names, seen | {node.id})
+        return _qualified_path(_unique(node), names, seen | {node.id})
     if node.type in _PATHS:
         return _scoped(node, names, seen | {node.id})
     if node.type == "field_expression":
@@ -44,7 +53,15 @@ def _qualified_path(
 def _scoped(node: Node, names: QualifiedNames, seen: frozenset[int]) -> str:
     prefix = _qualified_path(field(node, "path"), names, seen)
     name = field(node, "name")
-    return f"{prefix}::{node_text(name)}" if prefix and name is not None else ""
+    if name is None:
+        return prefix
+    return f"{prefix}::{node_text(name)}" if prefix else node_text(name)
+
+
+def _unique(node: Node) -> Node | None:
+    """Return the single value a transparent wrapper carries, whatever its field name."""
+    children = [child for child in node.named_children if child.type not in _COMMENTS]
+    return children[0] if len(children) == 1 else None
 
 
 def _member(node: Node, names: QualifiedNames, seen: frozenset[int]) -> str:

@@ -7,10 +7,11 @@ from pluvy.architecture.models import Import
 from pluvy.languages.design_syntax import GrammarDesignSyntax
 from pluvy.languages.import_syntax import TreeImports
 from pluvy.languages.metric_syntax import GrammarMetrics
+from pluvy.languages.rust.imports import UseEntry, _expand_use
 from pluvy.parsing.treesitter import field, spelling, walk
 from pluvy.source import Source
 
-_STATEMENTS = frozenset({"expression_statement", "let_declaration", "const_item", "static_item"})
+_DECLARATIONS = frozenset({"let_declaration", "const_item", "static_item"})
 _ITEMS = frozenset(
     {
         "function_item",
@@ -48,16 +49,33 @@ _DECISIONS = frozenset(
 _NESTED = _CONTROL | {"else_clause", "match_arm", "match_block", "let_condition", "unsafe_block"}
 
 
+def _semicolon(node: Node) -> bool:
+    return any(child.type == ";" for child in node.children)
+
+
 def _statement_position(node: Node) -> bool:
-    """Report whether a block or control construct occupies statement position."""
+    """Report whether a node occupies a statement position, inheriting through trailing values."""
     parent = node.parent
     if parent is None:
         return False
-    if parent.type in {"function_item", "closure_expression", "expression_statement"}:
+    if parent.type in {"function_item", "closure_expression"}:
         return True
+    if parent.type == "expression_statement":
+        return _semicolon(parent) or _statement_position(parent)
     if parent.type == "block":
         return _statement_position(parent)
     return parent.type in _NESTED and _statement_position(parent)
+
+
+def _receiver(node: Node) -> bool:
+    pattern = field(node, "pattern")
+    return node.type == "self_parameter" or (
+        node.type == "parameter" and pattern is not None and pattern.type == "self"
+    )
+
+
+def _parameter(node: Node) -> bool:
+    return node.type in {"identifier", "parameter"}
 
 
 class RustMetrics(GrammarMetrics):
@@ -73,7 +91,13 @@ class RustMetrics(GrammarMetrics):
         parameters = field(node, "parameters")
         if parameters is None:
             return 0
-        return sum(child.type != "self_parameter" for child in parameters.named_children)
+        if parameters.type == "closure_parameters":
+            return sum(1 for child in parameters.named_children if _parameter(child))
+        return sum(
+            1
+            for child in parameters.named_children
+            if child.type in {"parameter", "self_parameter"} and not _receiver(child)
+        )
 
     def control_depth(self, node: Node, depth: int) -> int:
         return depth + int(node.type in _CONTROL)
@@ -83,71 +107,46 @@ class RustMetrics(GrammarMetrics):
 
     def is_statement(self, node: Node) -> bool:
         parent = node.parent
-        if node.type in _STATEMENTS:
+        if node.type in _DECLARATIONS:
             return True
-        return (
-            parent is not None
-            and parent.type == "block"
-            and node.type not in _ITEMS
-            and _statement_position(parent)
-        )
+        if parent is None or parent.type != "block" or node.type in _ITEMS:
+            return False
+        if node.type == "expression_statement" and not _semicolon(node):
+            return False
+        return _statement_position(parent)
 
 
 class RustImports(TreeImports):
     """Expand use declarations and extern crate declarations into dependency paths."""
 
     def extract(self, context: TreeContext) -> tuple[Import, ...]:
-        result: list[Import] = []
-        for node in walk(context.root):
-            if node.type == "use_declaration":
-                argument = field(node, "argument")
-                if argument is not None:
-                    result.extend(self._expand(argument, "", node, context))
-            elif node.type == "extern_crate_declaration":
-                name = field(node, "name")
-                if name is not None:
-                    result.append(self._import(spelling(name, context.source), node))
-        return tuple(result)
-
-    def _expand(
-        self, node: Node, prefix: str, declaration: Node, context: TreeContext
-    ) -> tuple[Import, ...]:
-        if node.type == "use_wildcard":
-            return self._wildcard(node, prefix, declaration, context)
-        if node.type == "scoped_use_list":
-            return self._use_list(node, prefix, declaration, context)
-        if node.type == "use_as_clause":
-            aliased = field(node, "path")
-            return self._expand(aliased, prefix, declaration, context) if aliased else ()
-        if node.type == "self":
-            return (self._import(prefix, declaration),)
-        joined = self._join(prefix, spelling(node, context.source))
-        return (self._import(joined, declaration),)
-
-    def _wildcard(
-        self, node: Node, prefix: str, declaration: Node, context: TreeContext
-    ) -> tuple[Import, ...]:
-        if not node.named_children:
-            return ()
-        path = field(node, "path") or node.named_children[0]
-        target = f"{self._join(prefix, spelling(path, context.source))}::*"
-        return (self._import(target, declaration),)
-
-    def _use_list(
-        self, node: Node, prefix: str, declaration: Node, context: TreeContext
-    ) -> tuple[Import, ...]:
-        path, entries = field(node, "path"), field(node, "list")
-        if path is None or entries is None:
-            return ()
-        base = self._join(prefix, spelling(path, context.source))
         return tuple(
             dependency
-            for child in entries.named_children
-            for dependency in self._expand(child, base, declaration, context)
+            for node in walk(context.root)
+            for dependency in self._declaration(node, context)
         )
 
-    def _join(self, prefix: str, path: str) -> str:
-        return f"{prefix}::{path}" if prefix else path
+    def _declaration(self, node: Node, context: TreeContext) -> tuple[Import, ...]:
+        if node.type == "use_declaration":
+            return self._use(node)
+        if node.type == "extern_crate_declaration":
+            return self._extern(node, context)
+        return ()
+
+    def _use(self, node: Node) -> tuple[Import, ...]:
+        argument = field(node, "argument")
+        if argument is None:
+            return ()
+        return tuple(self._import(self._target(entry), node) for entry in _expand_use(argument))
+
+    def _extern(self, node: Node, context: TreeContext) -> tuple[Import, ...]:
+        name = field(node, "name")
+        if name is None:
+            return ()
+        return (self._import(spelling(name, context.source), node),)
+
+    def _target(self, entry: UseEntry) -> str:
+        return f"{entry.module}::*" if entry.wildcard else entry.module
 
     def _import(self, module: str, declaration: Node) -> Import:
         return Import(module, declaration.start_point.row + 1, declaration.start_point.column + 1)

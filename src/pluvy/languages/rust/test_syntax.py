@@ -7,9 +7,10 @@ from pluvy.parsing.treesitter import field, node_text, walk
 from pluvy.semantics.testing.contracts import TestAssertion, TestDeclaration
 
 _EQUALITY = frozenset({"assert_eq", "assert_ne", "debug_assert_eq", "debug_assert_ne"})
+_TAUTOLOGY_EQUALITY = frozenset({"assert_eq", "debug_assert_eq"})
 _TRUTH = frozenset({"assert", "debug_assert"})
 _PRINTS = frozenset({"println", "print", "eprintln", "eprint", "dbg"})
-_SKIPPED = frozenset({"string_literal", "raw_string_literal", "line_comment", "block_comment"})
+_COMMENTS = frozenset({"line_comment", "block_comment"})
 _CONTROL = frozenset(
     {
         "if_expression",
@@ -30,36 +31,37 @@ def _macro(node: Node) -> str:
     return node_text(macro) if macro is not None else ""
 
 
-def _arguments(node: Node) -> tuple[str, ...]:
+def _arguments(node: Node) -> tuple[tuple[int, int], ...]:
     """Group the top-level comma-separated arguments of one macro invocation."""
     tree = next((child for child in node.named_children if child.type == "token_tree"), None)
     if tree is None:
         return ()
-    text = node_text(tree)
+    offset = node.start_byte
     groups: list[list[Node]] = [[]]
-    for child in _contents(tree):
-        if not child.is_named and child.type == ",":
-            groups.append([])
-        elif child.type not in _SKIPPED:
+    for child in tree.children:
+        if not child.is_named:
+            if child.type == ",":
+                groups.append([])
+            continue
+        if child.type not in _COMMENTS:
             groups[-1].append(child)
-    return tuple(_span(text, tree, group) for group in groups if group)
+    return tuple(
+        (group[0].start_byte - offset, group[-1].end_byte - offset) for group in groups if group
+    )
 
 
-def _contents(tree: Node) -> tuple[Node, ...]:
-    """Return the tokens between a token tree's outer delimiters."""
-    return tuple(tree.children[1:-1] if len(tree.children) > 1 else ())
-
-
-def _span(text: str, tree: Node, group: list[Node]) -> str:
-    offset = tree.start_byte
-    return text[group[0].start_byte - offset : group[-1].end_byte - offset].strip()
+def _bytes(node: Node, span: tuple[int, int]) -> bytes:
+    """Read exactly the bytes one grouped argument occupies in the macro invocation."""
+    return (node.text or b"")[span[0] : span[1]]
 
 
 def _mirrored(node: Node) -> bool:
-    name, arguments = _macro(node), _arguments(node)
+    name, spans = _macro(node), _arguments(node)
     if name in _TRUTH:
-        return arguments == ("true",)
-    return name in _EQUALITY and len(arguments) >= 2 and arguments[0] == arguments[1]
+        return bool(spans) and _bytes(node, spans[0]) == b"true"
+    if name in _TAUTOLOGY_EQUALITY:
+        return len(spans) >= 2 and _bytes(node, spans[0]) == _bytes(node, spans[1])
+    return False
 
 
 def _is_test(node: Node) -> bool:

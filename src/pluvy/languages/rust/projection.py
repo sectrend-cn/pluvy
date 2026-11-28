@@ -14,7 +14,7 @@ class RustProjection(GrammarProjection):
     members = frozenset({"field_expression"})
     blocks = frozenset({"block"})
     regions = frozenset({"block"})
-    objects = frozenset({"struct_expression"})
+    objects = frozenset({"struct_expression", "field_initializer_list"})
     assignments = frozenset({"assignment_expression"})
     strings = frozenset({"string_literal", "raw_string_literal"})
     numbers = frozenset({"integer_literal", "float_literal"})
@@ -41,14 +41,22 @@ class RustProjection(GrammarProjection):
             return Primitive("absent", "None")
         return super().primitive(node, index)
 
+    def empty(self, node: Node | None) -> bool:
+        """Accept an explicit None alternative as the omitted branch of a Nullable copy."""
+        if node is None:
+            return True
+        action = self._action(node)
+        if action.type == "identifier" and node_text(action) == "None":
+            return True
+        return super().empty(node)
+
     def write(self, node: Node, construction: bool, index: SemanticIndex) -> Write | None:
         if not construction:
             return super().write(node, False, index)
-        initializer = self._initializer(node)
-        if initializer is None:
-            return None
-        key, value = field(initializer, "field"), field(initializer, "value")
-        if key is None or value is None:
+        value = self._action(node)
+        initializer = self._initializer(value)
+        key = field(initializer, "field") if initializer is not None else None
+        if key is None:
             return None
         return Write(None, FieldKey(index.text(key)), value)
 
@@ -67,14 +75,18 @@ class RustProjection(GrammarProjection):
         return field(node, "value") if node.type == "field_initializer" else node
 
     def _initializer(self, node: Node) -> Node | None:
+        """Find the struct entry whose value contains the guarded branch's value."""
         current: Node | None = node
-        while current is not None and current.type in self.blocks | {"else_clause"}:
-            current = current.parent
-        parent = current.parent if current is not None else None
-        if (
-            parent is None
-            or parent.type != "field_initializer"
-            or field(parent, "value") != current
-        ):
-            return None
-        return parent
+        while current is not None:
+            parent = current.parent
+            if parent is None:
+                return None
+            value = field(parent, "value") if parent.type == "field_initializer" else None
+            if (
+                value is not None
+                and value.start_byte <= node.start_byte
+                and node.end_byte <= value.end_byte
+            ):
+                return parent
+            current = parent
+        return None

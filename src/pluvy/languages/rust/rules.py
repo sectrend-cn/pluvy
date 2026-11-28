@@ -9,9 +9,9 @@ from pluvy.analysis.requirements import RuleRequirements
 from pluvy.diagnostics import Finding
 from pluvy.languages.comments import GrammarComments
 from pluvy.languages.rust.attributes import (
-    _attribute_arguments,
     _attribute_items,
     _attribute_path,
+    _conditional_attributes,
 )
 from pluvy.languages.rust.paths import RustPathNames
 from pluvy.languages.rust.type_syntax import RustTypeChecks
@@ -57,4 +57,4 @@ def _suppresses(item: Node) -> bool:
     path = _attribute_path(item)
     if path in _SUPPRESSING:
         return True
-    return path == "cfg_attr" and bool(_SUPPRESSING.intersection(_attribute_arguments(item)))
+    return path == "cfg_attr" and bool(_SUPPRESSING.intersection(_conditional_attributes(item)))

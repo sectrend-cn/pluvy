@@ -50,10 +50,7 @@ def _git(root: Path, *arguments: str) -> None:
         ("use serde_json::Value;\nfn erased(value: Value) {}", "type.broad"),
         ("use serde_json::Value as Json;\nfn erased(value: Json) {}", "type.broad"),
         ("use serde_json::Value;\nfn erased(value: Option<Value>) {}", "type.broad"),
-        (
-            "fn erased(value: serde_json::Value) { if let serde_json::Value::Null = value {} }",
-            "type.broad",
-        ),
+        ("fn erased(value: ::serde_json::Value) {}", "type.broad"),
         ("fn cast(input: &str) { let raw = input as *const u8; }", "type.assertion"),
         ("fn cast(input: &str) { let raw = input as *mut u8; }", "type.assertion"),
         (
@@ -336,15 +333,42 @@ def test_rust_comments_do_not_count_as_function_lines() -> None:
     [
         "assert_eq!(value, value);",
         "assert!(true);",
-        "assert_ne!(compute(1, 2), compute(1, 2));",
+        "debug_assert!(true);",
         'assert_eq!(value, value, "same");',
+        'assert_eq!("a", "a");',
+        'assert!(true, "{}", 1);',
+        'assert_eq!(concatenated, concatenated, "{}", 1);',
     ],
 )
 def test_rust_mirrored_assertions_are_tautologies(body: str) -> None:
-    content = "#[test]\nfn checks() { let value = 1; " + body + " }"
+    content = "#[test]\nfn checks() { let value = 1; let concatenated = 2; " + body + " }"
     findings = _rules(content, Policy(), "test.tautology", path="tests/sample.rs")
     assert len(findings) == 1
     assert "Assertion in checks cannot fail" in findings[0].message
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        'assert_eq!(value == "a", value == "b");',
+        "assert_ne!(compute(1, 2), compute(1, 2));",
+        'assert_ne!("a", "a");',
+        "assert_eq!(first, second);",
+    ],
+)
+def test_rust_failable_assertions_are_not_tautologies(body: str) -> None:
+    content = (
+        "#[test]\nfn checks() { let value = 1; let (first, second) = (1, 2); " + body + " }\n"
+        "fn compute(a: i32, b: i32) -> i32 { a + b }\n"
+    )
+    findings = _check(content, path="tests/sample.rs")
+    assert not [f for f in findings if f.rule in {"test.tautology", "test.vacuous"}]
+
+
+def test_rust_assertion_operands_compare_raw_bytes() -> None:
+    content = '#[test]\nfn checks() { assert_eq!("文", "文"); assert_eq!("文", "字"); }\n'
+    findings = _rules(content, Policy(), "test.tautology", "tests/s.rs")
+    assert [(f.line, f.column) for f in findings] == [(2, 15)]
 
 
 @pytest.mark.parametrize("body", ["let value = 1;", 'println!("done");', "dbg!(1);"])
@@ -437,46 +461,80 @@ def test_rust_bound_third_party_results_report_at_their_unconverted_use() -> Non
     assert [(f.line, f.column) for f in _rules(content, policy, "type.boundary")] == [(2, 30)]
 
 
+_ENCODING_POLICY = Policy.model_validate_json(
+    '{"checkers": {"type.broad": {"encoding": {"outputs": '
+    '[{"call": "vendor::publish", "arguments": [1]}]}}}}'
+)
+_ENCODING_PREAMBLE = (
+    "struct User; struct Envelope { body: String } struct Obj { path: String }\n"
+    "fn send(_value: String) {}\n"
+    "pub fn run(user: &User, path: &str, raw: &str) -> Result<(), String> { "
+)
+
+
+def _encoding(body: str) -> list[Finding]:
+    return _rules(_ENCODING_PREAMBLE + body + " Ok(()) }\n", _ENCODING_POLICY, "type.broad")
+
+
 @pytest.mark.parametrize(
     "body",
     [
-        'println!("{}", serde_json::to_string(&user).unwrap());',
         'let payload = serde_json::to_string(&user)?; println!("{}", payload);',
         'let payload = serde_json::to_string(&user)?; eprintln!("{}", payload);',
+        'let payload = serde_json::to_string(&user)?; println!("{payload}");',
         "let bytes = serde_json::to_vec(&user)?; std::io::stdout().write_all(&bytes)?;",
-        "let bytes = serde_json::to_vec(&user)?; std::fs::write(path, bytes)?;",
-        "let payload = serde_json::to_string(&user)?; vendor::publish!(payload);",
-        "let record = Envelope { body: serde_json::to_string(&user)? }; "
-        'println!("{}", record.body);',
-        "let value = serde_json::from_str::<User>(&raw)?; use_value(value);",
+        "let bytes = serde_json::to_vec(&user)?; std::io::stderr().lock().write_all(&bytes)?;",
+        "let bytes = serde_json::to_vec(&user)?; std::fs::write(path, &bytes)?;",
+        "let bytes = serde_json::to_vec(&user)?; std::fs::File::create(path)?.write_all(&bytes)?;",
+        "let bytes = serde_json::to_vec(&user)?; std::fs::write(/* audit sink */ path, &bytes)?;",
+        "let payload = serde_json::to_string(&user)?; vendor::publish!(header, payload);",
+        "let payload = serde_json::to_string(&user)?; vendor::publish!(obj.path, payload);",
+        "let value = serde_json::from_str::<User>(&raw)?; let _ = value;",
     ],
 )
 def test_rust_encoding_reaching_outputs_is_clean(body: str) -> None:
-    content = (
-        "struct User; struct Envelope { body: String }\n"
-        "pub fn run(user: &User, path: &str, raw: &str) { " + body + " }\n"
-    )
-    policy = Policy.model_validate_json(
-        '{"checkers": {"type.broad": {"encoding": {"outputs": '
-        '[{"call": "vendor::publish", "arguments": [0]}]}}}}'
-    )
-    assert _rules(content, policy, "type.broad") == []
+    assert _encoding(body) == []
 
 
 @pytest.mark.parametrize(
     "body",
     [
         "let payload = serde_json::to_string(&user)?; send(payload);",
+        'let payload = serde_json::to_string(&user)?; println!("{}", payload.len());',
         'let payload = serde_json::to_string(&user)?; println!("{}", payload); send(payload);',
-        "let bytes = serde_json::to_vec(&user)?; std::fs::write(bytes, path)?;",
+        "let payload = serde_json::to_string(&user)?; vendor::publish!(a, b, payload);",
+        "let record = Envelope { body: serde_json::to_string(&user)? }; "
+        'println!("{}", record.body);',
+        'let record = (serde_json::to_string(&user)?, 1); println!("{}", record.1);',
+        "let bytes = serde_json::to_vec(&user)?; "
+        "std::io::Write::write_all(&mut Vec::new(), &bytes)?;",
+        "let bytes = serde_json::to_vec(&user)?; std::fs::write(&bytes, path)?;",
         "let value = serde_json::to_value(&user)?; inspect(value);",
     ],
 )
-def test_rust_encoding_kept_internal_is_reported(body: str) -> None:
-    content = "struct User;\npub fn run(user: &User, path: &str) { " + body + " }\n"
-    findings = _rules(content, Policy(), "type.broad")
+def test_rust_encoding_derived_or_misplaced_consumers_are_reported(body: str) -> None:
+    findings = _encoding(body)
     assert len(findings) == 1
     assert "erases their contract" in findings[0].message
+
+
+def test_rust_macro_arguments_count_by_top_level_position() -> None:
+    content = (
+        "struct User;\nfn send(_value: String) {}\n"
+        "pub fn run(user: &User, header: &str) -> Result<(), String> { "
+        "let payload = serde_json::to_string(&user)?; vendor::publish!(header, payload); Ok(()) }\n"
+    )
+    assert _rules(content, _ENCODING_POLICY, "type.broad") == []
+
+
+def test_rust_shadowed_print_macro_is_not_an_output() -> None:
+    content = (
+        "macro_rules! println { ($($t:tt)*) => { () }; }\n"
+        "struct User;\n"
+        "pub fn run(user: &User) -> Result<(), String> { "
+        'let payload = serde_json::to_string(&user)?; println!("{}", payload); Ok(()) }\n'
+    )
+    assert len(_rules(content, Policy(), "type.broad")) == 1
 
 
 def test_rust_approved_next_line_directive_is_honored() -> None:
@@ -545,3 +603,315 @@ def test_rust_recovered_syntax_warns_and_keeps_type_findings(
     assert any(f.rule == "type.broad" for f in findings)
     assert "syntax" in caplog.text.lower()
     assert not any(f.rule.startswith("unused.") for f in findings)
+
+
+def test_rust_variant_paths_name_the_erased_value() -> None:
+    content = (
+        "pub fn erased(value: serde_json::Value) { if let serde_json::Value::Null = value {} }\n"
+        "use serde_json::Value;\n"
+        "pub fn imported() { let _ = Value::Null; }\n"
+        "use serde_json::Value as Json;\n"
+        "pub fn aliased() { let _ = Json::Null; }\n"
+    )
+    findings = _rules(content, Policy(), "type.broad")
+    assert [(f.line, f.column) for f in findings] == [(1, 22), (1, 50), (3, 29), (5, 28)]
+
+
+@pytest.mark.parametrize(
+    ("declaration", "target"),
+    [
+        ("use vendor::{*};", "vendor::*"),
+        ("use ::vendor::Client;", "vendor::Client"),
+        ("use vendor :: Client;", "vendor::Client"),
+        ("use vendor::{/* reviewed */ Client};", "vendor::Client"),
+        ("use vendor::{alpha as beta};", "vendor::alpha"),
+    ],
+)
+def test_rust_import_equivalence_forms_enforce_boundaries(declaration: str, target: str) -> None:
+    boundary = Boundary(name="restricted", sources=("*.rs",), forbidden_imports=("vendor::*",))
+    policy = Policy(checkers=Checkers(architecture_import=ImportOptions(boundaries=(boundary,))))
+    findings = _rules(declaration + "\n", policy, "architecture.import")
+    assert [(f.line, f.column) for f in findings] == [(1, 1)]
+    assert findings[0].message.endswith(f"forbidden dependency {target}")
+
+
+def test_rust_import_lists_skip_comments_without_inventing_dependencies() -> None:
+    boundary = Boundary(name="restricted", sources=("*.rs",), forbidden_imports=("vendor::*",))
+    policy = Policy(checkers=Checkers(architecture_import=ImportOptions(boundaries=(boundary,))))
+    content = "use vendor::{/* first */ alpha, /* second */ beta};\n"
+    findings = _rules(content, policy, "architecture.import")
+    assert [f.message.rsplit(" ", 1)[-1] for f in findings] == [
+        "vendor::alpha",
+        "vendor::beta",
+    ]
+
+
+def test_rust_boundary_and_imports_through_the_cli(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (tmp_path / ".pluvy").mkdir()
+    (tmp_path / ".pluvy/pluvy.json").write_text('{"third_party_modules": ["vendor_api::Client"]}\n')
+    (tmp_path / "Example.rs").write_text(
+        "use vendor_api::Client;\n"
+        "pub fn run() -> String { Client::fetch() }\n"
+        "pub fn direct() -> String { vendor_api::Client::fetch() }\n"
+    )
+    assert main(["--root", str(tmp_path), "--all", "--format", "json"]) == 1
+    report = Report.model_validate_json(capsys.readouterr().out)
+    assert [(f.line, f.column) for f in report.findings if f.rule == "type.boundary"] == [
+        (2, 26),
+        (3, 29),
+    ]
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        "::serde_json::to_string(&1)?",
+        "sj::to_string(&1)?",
+        "serde_json :: to_string(&1)?",
+    ],
+)
+def test_rust_encoded_path_forms_keep_their_identity(call: str) -> None:
+    content = (
+        "use serde_json::{self as sj};\n"
+        "pub fn run() -> Result<(), String> { let _ = " + call + "; Ok(()) }\n"
+    )
+    findings = _rules(content, Policy(), "type.broad")
+    assert len(findings) == 1
+    assert findings[0].line == 2
+
+
+def test_rust_local_module_function_is_not_an_encoder() -> None:
+    content = (
+        "mod serde_json { pub fn to_string() {} }\npub fn run() { serde_json::to_string(); }\n"
+    )
+    assert _rules(content, Policy(), "type.broad") == []
+
+
+def test_rust_direct_configured_path_is_a_boundary() -> None:
+    policy = Policy(third_party_modules=("vendor_api::Client",))
+    content = "pub fn run() -> String { vendor_api::Client::fetch() }\n"
+    assert [(f.line, f.column) for f in _rules(content, policy, "type.boundary")] == [(1, 26)]
+
+
+@pytest.mark.parametrize(
+    "conversion",
+    [
+        "raw.parse::<User>().unwrap().id()",
+        "(input).to_string().len()",
+        "String::from_utf8(raw).unwrap().len()",
+    ],
+)
+def test_rust_boundary_results_converted_by_recognized_forms(conversion: str) -> None:
+    policy = Policy(third_party_modules=("vendor_api::Client",))
+    content = (
+        "use vendor_api::Client;\n"
+        "struct User;\n"
+        "pub fn run(input: String, raw: Vec<u8>) -> usize { let _raw = Client::fetch(); "
+        + conversion
+        + " }\n"
+    )
+    assert _rules(content, policy, "type.boundary") == []
+
+
+def test_rust_nested_same_name_function_does_not_steal_the_method() -> None:
+    content = "struct P;\nimpl P { fn h(&self) {} pub fn run(&self) { fn h() {} self.h(); } }\n"
+    findings = _check(content)
+    assert [(f.rule, f.line, f.column) for f in findings] == [("unused.function", 2, 48)]
+
+
+def test_rust_equal_keyword_path_is_a_discarded_association_result() -> None:
+    content = (
+        "struct P { x: i32 }\n"
+        "impl P { fn new() -> Self { Self { x: 1 } } fn make() { Self::new(); } }\n"
+        "pub fn main() { let _value = P::new(); let p = P { x: 1 }; p.make(); }\n"
+    )
+    findings = [f for f in _check(content) if f.rule == "unused.return"]
+    assert [(f.line, f.column, f.message.split("'")[1]) for f in findings] == [(2, 57, "new")]
+
+
+@pytest.mark.parametrize(
+    "annotation",
+    ["&Self", "&mut Self", "Option<Self>", "Box<dyn Fn(&Self)>"],
+)
+def test_rust_self_annotations_resolve_to_the_impl_type(annotation: str) -> None:
+    content = (
+        "struct P { x: i32 }\n"
+        "impl P { pub fn same(&self, other: " + annotation + ") -> i32 { "
+        "let _value = other; self.x } }\n"
+        "pub fn run() { let p = P { x: 1 }; let _value = p.same(&p); }\n"
+    )
+    assert not [f for f in _check(content) if f.rule == "unused.parameter"]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "for x in 0..3 { let _value = x; }",
+        "while let Some(x) = next_value() { let _value = x; }",
+        "match 1 { 1 => { let x = 2; let _value = x; } _ => {} }",
+        "match Some(1) { Some(x) => { let _value = x; } None => {} }",
+    ],
+)
+def test_rust_loop_and_arm_bindings_shadow_outer_parameters(body: str) -> None:
+    content = "pub fn next_value() -> Option<i32> { None }\npub fn run(x: i32) { " + body + " }\n"
+    assert [(f.rule, f.line, f.column) for f in _check(content)] == [("unused.parameter", 2, 12)]
+
+
+def test_rust_unit_returns_are_not_discarded_values() -> None:
+    content = (
+        "fn unit() { return (); }\n"
+        "fn helper() {}\n"
+        "fn other() { return helper(); }\n"
+        "pub fn main() { unit(); other(); let closure = || (); closure(); }\n"
+    )
+    assert [f for f in _check(content) if f.rule == "unused.return"] == []
+
+
+def test_rust_parameter_counts_skip_receivers_and_comments() -> None:
+    content = "struct S;\nimpl S { fn f(&self, /* documented */ x: i32) {} }\n"
+    policy = Policy(checkers=Checkers(function_size=FunctionSizeOptions(parameters=1)))
+    assert _rules(content, policy, "size.parameters") == []
+    body = "struct S;\nimpl S { fn f(self: Box<Self>, x: i32) {} }\n"
+    assert _rules(body, policy, "size.parameters") == []
+    excess = "struct S;\nimpl S { fn f(&self, /* documented */ x: i32, y: i32) {} }\n"
+    assert len(_rules(excess, policy, "size.parameters")) == 1
+
+
+def test_rust_value_block_tail_expression_is_not_a_statement() -> None:
+    content = "pub fn f() { let x = { if true {1} else {2} }; let _value = x; }\n"
+    policy = Policy(checkers=Checkers(function_size=FunctionSizeOptions(statements=2)))
+    assert _rules(content, policy, "size.statements") == []
+    control = "pub fn f() { let x = if true {1} else {2}; let _value = x; }\n"
+    assert _rules(control, policy, "size.statements") == []
+
+
+def test_rust_struct_initializer_guarded_projection() -> None:
+    content = """
+struct Source { a: Option<i32>, b: Option<i32>, c: Option<i32> }
+struct Target { a: Option<i32>, b: Option<i32>, c: Option<i32> }
+pub fn project(source: &Source) -> Target {
+    Target {
+        a: if source.a != None { source.a } else { None },
+        b: if source.b != None { source.b } else { None },
+        c: if source.c != None { source.c } else { None },
+    }
+}
+"""
+    findings = _rules(content, Policy(), "structure.guarded_projection")
+    assert [(f.line, f.column) for f in findings] == [(6, 9)]
+    assert "3 guarded field projections from source into Target" in findings[0].message
+
+
+@pytest.mark.parametrize(
+    "third_form",
+    [
+        "c: if source.c != None { source.c } else { None },",
+        "c: if source.c != None { source.c } else { Some(0) },",
+        "c: if source.c != None { source.b } else { None },",
+    ],
+)
+def test_rust_struct_initializer_guarded_projection_negatives(third_form: str) -> None:
+    content = (
+        "struct Source { a: Option<i32>, b: Option<i32>, c: Option<i32> }\n"
+        "struct Target { a: Option<i32>, b: Option<i32>, c: Option<i32> }\n"
+        "pub fn project(source: &Source) -> Target {\n"
+        "    Target {\n"
+        "        a: if source.a != None { source.a } else { None },\n"
+        "        b: if source.b != None { source.b } else { None },\n"
+        "        " + third_form + "\n"
+        "    }\n"
+        "}\n"
+    )
+    if third_form == "c: if source.c != None { source.c } else { None },":
+        assert len(_rules(content, Policy(), "structure.guarded_projection")) == 1
+    else:
+        assert _rules(content, Policy(), "structure.guarded_projection") == []
+
+
+def test_rust_struct_pattern_wildcard_is_not_a_field_read() -> None:
+    content = "struct P { value: i32 }\npub fn read(p: P) { let P { value: _, .. } = p; }\n"
+    findings = [f for f in _check(content) if f.rule == "unused.field"]
+    assert [(f.line, f.column) for f in findings] == [(1, 12)]
+
+
+def test_rust_macro_member_access_with_comment_counts_as_read() -> None:
+    content = (
+        "struct P { x: i32 }\n"
+        "impl P { fn get(&self) -> i32 { self.x } }\n"
+        'pub fn run(p: &P) { println!("{}", p. /* logged */ get()); }\n'
+    )
+    assert [f for f in _check(content) if f.rule == "unused.function"] == []
+
+
+def test_rust_conditional_attributes_distinguish_predicates_from_attributes() -> None:
+    assert (
+        _rules("#[cfg_attr(allow, derive(Clone))]\npub fn run() {}\n", Policy(), "type.suppression")
+        == []
+    )
+    findings = _rules(
+        '#[cfg_attr(feature = "serde", allow(unused))]\npub fn run() {}\n',
+        Policy(),
+        "type.suppression",
+    )
+    assert len(findings) == 1
+
+
+def test_rust_conditional_derive_counts_as_a_field_read() -> None:
+    content = '#[cfg_attr(feature = "serde", derive(Clone, Debug))]\nstruct P { x: i32, y: i32 }\n'
+    assert [f for f in _check(content) if f.rule == "unused.field"] == []
+
+
+def test_rust_uninvoked_transmute_reference_is_not_an_assertion() -> None:
+    content = "pub fn run() { let _f = std::mem::transmute::<u32, f32>; }\n"
+    assert _rules(content, Policy(), "type.assertion") == []
+    invoked = "pub fn run(bits: u32) -> f32 { unsafe { std::mem::transmute::<u32, f32>(bits) } }\n"
+    assert len(_rules(invoked, Policy(), "type.assertion")) == 1
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "fn helper() {}\npub fn main() { crate::helper(); }\n",
+        "fn a() {}\npub fn main() { self::a(); }\n",
+        "fn b() {}\nmod inner { pub fn run() { super::b(); } }\npub fn main() { inner::run(); }\n",
+        "fn helper() {}\nmod tests { use super::helper; fn t() { helper() } }\n"
+        "pub fn main() { tests::t(); }\n",
+        "fn helper() {}\nmod tests { use super::*; fn t() { helper() } }\n"
+        "pub fn main() { tests::t(); }\n",
+        "mod inner { pub fn helper() {} }\npub fn main() { inner::helper(); }\n",
+    ],
+)
+def test_rust_in_file_module_paths_resolve(content: str) -> None:
+    assert [f for f in _check(content) if f.rule == "unused.function"] == []
+
+
+def test_rust_private_function_without_any_module_path_is_reported() -> None:
+    content = "fn helper() {}\npub fn main() {}\n"
+    assert [(f.rule, f.line, f.column) for f in _check(content)] == [("unused.function", 1, 4)]
+
+
+def test_rust_external_module_declaration_keeps_private_items() -> None:
+    content = "mod child;\nfn helper() {}\npub fn main() {}\n"
+    assert [f for f in _check(content) if f.rule == "unused.function"] == []
+
+
+def test_rust_block_comment_directive_is_invalid_and_does_not_suppress() -> None:
+    content = (
+        "/* pluvy: ignore-next-line type.broad -- reviewed */\n"
+        "pub fn erased(value: Box<dyn Any>) {}\n"
+    )
+    assert [(f.line, f.rule) for f in _check(content) if f.rule in _TYPE_RULES] == [
+        (1, "type.suppression"),
+        (2, "type.broad"),
+    ]
+
+
+def test_rust_local_value_name_is_not_the_erased_json_value() -> None:
+    local = "struct Value { n: i32 }\npub fn run(value: Value) {}\n"
+    assert [f for f in _check(local) if f.rule == "type.broad"] == []
+    imported = "use serde_json::Value;\npub fn run(value: Value) {}\n"
+    assert [(f.line, f.column) for f in _rules(imported, Policy(), "type.broad")] == [(2, 19)]
+    shadowed = "use serde_json::Value;\nstruct Value { n: i32 }\npub fn run(value: Value) {}\n"
+    assert [f for f in _check(shadowed) if f.rule == "type.broad"] == []
