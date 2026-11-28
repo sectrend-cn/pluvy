@@ -13,6 +13,7 @@ from pluvy.languages.python.plugin import PythonLanguage
 from pluvy.languages.python.semantic_syntax import PythonSemanticSyntax
 from pluvy.languages.rust.plugin import RustLanguage
 from pluvy.languages.rust.semantic_syntax import RustSemanticSyntax
+from pluvy.parsing.treesitter import walk
 from pluvy.policy.models import Policy
 from pluvy.semantics.index import SemanticIndex
 from pluvy.semantics.model import Symbol
@@ -84,6 +85,8 @@ def test_rust_let_chain_regions_nest_in_evaluation_order() -> None:
     assert [symbol.name for symbol in chained] == ["x", "y"]
     inner_x, inner_y = chained
     assert index.scopes[inner_y.scope].parent == inner_x.scope
+    condition = next(node for node in walk(index.context.root) if node.type == "let_condition")
+    assert index.locations[condition.id] == index.scopes[inner_x.scope].parent
 
 
 def test_rust_let_chain_bindings_own_the_then_block_reads() -> None:

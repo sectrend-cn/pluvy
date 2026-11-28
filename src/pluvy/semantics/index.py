@@ -24,6 +24,7 @@ class SemanticIndex:
         self.unresolved_reads: set[str] = set()
         self.attached_members: dict[int, Symbol] = {}
         self._binding_scopes: dict[int, int] = {}
+        self._regions: dict[int, int] = {}
         self._declare(context.root, 0)
         self._imports()
         self._receivers()
@@ -98,11 +99,12 @@ class SemanticIndex:
 
     def _declare(self, node: Node, scope: int) -> None:
         """Declare one node's bindings and record the region that follows them."""
-        self.locations[node.id] = self._declare_region(node, scope)
+        self._regions[node.id] = self._declare_region(node, scope)
 
     def _declare_region(self, node: Node, scope: int) -> int:
         """Declare one node's subtree and return the region its later siblings inherit."""
         scope = self._binding_scopes.get(node.id, scope)
+        self.locations[node.id] = scope
         own = self._owned_scope(node, scope)
         if own != scope:
             self._link_exterior(node, scope)
@@ -135,7 +137,7 @@ class SemanticIndex:
         for child in node.named_children:
             self._declare(child, own if self.syntax.hoisted(child) else current)
             if self.syntax.sequential_scope(child):
-                current = self.locations[child.id]
+                current = self._regions[child.id]
         return current
 
     def _binding_region(self, node: Node, scope: int) -> int:
