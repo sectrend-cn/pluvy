@@ -1,5 +1,7 @@
 """Session-scoped ownership of mutable semantic syntax interpretation."""
 
+from dataclasses import dataclass
+
 import pytest
 
 from pluvy.analysis.session import AnalysisSession, SemanticBinding
@@ -23,6 +25,24 @@ class _CountingSyntax(PythonSemanticSyntax):
     def for_session(self) -> "_CountingSyntax":
         self.derived += 1
         return _CountingSyntax()
+
+
+@dataclass
+class _EqualSyntax(PythonSemanticSyntax):
+    """A third-party adapter whose generated equality clears its hash."""
+
+    derived: int = 0
+
+    def for_session(self) -> "_EqualSyntax":
+        self.derived += 1
+        return _EqualSyntax(derived=self.derived)
+
+
+def _python_sources(count: int) -> tuple[Source, ...]:
+    return tuple(
+        Source(f"module{index}.py", b"def run() -> int:\n    return 1\n", Language.PYTHON)
+        for index in range(count)
+    )
 
 
 def test_session_derives_one_syntax_instance_for_all_snapshots() -> None:
@@ -53,3 +73,33 @@ def test_session_derives_one_syntax_instance_for_all_snapshots() -> None:
 def test_stateless_adapters_share_the_composed_instance(syntax: SemanticSyntax) -> None:
     """Adapters without snapshot evidence keep using the composed instance."""
     assert syntax.for_session() is syntax
+
+
+def test_session_prepares_an_unhashable_adapter_once() -> None:
+    """Dataclass equality never makes the session cache require a hashable adapter."""
+    parser = PythonLanguage().parser
+    composed = _EqualSyntax()
+    with pytest.raises(TypeError):
+        hash(composed)
+    sources = _python_sources(3)
+    session = AnalysisSession(Policy())
+    session.prepare(sources, {Language.PYTHON: SemanticBinding(parser, composed)})
+    assert composed.derived == 1
+    derived = {id(session.context(source, parser).require_index().syntax) for source in sources}
+    assert len(derived) == 1
+
+
+def test_session_keeps_equal_but_distinct_compositions_apart() -> None:
+    """Two adapters that compare equal still own one derived session each."""
+    parser = PythonLanguage().parser
+    first = _EqualSyntax()
+    second = _EqualSyntax()
+    assert first is not second and first == second
+    sources = _python_sources(2)
+    session = AnalysisSession(Policy())
+    session.prepare((sources[0],), {Language.PYTHON: SemanticBinding(parser, first)})
+    session.prepare((sources[1],), {Language.PYTHON: SemanticBinding(parser, second)})
+    first_session = session.context(sources[0], parser).require_index().syntax
+    second_session = session.context(sources[1], parser).require_index().syntax
+    assert (first.derived, second.derived) == (1, 1)
+    assert first_session is not second_session

@@ -29,7 +29,7 @@ class AnalysisSession:
         self._contexts: dict[tuple[Source, int], TreeContext] = {}
         self._project: ProjectUsage | None = None
         self._rejected: dict[tuple[Source, int], SyntaxFailure] = {}
-        self._syntaxes: dict[SemanticSyntax, SemanticSyntax] = {}
+        self._syntaxes: dict[int, tuple[SemanticSyntax, SemanticSyntax]] = {}
 
     def context(self, source: Source, parser: ContextParser) -> TreeContext:
         """Include parser identity and exact bytes so grammar or content cannot alias."""
@@ -89,9 +89,16 @@ class AnalysisSession:
             index.context.usage_evidence = usage
 
     def _syntax(self, syntax: SemanticSyntax) -> SemanticSyntax:
-        """Own one session-scoped instance of each composed semantic syntax."""
-        session = self._syntaxes.get(syntax)
-        if session is None:
-            session = syntax.for_session()
-            self._syntaxes[syntax] = session
+        """Own one session-scoped instance of each composed semantic syntax.
+
+        The cache keys on the composed instance's identity and holds that instance, so a
+        third-party adapter with dataclass equality still derives exactly one session
+        without being hashable and without its identifier being reused by another object.
+        """
+        key = id(syntax)
+        cached = self._syntaxes.get(key)
+        if cached is not None:
+            return cached[1]
+        session = syntax.for_session()
+        self._syntaxes[key] = (syntax, session)
         return session
