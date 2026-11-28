@@ -202,6 +202,7 @@ class ImportEvidence:
     modules: dict[int, str]
     aliases: dict[int, tuple[tuple[str, str], ...]]
     external: frozenset[int]
+    values: dict[int, frozenset[str]]
     type_only: frozenset[int]
 
 
@@ -529,7 +530,7 @@ class RustSemanticSyntax(SemanticNodes):
         evidence = self._evidence_for(name)
         if evidence is None:
             return None
-        declaration = _visible_binding(name, node_text(name))
+        declaration = _visible_binding(name, node_text(name), evidence.values)
         if declaration is None or declaration.type != "use_declaration":
             return None
         return _declared_alias(declaration, node_text(name), evidence)
@@ -659,10 +660,19 @@ class RustSemanticSyntax(SemanticNodes):
             return self.forwarded_assignment(parent)
         if parent.type == "let_declaration" and field(parent, "value") == node:
             pattern = field(parent, "pattern")
-            return None if pattern is not None and _internally_captured(pattern) else pattern
+            return None if pattern is not None and self._internally_captured(pattern) else pattern
         if parent.type in _ASSIGNMENTS and field(parent, "right") == node:
             return field(parent, "left")
         return None
+
+    def _internally_captured(self, pattern: Node) -> bool:
+        """Report a binding that an inline capture outside a print macro consumes."""
+        if pattern.type != "identifier":
+            return False
+        evidence = self._evidence_for(pattern)
+        return evidence is not None and _internal_capture(
+            pattern, node_text(pattern), evidence.values
+        )
 
     def conversion(self, node: Node) -> Node | None:
         """Locate the converter consuming a value through arguments, receivers or macros."""
@@ -772,9 +782,12 @@ def _import_evidence(context: TreeContext) -> ImportEvidence:
     modules: dict[int, str] = {}
     aliases: dict[int, tuple[tuple[str, str], ...]] = {}
     external: set[int] = set()
+    values: dict[int, frozenset[str]] = {}
     type_only: set[int] = set()
     for declaration, expanded in _declaration_entries(context.root):
-        type_only.update(_type_only_entries(declaration, expanded))
+        value_names, type_nodes = _import_namespaces(declaration, expanded)
+        values[declaration.id] = value_names
+        type_only.update(type_nodes)
         local = _scope_modules(declaration)
         root = _root_node(field(declaration, "argument") or declaration)
         aliases[declaration.id] = tuple(
@@ -794,13 +807,19 @@ def _import_evidence(context: TreeContext) -> ImportEvidence:
     for module, node in _configured_roots(context):
         entries.append(ImportedName(module, module, node))
     return ImportEvidence(
-        tuple(entries), modules, aliases, frozenset(external), frozenset(type_only)
+        tuple(entries), modules, aliases, frozenset(external), values, frozenset(type_only)
     )
 
 
-def _type_only_entries(declaration: Node, expanded: tuple[UseEntry, ...]) -> set[int]:
-    """Collect the imported names whose in-file target stays in the type namespace."""
-    return {entry.node.id for entry in expanded if not _value_entry(declaration, entry)}
+def _import_namespaces(
+    declaration: Node, expanded: tuple[UseEntry, ...]
+) -> tuple[frozenset[str], frozenset[int]]:
+    """Split one declaration's imported names into value names and type-only nodes."""
+    values = {
+        entry.name for entry in expanded if not entry.wildcard and _value_entry(declaration, entry)
+    }
+    types = {entry.node.id for entry in expanded if not _value_entry(declaration, entry)}
+    return frozenset(values), frozenset(types)
 
 
 def _root_binding(
@@ -1042,13 +1061,6 @@ def _module_scopes(node: Node) -> tuple[Node, ...]:
 def _path_value(node: Node) -> Node | None:
     """Resolve a keyword-rooted path to the declaration whose name it reaches."""
     return _path_target(node)
-
-
-def _internally_captured(pattern: Node) -> bool:
-    """Report a binding that an inline capture outside a print macro consumes."""
-    if pattern.type != "identifier":
-        return False
-    return _internal_capture(pattern, node_text(pattern))
 
 
 def _transparent_receiver(node: Node) -> bool:

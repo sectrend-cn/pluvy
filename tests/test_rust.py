@@ -3,6 +3,7 @@
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 
@@ -2438,17 +2439,29 @@ def test_rust_snapshots_cache_import_expansion_and_release_it(
     assert all(reference() is None for reference in references)
 
 
+def _use_expansion_holders() -> tuple[ModuleType, ...]:
+    import importlib
+    import pkgutil
+
+    import pluvy.languages.rust as rust_package
+
+    modules = (
+        importlib.import_module(f"{rust_package.__name__}.{info.name}")
+        for info in pkgutil.iter_modules(list(rust_package.__path__))
+    )
+    return tuple(module for module in modules if hasattr(module, "_expand_use"))
+
+
 def test_rust_alias_lookup_reuses_one_expansion_per_snapshot(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from tree_sitter import Node
 
-    from pluvy.languages.rust import consumed_fields as rust_consumed
-    from pluvy.languages.rust import imports as rust_imports
     from pluvy.languages.rust import semantic_syntax as rust_semantic
-    from pluvy.languages.rust import syntax as rust_syntax
 
     assert not hasattr(rust_semantic, "_expand_use")
+    holders = _use_expansion_holders()
+    assert holders
 
     def counted(
         counter: list[int], original: Callable[[Node], UseExpansion]
@@ -2459,9 +2472,9 @@ def test_rust_alias_lookup_reuses_one_expansion_per_snapshot(
 
         return record
 
-    counters: list[list[int]] = [[], [], []]
-    for index, module in enumerate((rust_imports, rust_syntax, rust_consumed)):
-        monkeypatch.setattr(module, "_expand_use", counted(counters[index], module._expand_use))
+    counters: list[list[int]] = [[] for _ in holders]
+    for counter, module in zip(counters, holders, strict=True):
+        monkeypatch.setattr(module, "_expand_use", counted(counter, module._expand_use))
     for calls in (1, 10, 100):
         for counter in counters:
             counter.clear()
@@ -2471,7 +2484,10 @@ def test_rust_alias_lookup_reuses_one_expansion_per_snapshot(
             Source(f"module{index}.rs", (head + tail).encode(), Language.RUST) for index in range(3)
         )
         findings = builtin_registry().analyze_sources(sources, Policy())
-        assert [len(counter) for counter in counters] == [3, 3, 3]
+        counts = [len(counter) for counter in counters]
+        assert counts == [3] * len(holders), tuple(
+            (module.__name__, count) for module, count in zip(holders, counts, strict=True)
+        )
         assert not [finding for finding in findings if finding.rule == "unused.function"]
 
 

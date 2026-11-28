@@ -3,7 +3,7 @@
 from tree_sitter import Node
 
 from pluvy.languages.rust.bindings import _visible_binding
-from pluvy.languages.rust.imports import COMMENTS
+from pluvy.languages.rust.imports import COMMENTS, ImportValues
 from pluvy.languages.rust.patterns import _CONTAINERS as _PATTERN_CONTAINERS
 from pluvy.parsing.treesitter import field, node_text, walk
 
@@ -190,7 +190,7 @@ def _macro_name(invocation: Node) -> str:
     return node_text(macro) if macro is not None else ""
 
 
-def _internal_capture(owner: Node, name: str) -> bool:
+def _internal_capture(owner: Node, name: str, values: ImportValues) -> bool:
     """Report a capture of this binding whose macro is not a standard print macro."""
     declaration = _binding_declaration(owner)
     scope = _enclosing_function(owner) or _tree_root(owner)
@@ -198,14 +198,14 @@ def _internal_capture(owner: Node, name: str) -> bool:
         node.type == "macro_invocation"
         and _macro_name(node) not in PRINT_MACROS
         and _captures_name(node, name)
-        and _declared_at(node, name, declaration)
+        and _declared_at(node, name, declaration, values)
         for node in _scope_nodes(scope)
     )
 
 
-def _declared_at(node: Node, name: str, declaration: Node | None) -> bool:
+def _declared_at(node: Node, name: str, declaration: Node | None, values: ImportValues) -> bool:
     """Require a capture to resolve to this binding at the capture point."""
-    resolved = _visible_binding(node, name)
+    resolved = _visible_binding(node, name, values)
     return resolved is not None and declaration is not None and resolved.id == declaration.id
 
 

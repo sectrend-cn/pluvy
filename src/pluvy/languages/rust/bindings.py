@@ -2,7 +2,7 @@
 
 from tree_sitter import Node
 
-from pluvy.languages.rust.imports import MODULES, UseEntry, _expand_use
+from pluvy.languages.rust.imports import MODULES, ImportValues, UseEntry
 from pluvy.languages.rust.modules import _target
 from pluvy.languages.rust.patterns import _pattern_names
 from pluvy.parsing.treesitter import field, node_text
@@ -23,7 +23,7 @@ _HOISTED = frozenset(
 _TYPE_ONLY = frozenset({"trait_item", "type_item", "union_item", "mod_item"})
 
 
-def _visible_binding(node: Node, name: str) -> Node | None:
+def _visible_binding(node: Node, name: str, values: ImportValues) -> Node | None:
     """Locate the declaration a name resolves to at one point, innermost scope first.
 
     A Rust module does not inherit the names of the module that declares it, so the walk
@@ -35,7 +35,7 @@ def _visible_binding(node: Node, name: str) -> Node | None:
     point = node
     current = node.parent
     while current is not None:
-        found = _scope_binding(current, point, name)
+        found = _scope_binding(current, point, name, values)
         if found is not None:
             return found
         if current.type == "mod_item":
@@ -46,14 +46,14 @@ def _visible_binding(node: Node, name: str) -> Node | None:
     return None
 
 
-def _scope_binding(scope: Node, point: Node, name: str) -> Node | None:
+def _scope_binding(scope: Node, point: Node, name: str, values: ImportValues) -> Node | None:
     if scope.type in _FUNCTIONS:
         return _parameter_binding(field(scope, "parameters"), name)
     if scope.type in _PATTERN_SCOPES:
         return _pattern_binding(scope, field(scope, "pattern"), name, point)
     if scope.type in _GUARDED:
         return _condition_binding(scope, name, point)
-    return _item_binding(scope, point, name)
+    return _item_binding(scope, point, name, values)
 
 
 def _condition_binding(scope: Node, name: str, point: Node) -> Node | None:
@@ -97,7 +97,7 @@ def _pattern_binding(scope: Node, pattern: Node | None, name: str, point: Node) 
     return scope if _binds(pattern, name) else None
 
 
-def _item_binding(scope: Node, point: Node, name: str) -> Node | None:
+def _item_binding(scope: Node, point: Node, name: str, values: ImportValues) -> Node | None:
     """Locate the value binding or item one item list declares under a name.
 
     ``let`` declarations apply only after their own end, while functions, constants,
@@ -110,7 +110,7 @@ def _item_binding(scope: Node, point: Node, name: str) -> Node | None:
     local: Node | None = None
     for child in scope.named_children:
         if child.type in _HOISTED or _constructor(child):
-            if _named(child, name) or _imports_name(child, name):
+            if _named(child, name) or _imports_name(child, name, values):
                 item = child
             continue
         if child.type in _DECLARATIONS and child.end_byte <= point.start_byte:
@@ -123,19 +123,9 @@ def _within(container: Node, node: Node) -> bool:
     return container.start_byte <= node.start_byte and node.end_byte <= container.end_byte
 
 
-def _imports_name(declaration: Node, name: str) -> bool:
-    """Report a use declaration that binds the name in the value namespace locally.
-
-    An imported name whose in-file target is a type-namespace item stays in that
-    namespace, so it does not answer for a value of the same name. A target the file
-    cannot resolve (an external crate) keeps the imported binding.
-    """
-    argument = field(declaration, "argument")
-    if argument is None:
-        return False
-    return any(
-        entry.name == name and _value_entry(declaration, entry) for entry in _expand_use(argument)
-    )
+def _imports_name(declaration: Node, name: str, values: ImportValues) -> bool:
+    """Report a use declaration whose imported target binds this value name."""
+    return name in values.get(declaration.id, frozenset())
 
 
 def _value_entry(declaration: Node, entry: UseEntry) -> bool:

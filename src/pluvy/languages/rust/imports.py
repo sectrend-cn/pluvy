@@ -1,5 +1,6 @@
 """Canonical Rust use-tree expansion shared by dependency and binding evidence."""
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 from tree_sitter import Node
@@ -7,6 +8,7 @@ from tree_sitter import Node
 from pluvy.parsing.treesitter import field, node_text, walk
 
 COMMENTS = frozenset({"line_comment", "block_comment"})
+type ImportValues = Mapping[int, frozenset[str]]
 PATHS = frozenset({"scoped_identifier", "scoped_type_identifier"})
 MODULES = frozenset({"crate", "self", "super"})
 
