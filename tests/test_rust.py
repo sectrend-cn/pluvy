@@ -719,21 +719,31 @@ def test_rust_full_path_configuration_only_classifies_imported_names() -> None:
 @pytest.mark.parametrize(
     "conversion",
     [
-        "raw.parse::<User>().unwrap().id()",
-        "(input).to_string().len()",
-        "String::from_utf8(raw).unwrap().len()",
+        "raw_input.parse::<User>().unwrap().len()",
+        "(raw_input).to_string().len()",
+        "String::from_utf8(raw_input).unwrap().len()",
     ],
 )
 def test_rust_boundary_results_converted_by_recognized_forms(conversion: str) -> None:
+    """A recognized conversion of the third-party result itself needs no ingress."""
     policy = Policy(third_party_modules=("vendor_api::Client",))
     content = (
         "use vendor_api::Client;\n"
         "struct User;\n"
-        "pub fn run(input: String, raw: Vec<u8>) -> usize { let _raw = Client::fetch(); "
-        + conversion
-        + " }\n"
+        "pub fn run() -> usize { let raw_input = Client::fetch(); " + conversion + " }\n"
     )
     assert _rules(content, policy, "type.boundary") == []
+
+
+def test_rust_boundary_result_stays_reported_without_a_recognized_conversion() -> None:
+    """Using the third-party result directly still reports at the unconverted value."""
+    policy = Policy(third_party_modules=("vendor_api::Client",))
+    content = (
+        "use vendor_api::Client;\n"
+        "struct User;\n"
+        "pub fn run() -> usize { let raw_input = Client::fetch(); raw_input.len() }\n"
+    )
+    assert [(f.line, f.column) for f in _rules(content, policy, "type.boundary")] == [(3, 29)]
 
 
 def test_rust_nested_same_name_function_does_not_steal_the_method() -> None:
@@ -915,7 +925,7 @@ def test_rust_uninvoked_transmute_reference_is_not_an_assertion() -> None:
         "struct R { n: i32 }\nfn helper() -> R { R { n: 1 } }\n"
         "mod tests { use super::*; pub fn t() -> R { helper() } }\n"
         "pub fn main() { let value = tests::t(); let _n = value.n; }\n",
-        "mod inner { pub struct R { pub n: i32 } pub fn helper() -> R { R { n: 1 } } }\n"
+        "mod inner { pub struct R { pub n: i32 } fn helper() -> R { R { n: 1 } } }\n"
         "pub fn main() { let value = inner::helper(); let _n = value.n; }\n",
     ],
 )
@@ -1120,10 +1130,28 @@ def test_rust_local_module_shadows_encoder_and_stream_identities() -> None:
     stream = (
         "mod std { pub mod io { pub fn stdout() -> Vec<u8> { Vec::new() } } }\n"
         "use std::io;\n"
-        "pub fn run() -> Result<(), String> { let payload = serde_json::to_string(&1)?; "
-        "io::stdout().write_all(payload.as_bytes())?; Ok(()) }\n"
+        "pub fn run() -> Result<(), String> { let bytes = serde_json::to_vec(&1)?; "
+        "io::stdout().write_all(&bytes)?; Ok(()) }\n"
     )
     assert len(_rules(stream, Policy(), "type.broad")) == 1
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "let bytes = serde_json::to_vec(&1)?; let mut sink = Vec::new(); sink.write_all(&bytes)?;",
+        "let bytes = serde_json::to_vec(&1)?; std::io::stderr().lock().write(&bytes[..1])?;",
+        'let payload = serde_json::to_string(&1)?; let label = format!("{payload}"); send(label);',
+    ],
+)
+def test_rust_encoding_reports_when_only_the_consumption_moves(body: str) -> None:
+    """Writing the same encoding to a memory sink or an internal consumer reports."""
+    content = (
+        "struct User;\nfn send(_value: String) {}\n"
+        "pub fn run() -> Result<(), String> { " + body + " Ok(()) }\n"
+    )
+    findings = _rules(content, Policy(), "type.broad")
+    assert [(f.rule, f.line) for f in findings] == [("type.broad", 3)]
 
 
 @pytest.mark.parametrize(
