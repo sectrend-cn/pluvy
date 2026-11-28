@@ -160,7 +160,7 @@ def _positional_arguments(literal: str) -> frozenset[int]:
     for argument in _format_fields(literal):
         if argument.isdigit():
             used.add(int(argument))
-        elif not argument.isidentifier():
+        elif not argument:
             used.add(implied)
             implied += 1
     return frozenset(used)

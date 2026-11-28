@@ -506,6 +506,14 @@ def test_raw_identifier_named_argument_overrides_the_capture() -> None:
     assert _diagnostics(source) == []
 
 
+def test_raw_identifier_placeholder_fills_no_position() -> None:
+    """A placeholder field that names no argument leaves its named argument unread."""
+    source = (
+        'pub fn go() { let p = serde_json::to_string(&1); println!("{r#msg}", r#msg=p.unwrap()); }'
+    )
+    assert _diagnostics(source) == [(_INTERNAL_USE, 1, 23)]
+
+
 def test_raw_identifier_label_leaves_a_single_capture_unread() -> None:
     """Without another read the encoder result stays an internal use."""
     source = f'pub fn f() {{ {_UNWRAPPED_ENCODER} let _ = format!("{{p}}", r#p=1); }}'
