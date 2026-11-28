@@ -44,11 +44,13 @@ while `v: _` and fields omitted via `..` do not. `self.field` reads resolve
 through the `impl` type, including associated functions returning `Self` and
 nested `Self` annotations such as `&Self`, `&mut Self`, `Option<Self>` or
 `Box<Self>` when the outer type is not declared in the same file (a locally
-declared outer `struct` or `type` alias—such as `Wrap<Self>` or
-`type Alias<T> = Wrap<T>` with `h: &Alias<Self>`—retains that outer type or
-alias as owner instead of mapping `Self` to the `impl` type); a bare
-`Self` in a trait is not resolved, and `pub` fields never read in the selected
-snapshots remain candidates, as in Go and Java.
+declared outer `struct` retains that outer type as owner instead of mapping
+`Self` to the `impl` type, and `type` aliases resolve to the actual field owner
+declared in the same file—so `type Alias<T> = Wrap<T>` with `h: &Alias<Self>`
+behaves identically to `h: &Wrap<Self>`, reading `Wrap.size` and reporting
+`P.size` unread, whereas `h: &Self` reads `P.size` and reports `Wrap.size`
+unread); a bare `Self` in a trait is not resolved, and `pub` fields never read
+in the selected snapshots remain candidates, as in Go and Java.
 
 ## Configuration
 

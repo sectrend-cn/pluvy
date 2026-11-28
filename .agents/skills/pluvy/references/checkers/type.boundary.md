@@ -41,7 +41,13 @@ the dictionary-carrier exception when every read supplies an argument to a
 configured library, whereas a `Value` or `Json` returned from a configured
 library (for example `Client::fetch::<Json>()`) or received as a callback
 parameter still requires typed ingress conversion and reports both
-`type.boundary` and `type.broad` if left unconverted. In `third_party_modules`,
+`type.boundary` and `type.broad` if left unconverted. When a local
+`mod serde_json` shadows the external crate in the enclosing module, the local
+`serde_json::Value` (and its local alias `sj::Value`) is a concrete local type
+rather than a dictionary carrier, so using it as a third-party callback
+parameter or in `Client::fetch::<serde_json::Value>()` does not report
+`type.boundary` (nor `type.broad`), whereas an external `sj::Value` (or
+`::serde_json::Value`) still reports both. In `third_party_modules`,
 configuring a crate root (`"vendor_api"`) binds per qualifying use site and
 classifies direct crate-qualified paths anywhere in the file
 (`vendor_api::Client::fetch()` or `::vendor_api::Client::fetch()`, across any

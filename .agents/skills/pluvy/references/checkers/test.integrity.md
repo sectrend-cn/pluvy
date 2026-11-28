@@ -72,13 +72,15 @@ Tautology detection covers `assert!(true)`, `debug_assert!(true)`, mirrored
 operands of `assert_eq!` and `debug_assert_eq!`, and `assert!` / `debug_assert!`
 when the first argument (after stripping outer parentheses) has `==` as its
 outermost operator with identical operand token spans (`assert!(a < b == a < b)`
-is reported, whereas `assert!(a && b == a && b)` is not); `assert_ne!` and
+and `assert!(a & b == a & b)` are reported because `&`, `|` and `^` bind tighter
+than `==` in Rust, whereas `assert!(a && b == a && b)` is not); `assert_ne!` and
 `debug_assert_ne!` are recognized assertions but are never reported as
 tautologies. Operands are compared by full token span (including unary operators
 such as `!` and `-`), so `assert!(!true)` and `assert_eq!(-1, 1)` are not
 tautologies. Arguments are grouped by top-level commas so commas inside string
-literals, nested turbofish angle brackets (`f::<Option<u8>, u32>()`) or nested
-delimiters do not split them; string operands participate in comparison, and
+literals, nested or commented turbofish angle brackets
+(`tag::<Vec<Vec<u8>>, u32>()` or `tag::/*c*/<A, B>()`) or nested delimiters do
+not split arguments or operands; string operands participate in comparison, and
 optional format messages are skipped only after the assertion expressions.
 Control-flow and abort statements for the conservative missing-assertion check
 are `if`, `while`, `loop`, `for`, `match`, `return`, `break`, `continue` and the

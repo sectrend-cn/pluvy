@@ -25,18 +25,23 @@ callback's declared contract takes precedence over its body.
 
 #### Rust
 
-A declared `-> T` return type proves a result unless it is `()` or `!`, while
+A declared `-> T` return type proves a result unless it is `()` (including
+commented unit types such as `-> (/*c*/)`) or `!`, while
 calls returning `()`, `return ();` and `return *&();` do not count. An
 unannotated function or closure proves a result only when a `return` or tail
-expression is a value expression: a literal (integer, float, string, boolean or
-char), struct literal, array, tuple, closure, unary or binary expression whose
-operands are all value expressions (such as `-1` or `3 + 4`), a parenthesized
-value (ignoring comments, such as `(/*note*/1)`), or a call resolved via the
-shared index to a same-file function carrying a non-unit return annotation
-(matched by the resolved target declaration rather than by name, so a root
-`fn h() {}` is not confused with `mod m { pub fn h() -> i32 { 1 } }`). Unit
-values, identifiers, paths, `if`/`match` expressions, method calls, unannotated
-or unresolved callees (such as `let f = || { helper() }; f();` when `helper` has
+expression in its own body (traversal does not descend into nested functions or
+closures, so `fn outer() { fn inner() -> i32 { return 1; } let _v = inner(); }`
+followed by `outer();` does not warn) is a value expression: a literal (integer,
+float, string, boolean or char), struct literal, array, tuple, closure (such as
+`|| || 1`), unary or binary expression whose operands are all value expressions
+(such as `-1`, `3 + 4` or `|| 1 + h()` when `h` carries a non-unit return
+annotation), a parenthesized value (ignoring comments, such as `(/*note*/1)`),
+or a call resolved via the shared index to a same-file function carrying a
+non-unit return annotation (matched by the resolved target declaration rather
+than by name, so a root `fn h() {}` is not confused with
+`mod m { pub fn h() -> i32 { 1 } }`). Unit values, identifiers, paths,
+`if`/`match` expressions, method calls (such as `|| p.n()`), unannotated or
+unresolved callees (such as `let f = || { helper() }; f();` when `helper` has
 no return annotation, whereas `fn helper() -> i32` warns), cross-file or
 imported callees, and calls inside macro bodies are not treated as value
 expressions.

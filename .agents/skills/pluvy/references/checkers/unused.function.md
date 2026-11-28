@@ -46,12 +46,17 @@ annotations (such as `&Self`) resolve through their declaring target. Within a
 single file, `crate::`, file-root `self::`, inline `mod` `super::`/`self::`
 paths (including repeated `super::`, with `self::h()` targeting that inline
 module's own `h`) and `use super::name`/`use crate::name` bindings (including
-groups and aliases such as `use super::h as alias`,
-`use super::m::{h as alias}` and `use crate::m::k as mk`) resolve by target
-declaration identity directly to their target declarations—so inside an inline
-module that also defines a same-named `fn h()`, `crate::h()` marks the root `h`
-used and leaves the inner `h` unused, and downstream rules such as
-`unused.return` match bare calls. Paths whose `super::` steps past the file root
+groups, aliases such as `use super::h as alias`, `use super::m::{h as alias}`
+and `use crate::m::k as mk`, and block-scoped aliases such as
+`use crate::h as k;`) resolve by the binding visible at the call site and link
+by target declaration identity directly to their target declarations—so inside
+an inline module that also defines a same-named `fn h()`, `crate::h()` marks the
+root `h` used and leaves the inner `h` unused, a module-level alias shadowed by
+a local closure (`let k = || {}; k();`) resolves to that closure rather than the
+shadowed function (and therefore does not emit `unused.return`), a target
+function's own same-named parameter (`fn h(h: i32)`) does not interfere with
+call resolution, and downstream rules such as `unused.return` match bare calls.
+Paths whose `super::` steps past the file root
 (such as a root-level `use super::h as g; g();` or `super::super::h()` inside a
 single-level inline module) stay unresolved and do not match an in-file `h` or
 emit `unused.return`, instead applying a conservative whole-file final-segment

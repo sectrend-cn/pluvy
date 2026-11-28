@@ -43,15 +43,19 @@ parameters (for example `(a, b): (i32, i32)` counts as one, while
 `|(a, b), (c, d)| 0` and `|_, _| 0` each count as two). Complexity counts
 `if`/`else if` and `if let` expressions, `for`, `while` and `loop` expressions,
 each `match` arm, the `?` operator and short-circuit operators; `else if` chains
-nest one level deeper, as in Java. Statements include `let`, `const` and `static`
-declarations, expression statements (including semicolon-free control expressions
-such as `if true {}` in statement position), loop body statements (`while`, `for`
-and `loop`), branch tails of non-value `if`/`match` expressions (such as
-`if true { foo() }`, which counts as two statements), and tail expressions
-written in statement position (the value of a block used as a function or closure
-body). Semicolon-free expressions inherit value position only in true value
-positions (`let` initializers, call arguments, `return`, function/closure tail
-expressions, and branch tails of `if`/`match` themselves in value position): a
+nest one level deeper, as in Java. Statements include `let`, `const` and
+`static` declarations, expression statements (including semicolon-free control
+expressions such as `if true {}` in statement position), loop body statements
+(`while`, `for` and `loop`), branch tails of non-value `if`/`match` expressions
+(such as `if true { foo() }`, which counts as two statements), and tail
+expressions of blocks in statement position (such as `{ foo() }` followed by
+another statement). Function and closure bodies are value positions, so their
+tail expressions do not count as statements—under the default limit of 50, a
+function with exactly 50 statements plus a tail value does not report
+`size.statements`, whereas a 51st statement reports `is 51`. Semicolon-free
+expressions inherit value position only in true value positions (`let`
+initializers, call arguments, `return`, function/closure tail expressions, and
+branch tails of `if`/`match` themselves in value position): a
 `let` binding with a single-value or nested-value block initializer such as
 `let x = if cond { 1 } else { 2 };`, `let x = unsafe { a + b };` or
 `let x = {{1}};` counts as one statement, whereas inner statements inside a

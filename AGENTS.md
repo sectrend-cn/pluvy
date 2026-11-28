@@ -2,7 +2,7 @@
 
 Read `docs/engineering-standards.md` before changing or reviewing authored code.
 It defines shared style, type preservation, ownership, dependency direction,
-function limits and semantic review obligations for Python, Go, Java and JavaScript/TypeScript.
+function limits and semantic review obligations for Python, Go, Java, JavaScript/TypeScript and Rust.
 
 Agent sessions should read `.agents/skills/pluvy/SKILL.md` before gate tasks.
 

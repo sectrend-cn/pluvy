@@ -53,15 +53,25 @@ paths, including when `use serde_json::value::*;` is present), and recognized
 decoders are `from_str`, `from_slice`, `from_value` and `from_reader`; a local
 `mod serde_json` shadows the external crate only in the module directly enclosing
 the `use` declaration or path (a nested `mod` does not affect root-level paths),
-whereas leading `::serde_json::...` always refers to the external crate, and
+whereas leading `::serde_json::...` always refers to the external crate and
+retains that external identity for every expanded `use` item (so
+`use ::serde_json::to_string as enc;`, `use ::serde_json as ext;` and
+`use {::serde_json::to_string as enc};` still classify as external encoders even
+when a local `mod serde_json` exists), and
 `to_writer` and `impl Serialize::serialize` methods are not classified. Encoded
 results are tracked through `?`, `.await`, zero-argument `.unwrap()`,
 single-argument `.expect(...)` (calls with other argument counts such as
-`.unwrap(1)`, `.expect()` or `.expect(a, b)` are not transparent), borrows
-(`&`/`&mut`), parentheses, `as` conversions and single-assignment `let` bindings,
-and are exempt only when the encoded value itself directly reaches a permitted
-output or third-party input; struct, tuple and array literals
-(`Envelope { body: payload }`) do not prove container forwarding, and derived
+`.unwrap(1)`, `.expect()` or `.expect(a, b)` are not transparent, including
+inside macro arguments where top-level argument groups decide arity, so
+`println!("{}", p.expect(msg()))` is permitted while `p.unwrap(1)`, `p.expect()`
+and `p.expect("a", "b")` still report), borrows (`&`/`&mut`), parentheses, `as`
+conversions and single-assignment `let` bindings, and are exempt only when the
+encoded value itself directly reaches a permitted output or third-party input;
+`.map_err(...)` is not a transparent wrapper, so
+`let r = serde_json::to_string(u).map_err(|e| e.to_string())?; println!("{r}");`
+treats the result as a derived value and reports `type.broad`. Struct, tuple and
+array literals (`Envelope { body: payload }`, or `[p]` inside a macro argument
+such as `println!("{:?}", [p])`) do not prove container forwarding, and derived
 values (`payload.len()`, `body.as_bytes()`, `to_string(&u).unwrap().len()`,
 slices and indexing such as `&payload[..1]` or `payload[0]`) do not exempt the
 carrier (use `serde_json::to_vec` with `stdout().write_all(&bytes)` rather than
@@ -70,13 +80,18 @@ carrier (use `serde_json::to_vec` with `stdout().write_all(&bytes)` rather than
 `{name}`, `{name:?}`, `{name:spec}` and explicit named arguments such as
 `println!("{p}", p = payload)` when the first argument is a literal format
 string—a non-literal first argument such as `concat!(...)` does not parse
-captures; captures resolve in the capture site's lexical scope so an inner block
-`{ let payload = 1; println!("{payload}"); }` does not exempt an outer encoding,
-require single assignment so a reassigned binding stays reported, and share the
+captures; both internal captures and print captures resolve in the capture
+site's lexical scope, so an inner block
+`{ let payload = 1; println!("{payload}"); }` does not exempt an outer encoding
+and an inner shadowed internal capture
+`{ let payload = 1; let _s = format!("{payload}"); }` does not taint an outer
+encoding that is otherwise only printed, while captures still require single
+assignment so a reassigned binding stays reported and share the
 all-reads-to-output rule so `format!("{payload}"); println!("{}", payload);`
 still reports; `{{`/`}}` escapes do not capture, `{payload_more}` does not match
 `payload`, explicit arguments are transparent through parentheses and `&`/`&mut`
-such as `println!("{}", ((p)))` or `&mut p`, printing only a derived value does
+such as `println!("{}", (&p))`, `println!("{}", ((p)))`,
+`println!("{msg}", msg = (p))` and `&mut p`, printing only a derived value does
 not exempt the carrier, and a local `macro_rules!` of the same name shadows the
 macro in the file), `std::io::stdout()`/`stderr()` (optionally `.lock()`,
 parenthesized/borrowed as `(&mut std::io::stdout()).write_all(...)`, or held in
@@ -97,13 +112,15 @@ checking does not descend into macro bodies (token trees such as `vec![...]` or
 written inside macro invocations are not inspected. No Rust `instance_outputs`
 are recognized; use explicit `outputs` entries, which also match macro
 invocations by path with zero-based top-level comma-separated arguments (commas
-inside turbofish generics such as `tag::<Option<u8>, u32>()` do not split
+inside nested or commented turbofish generics such as
+`tag::<Vec<Vec<u8>>, u32>()` or `tag::/*c*/<A, B>()` do not split
 arguments), skipping a leading string literal when it is a format string (always
 for built-in print macros, and for other configured macros only when that
 leading string contains `{`, so `vendor::publish!("{}", payload)` places
 `payload` at `0`, `vendor::publish!("tag", payload)` places `"tag"` at `0` and
-`payload` at `1`, `vendor::publish!(tag::<Option<u8>, u32>(), payload)` places
-`payload` at `1`, and `vendor::publish!(payload)` places `payload` at `0`; the
+`payload` at `1`, `vendor::publish!(tag::<Vec<Vec<u8>>, u32>(), payload)` and
+`vendor::publish!(tag::/*c*/<A, B>(), payload)` place `payload` at `1`, and
+`vendor::publish!(payload)` places `payload` at `0`; the
 configured slot must receive the encoded value itself rather than a derived
 value such as `payload.len()`, `&payload[..1]` or `payload[0]`). Known limits: rebinding an encoded result with `let` to a name
 already used by a parameter in the same scope is treated by the shared index as a
