@@ -107,27 +107,42 @@ before its pattern binding so `for p in [format!("{p}")] { let _ = p; }`
 resolves to the enclosing binding and reports `type.broad`, while captures still
 require single assignment so a reassigned binding stays reported and share the
 all-reads-to-output rule so `format!("{payload}"); println!("{}", payload);`
-still reports; an explicit named argument overrides a same-named inline
-placeholder so `format!("{p}", p = 1); println!("{}", p);` does not report
-whereas `format!("{p}"); println!("{}", p);` still reports; `{{`/`}}` escapes do
+still reports; an explicit named argument in a standard format macro (`println!`, `print!`,
+`eprintln!`, `eprint!`, `format!` or `format_args!` not shadowed by a local
+`macro_rules!`) overrides a same-named inline placeholder (with raw-identifier
+labels `r#name` compared as `name`) so
+`format!("{p}", p = 1); println!("{}", p);`,
+`format!("{p}", r#p = 1); println!("{}", p);` and
+`println!("{msg}", r#msg = p.unwrap())` do not report whereas
+`format!("{p}"); println!("{}", p);` and custom macros such as
+`take!("{p}", p = 1); println!("{}", p);` still report; `{{`/`}}` escapes do
 not capture, `{payload_more}` does not match `payload`, explicit positional and
-named arguments share the same payload parsing and stay transparent through
-complete parentheses in any position (such as `(&p)`, `((p))`, `(p)?`,
-`(p).unwrap()` and `msg = (p)`), complete borrow wrappers `&p`/`&mut p`, `?`
-suffixes (including after borrows, complete parentheses or an approved
-`.unwrap()`/`.expect(...)` call) and approved `.unwrap()`/`.expect(...)` calls
-(such as `println!("{}", (&p))`, `println!("{}", ((p)))`,
-`println!("{msg}", msg = (p))`, `println!("{}", &mut p)`,
-`println!("{msg}", msg = &mut p)`, `println!("{}", p?)`,
-`println!("{}", &p?)`, `println!("{}", (p)?)`, `println!("{}", p.unwrap()?)`,
+named arguments share the same payload parsing—stripping comments, `mut`
+markers, complete parentheses without a top-level comma and borrow wrappers
+(`&`, `&&`, `&mut`) in any nesting order while keeping trailing `?` suffixes
+and approved zero-argument `.unwrap()` or single-argument `.expect(...)` calls
+transparent (such as `println!("{}", &(p))`, `println!("{}", &&p)`,
+`println!("{}", (&(p)))`, `println!("{}", &mut (p))`,
+`println!("{}", &(p.unwrap()))`, `println!("{}", (& &(p))?)`,
+`println!("{msg}", msg = &&(p))`, `println!("{msg}", msg = &(p)?)`,
 `println!("{msg}", msg = p.unwrap())`,
 `println!("{msg}", msg = p.expect("reason"))` and
-`println!("{msg}", msg = p.unwrap()?)`), whereas further derived access
-(`println!("{}", p.unwrap()?.as_str())`), range expressions
-(`println!("{:?}", p..)` and `println!("{msg:?}", msg = p..)`), trailing-comma
-single-element tuples `(p,)` (kept distinct from parenthesized values by their
-top-level comma, including `println!("{msg:?}", msg = (p,))`) and arrays `[p]`
-are opaque and report `type.broad`, printing only a derived value does
+`println!("{msg}", msg = p.unwrap()?)`)—and a named argument referenced by a
+positional placeholder (`{}` or `{N}`, such as
+`println!("{}", msg = p.unwrap())`, `println!("{0}", msg = p.unwrap())` or
+`println!("{} {}", x, msg = p.unwrap())`) is also accepted, with only empty
+`{}` placeholders advancing the implicit position counter while `{name}`
+captures do not (so `println!("{x} {}", msg = p.unwrap())` uses `msg` at
+position `0`, and direct payload `println!("{}", msg = p)` behaves identically
+to positional `println!("{}", p)`), whereas further derived access
+(`println!("{}", p.unwrap()?.as_str())`, `println!("{:?}", &(p.n))`),
+unapproved calls (`println!("{msg}", msg = p.unwrap(1))`,
+`println!("{msg}", msg = p.expect())`), range expressions
+(`println!("{:?}", p..)`, `println!("{:?}", &(p..))` and
+`println!("{msg:?}", msg = p..)`), trailing-comma single-element tuples `(p,)`
+(kept distinct from parenthesized values by their top-level comma, including
+`println!("{msg:?}", msg = (p,))` and `println!("{:?}", &(p,).0)`) and arrays
+`[p]` are opaque and report `type.broad`, printing only a derived value does
 not exempt the carrier, and a local `macro_rules!` of the same name shadows the
 macro in the file), `std::io::stdout()`/`stderr()` (optionally `.lock()`,
 parenthesized/borrowed as `(&mut std::io::stdout()).write_all(...)`, or held in

@@ -85,7 +85,8 @@ only inside `inner` and does not affect root-level paths), whereas a leading
 and is never shadowed by a local `mod`. Known limit: a configured crate-root
 binding for a leading `::` path lives in that statement's sequential scope
 region, and visibility is tracked at statement-region granularity. Within one
-block, a relative path in the same expression as a leading `::` path (such as
+block under a same-named local `mod vendor_api`, a relative path in the same
+expression as a leading `::` path (such as
 `(vendor_api::Client::fetch(), ::vendor_api::Client::fetch())` or
 `sink(vendor_api::Client::fetch(), ::vendor_api::Client::fetch())`), in a later
 statement, or in an earlier ordinary expression statement in the same region
@@ -95,7 +96,10 @@ conservatively classified as the external crate (reporting two `type.boundary`
 findings); only a relative path evaluated in an earlier sequential region (such
 as the initializer of a preceding `let` statement,
 `let rel = vendor_api::Client::fetch(); drop(rel); drop(::vendor_api::Client::fetch());`,
-reporting one finding), cross-function usage and single-form usage remain exact.
+which reports one finding for the `::vendor_api` call when shadowed by a local
+`mod vendor_api`, whereas without a local `mod` both calls target the external
+crate and report two findings), cross-function usage and single-form usage remain
+exact.
 Typed ingress is recognized along
 single-assignment dataflow for turbofish `generic_function` calls
 (`decode::<User>(&input)`, `input.parse::<User>()`, including parenthesized

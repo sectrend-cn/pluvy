@@ -53,8 +53,12 @@ another statement). Function and closure bodies are value positions, so their
 tail expressions do not count as statements—under the default limit of 50, a
 function with exactly 50 statements plus a tail value does not report
 `size.statements`, whereas a 51st statement reports `is 51`. Semicolon-free
-expressions inherit value position only in true value positions (`let`
-initializers, call arguments, `return`, function/closure tail expressions,
+expressions inherit value position only in true value positions (`let`,
+`const` and `static` item initializers—so a closure expression body such as
+`pub const F: fn(bool, bool) -> i32 = |c, d| if c { 1 } else if d { 2 } else { 3 };`
+inherits value position across its branches and does not count them as
+statements, whereas a semicolon-terminated `if` inside a closure block still
+counts—call arguments, `return`, function/closure tail expressions,
 closure expression bodies whose closure is itself in value position such as
 `let _g = |c: bool, d: bool| if c { 1 } else if d { 2 } else { 3 };`, `match`
 arm values inheriting the position of their `match` expression such as a tail

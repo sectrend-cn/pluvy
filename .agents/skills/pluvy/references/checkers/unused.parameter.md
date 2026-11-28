@@ -67,8 +67,10 @@ implementations do not share
 parameter-read evidence across `impl` blocks: each `impl` is checked
 independently, matching rustc's `unused_variables` behavior. Explicit argument
 reads inside macro bodies (`println!("{}", value)`) count, whereas a parameter
-referenced only through an inline format capture (`println!("{value}")`) may
-still be reported as unused; a method called only inside a macro (`p.len()` in
+referenced only through an inline format capture (`println!("{value}")`) or as
+an explicit label in a standard format macro (`println!("{msg}", msg = 1)` when
+not shadowed by a local `macro_rules!`) may still be reported as unused (in
+custom macros, `take!(p = 1)` is an ordinary read rather than a format label); a method called only inside a macro (`p.len()` in
 `println!`) leaves the receiver read resolved but records the member as
 uncertain rather than resolved.
 
