@@ -184,6 +184,115 @@ def test_alias_chain_resolves_in_the_scope_that_declares_each_alias() -> None:
     assert _diagnostics(source) == [("unused.field", 2, 12), ("unused.return", 8, 13)]
 
 
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (
+            "struct B { n: i32 }\ntype Key = B;\n"
+            "mod m { pub struct Key { n: i32 } pub fn f(x: &Key) -> i32 { x.n } }\n",
+            [("unused.field", 1, 12)],
+        ),
+        (
+            "struct B { n: i32 }\nstruct C { n: i32 }\ntype Key = B;\npub fn f() { "
+            "struct Key { n: i32 } fn g(x: &Key) -> i32 { x.n } "
+            "let _ = g(&Key { n: 1 }); }\n",
+            [("unused.field", 1, 12), ("unused.field", 2, 12), ("unused.return", 4, 73)],
+        ),
+    ],
+)
+def test_type_namespace_item_hides_an_outer_alias(source: str, expected: list[Diagnostic]) -> None:
+    """A scope that declares the name as a type decides it, so no outer alias answers."""
+    assert _diagnostics(source) == expected
+
+
+def test_module_body_ignores_the_type_alias_of_the_module_around_it() -> None:
+    """An inline module does not inherit the type aliases of its declaring module."""
+    source = (
+        "struct B { n: i32 }\nstruct C { n: i32 }\ntype Key = B;\n"
+        "mod m { type Key = C; pub fn f(x: &Key) -> i32 { x.n } }\n"
+    )
+    assert _diagnostics(source) == [("unused.field", 1, 12)]
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (
+            "struct S { n: i32 }\nstruct T { n: i32 }\ntype X = S;\ntype Y = X;\n"
+            "pub fn f() { type X = Y; fn g(v: &X) -> i32 { v.n } "
+            "let _ = g(&S { n: 1 }); }\n",
+            [("unused.field", 2, 12), ("unused.return", 5, 61)],
+        ),
+        (
+            "struct S { n: i32 }\nstruct T { n: i32 }\ntype X = S;\ntype Y = X;\n"
+            "pub fn f() { type Z = Y; fn g(v: &Z) -> i32 { v.n } "
+            "let _ = g(&S { n: 1 }); }\n",
+            [("unused.field", 2, 12), ("unused.return", 5, 61)],
+        ),
+        (
+            "struct S { n: i32 }\ntype X = S;\ntype Y = X;\n"
+            "pub fn f() { type X = Y; fn g(v: &X) -> i32 { v.n } "
+            "let _ = g(&S { n: 1 }); }\n",
+            [("unused.return", 4, 61)],
+        ),
+        (
+            "type X = Y;\ntype Y = X;\npub fn f(v: &X) -> i32 { 1 }\n",
+            [("unused.parameter", 3, 10)],
+        ),
+    ],
+)
+def test_alias_chain_stops_by_declaration_identity(source: str, expected: list[Diagnostic]) -> None:
+    """A chain that leaves a block and returns to a root alias still reaches its type."""
+    assert _diagnostics(source) == expected
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (
+            "struct B { n: i32 }\ntype Key = B;\nmod m { pub struct Key { n: i32 } }\n"
+            "fn g(x: &Key) -> i32 { x.n }\npub fn f() { let _ = g(&B { n: 1 }); }\n",
+            [("unused.field", 3, 26), ("unused.return", 5, 22)],
+        ),
+        (
+            "struct B { n: i32 }\ntype Key = B;\npub fn f() { "
+            "struct Key { n: i32 } let v: Key = Key { n: 1 }; let _ = v.n; }\n",
+            [("unused.field", 1, 12)],
+        ),
+    ],
+)
+def test_type_item_shadowing_keeps_its_own_member(source: str, expected: list[Diagnostic]) -> None:
+    """A struct of the scope around the annotation keeps owning the member read."""
+    assert _diagnostics(source) == expected
+
+
+def test_type_alias_lookup_stops_at_an_inline_module_boundary() -> None:
+    """A module body is the last scope a type alias lookup inspects; a block looks outward."""
+    from pluvy.languages.rust.plugin import RustLanguage
+    from pluvy.languages.rust.semantic_syntax import _module_scopes
+    from pluvy.parsing.treesitter import node_text, walk
+
+    content = (
+        "type Key = B;\n"
+        "mod m { pub fn f(x: &Key) -> i32 { x.n } }\n"
+        "pub fn g() { let _v: Key = 1; }\n"
+    )
+    snapshot = Source("Example.rs", content.encode(), Language.RUST)
+    root = RustLanguage().parser.parse(snapshot, Policy()).root
+    annotations = [
+        node
+        for node in walk(root)
+        if node.type == "type_identifier"
+        and node_text(node) == "Key"
+        and node.parent is not None
+        and node.parent.type != "type_item"
+    ]
+    assert [[scope.type for scope in _module_scopes(node)] for node in annotations] == [
+        ["declaration_list"],
+        ["block", "source_file"],
+    ]
+
+
 def test_block_scoped_alias_still_applies_to_its_own_annotation() -> None:
     """A block-scoped alias keeps naming the type its annotation reads."""
     source = (

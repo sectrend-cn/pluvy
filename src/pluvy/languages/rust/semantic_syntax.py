@@ -48,6 +48,7 @@ from pluvy.semantics.results import ResultKind, ResultResolver
 _FUNCTIONS = frozenset({"function_item", "function_signature_item", "closure_expression"})
 _MEMBER_OWNERS = frozenset({"impl_item", "trait_item"})
 _CLASSES = frozenset({"struct_item", "enum_item", "trait_item", "union_item", "mod_item"})
+_NAMESPACE_ITEMS = _CLASSES | {"type_item"}
 _FIELD_OWNERS = frozenset({"struct_item", "union_item"})
 _BLOCK_SCOPES = frozenset(
     {
@@ -208,9 +209,10 @@ class ImportEvidence:
 
 @dataclass(frozen=True)
 class RustTypeAliases:
-    """One snapshot's type aliases, keyed by the scope that declares them."""
+    """One snapshot's type-namespace names, keyed by the scope that declares them."""
 
     scopes: dict[int, dict[str, Node]]
+    declared: dict[int, frozenset[str]]
 
 
 class RustSemanticSyntax(SemanticNodes):
@@ -389,14 +391,14 @@ class RustSemanticSyntax(SemanticNodes):
             aliases = _scoped_aliases(root)
             self._aliases[root.id] = aliases
         scopes = _module_scopes(node)
-        seen: set[str] = set()
+        seen: set[int] = set()
         target: Node | None = None
         current = name
-        while current not in seen:
-            seen.add(current)
-            declared = _alias_in_scope(aliases, scopes, current)
-            if declared is None:
+        while True:
+            declared, decided = _alias_in_scope(aliases, scopes, current)
+            if not decided or declared is None or declared.id in seen:
                 break
+            seen.add(declared.id)
             target = declared
             base = _annotation_base(declared)
             if base is None:
@@ -1050,17 +1052,26 @@ def _declared_alias(declaration: Node, name: str, evidence: ImportEvidence) -> N
 
 
 def _module_scopes(node: Node) -> tuple[Node, ...]:
-    """Collect the item lists that can declare a visible use, innermost first."""
+    """Collect the item lists that can declare a visible name, innermost first.
+
+    A Rust module does not inherit the names of the module that declares it, so the walk
+    ends at the innermost module boundary. A block keeps looking outward.
+    """
     scopes: list[Node] = []
     current: Node | None = node
     while current is not None:
-        if current.type == "block" or current.type == "source_file":
+        if current.type in {"block", "source_file"}:
             scopes.append(current)
-        elif current.type == "declaration_list" and current.parent is not None:
-            if current.parent.type == "mod_item":
-                scopes.append(current)
+        elif current.type == "declaration_list" and _module_body(current):
+            scopes.append(current)
+            return tuple(scopes)
         current = current.parent
     return tuple(scopes)
+
+
+def _module_body(node: Node) -> bool:
+    """Report the item list an inline module declares its own scope with."""
+    return node.parent is not None and node.parent.type == "mod_item"
 
 
 def _path_value(node: Node) -> Node | None:
@@ -1202,35 +1213,52 @@ def _declared_type(root: Node, name: str) -> bool:
 
 
 def _scoped_aliases(root: Node) -> RustTypeAliases:
-    """Collect each scope's type aliases once for every annotation lookup.
+    """Collect each scope's type-namespace names and the aliases among them.
 
     An associated type declared in an ``impl`` or ``trait`` body belongs to that body, so
     it never joins the plain type names of the module around it.
     """
     scopes: dict[int, dict[str, Node]] = {}
+    names: dict[int, set[str]] = {}
+    for node, scope in _type_declarations(root):
+        declared = field(node, "name")
+        if declared is None:
+            continue
+        names.setdefault(scope.id, set()).add(node_text(declared))
+        target = field(node, "type") if node.type == "type_item" else None
+        if target is not None:
+            scopes.setdefault(scope.id, {})[node_text(declared)] = target
+    return RustTypeAliases(scopes, {key: frozenset(value) for key, value in names.items()})
+
+
+def _type_declarations(root: Node) -> tuple[tuple[Node, Node], ...]:
+    """Collect each type-namespace item with the plain scope that declares it."""
+    holders: list[tuple[Node, Node]] = []
     for node in walk(root):
-        if node.type != "type_item":
+        if node.type not in _NAMESPACE_ITEMS:
             continue
-        declared, target = field(node, "name"), field(node, "type")
-        holders = _module_scopes(node)
-        if declared is None or target is None or not holders:
-            continue
-        if node.parent is None or node.parent.id != holders[0].id:
-            continue
-        scopes.setdefault(holders[0].id, {})[node_text(declared)] = target
-    return RustTypeAliases(scopes)
+        scopes = _module_scopes(node)
+        parent = node.parent
+        if scopes and parent is not None and parent.id == scopes[0].id:
+            holders.append((node, scopes[0]))
+    return tuple(holders)
 
 
-def _alias_in_scope(aliases: RustTypeAliases, scopes: tuple[Node, ...], name: str) -> Node | None:
-    """Return the alias a name declares in the innermost scope that declares it."""
-    return next(
-        (
-            aliases.scopes[scope.id][name]
-            for scope in scopes
-            if name in aliases.scopes.get(scope.id, {})
-        ),
-        None,
-    )
+def _alias_in_scope(
+    aliases: RustTypeAliases, scopes: tuple[Node, ...], name: str
+) -> tuple[Node | None, bool]:
+    """Return the alias one scope declares and whether a scope already decided the name.
+
+    A scope that declares the name in any type namespace decides it: only its own alias
+    may answer, and an outer alias of the same name stays hidden.
+    """
+    for scope in scopes:
+        declared = aliases.scopes.get(scope.id, {})
+        if name in declared:
+            return declared[name], True
+        if name in aliases.declared.get(scope.id, frozenset()):
+            return None, True
+    return None, False
 
 
 def _annotation_base(annotation: Node | None) -> Node | None:
