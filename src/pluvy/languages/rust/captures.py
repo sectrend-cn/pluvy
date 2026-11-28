@@ -5,10 +5,11 @@ from tree_sitter import Node
 from pluvy.languages.rust.bindings import _visible_binding
 from pluvy.languages.rust.imports import COMMENTS
 from pluvy.languages.rust.patterns import _CONTAINERS as _PATTERN_CONTAINERS
-from pluvy.parsing.treesitter import field, node_text
+from pluvy.parsing.treesitter import field, node_text, walk
 
 FORMATS = frozenset({"string_literal", "raw_string_literal"})
 PRINT_MACROS = frozenset({"println", "print", "eprintln", "eprint"})
+FORMAT_MACROS = PRINT_MACROS | frozenset({"format", "format_args"})
 DELIMITERS = frozenset({"(", ")", "[", "]", "{", "}"})
 _FUNCTIONS = frozenset({"function_item", "closure_expression"})
 _BINDING_OWNERS = frozenset(
@@ -82,7 +83,25 @@ def _captures_name(invocation: Node, name: str) -> bool:
     """Report an exact inline capture of the name that no named argument overrides."""
     if name not in _capture_names(_format_string(invocation)):
         return False
-    return name not in _named_arguments(invocation)
+    return not _format_macro(invocation) or name not in _named_arguments(invocation)
+
+
+def _format_macro(invocation: Node) -> bool:
+    """Report a standard format macro, since only it reads ``name = value`` labels."""
+    name = _macro_name(invocation)
+    return name in FORMAT_MACROS and not _redefined(_tree_root(invocation), name)
+
+
+def _redefined(root: Node, name: str) -> bool:
+    """Report a local macro_rules item that replaces a standard format macro."""
+    return any(
+        node.type == "macro_definition" and _defined_name(node) == name for node in walk(root)
+    )
+
+
+def _defined_name(node: Node) -> str:
+    declared = field(node, "name")
+    return node_text(declared) if declared is not None else ""
 
 
 def _named_arguments(invocation: Node) -> frozenset[str]:
@@ -91,11 +110,16 @@ def _named_arguments(invocation: Node) -> frozenset[str]:
     if tree is None:
         return frozenset()
     return frozenset(
-        node_text(name)
+        _format_name(name)
         for group in _token_groups(tree)
         for name, _ in (_named_argument(group),)
         if name is not None
     )
+
+
+def _format_name(node: Node) -> str:
+    """Read a format argument name without the raw-identifier prefix Rust allows."""
+    return node_text(node).removeprefix("r#")
 
 
 def _named_argument(group: tuple[Node, ...]) -> tuple[Node | None, tuple[Node, ...]]:
@@ -115,7 +139,7 @@ def _argument_name_token(node: Node) -> bool:
     tree = node.parent
     if tree is None or tree.type != "token_tree" or tree.parent is None:
         return False
-    if tree.parent.type != "macro_invocation":
+    if tree.parent.type != "macro_invocation" or not _format_macro(tree.parent):
         return False
     return any(
         name is not None and name.id == node.id

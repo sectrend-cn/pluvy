@@ -252,6 +252,13 @@ def test_unapproved_call_shapes_stay_an_internal_use(argument: str) -> None:
 
 _UNWRAPPED_ENCODER = "let p = serde_json::to_string(&1).unwrap();"
 _RESULT_HEADER = "pub fn go() -> Result<(), serde_json::Error> {"
+_LABELLED_MACRO = "macro_rules! take { ($v:ident = $e:expr) => { drop(&$v) }; }\n"
+_SHADOWED_PRINT_MACRO = "macro_rules! print { ($v:ident = $e:expr) => { drop(&$v) }; }\n"
+_PAYLOAD_MACROS = (
+    _LABELLED_MACRO
+    + 'macro_rules! wrap { ($a:expr) => { println!("{}", $a) }; }\n'
+    + "macro_rules! m { ($($t:tt)*) => { println!($($t)*) }; }\n"
+)
 
 
 @pytest.mark.parametrize(
@@ -334,6 +341,66 @@ def test_named_try_argument_read_positionally_stays_transparent() -> None:
     """A positional placeholder keeps a named argument whose payload carries a try suffix."""
     source = f'{_RESULT_HEADER} {_SERIALIZER_RESULT} println!("{{}}", msg=p.unwrap()?); Ok(()) }}'
     assert _diagnostics(source) == []
+
+
+@pytest.mark.parametrize("body", ["take!(p = 1);", "take!(p = 1); let _ = p;"])
+def test_custom_macro_equality_reads_the_bound_name(body: str) -> None:
+    """Only a standard format macro reads ``name = value`` as a format label."""
+    assert _diagnostics(f"{_LABELLED_MACRO}pub fn f(p: String) {{ {body} }}") == []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        f'{_ENCODER} take!(p = 1); println!("{{}}", p);',
+        f"{_ENCODER} take!(p = 1);",
+        f"{_ENCODER} wrap!(p);",
+        f'{_ENCODER} m!("{{}}", p);',
+    ],
+)
+def test_custom_macro_payload_stays_an_internal_use(body: str) -> None:
+    """A payload handed to a non-format macro remains an internal use of the encoder."""
+    source = f"{_PAYLOAD_MACROS}pub fn f() {{ {body} }}"
+    assert _diagnostics(source) == [(_INTERNAL_USE, 4, 22)]
+
+
+def test_redefined_print_macro_reads_its_equality_as_a_plain_name() -> None:
+    """A local macro_rules item replacing a print macro drops the format-label reading."""
+    source = (
+        f'{_SHADOWED_PRINT_MACRO}pub fn f() {{ {_ENCODER} print!(p = 1); println!("{{}}", p); }}'
+    )
+    assert _diagnostics(source) == [(_INTERNAL_USE, 2, 22)]
+
+
+def test_parameter_named_like_a_format_label_stays_unread() -> None:
+    """A format label is not a read, so a same-named parameter stays unused."""
+    source = (
+        'pub fn go(msg: i32) { let p = serde_json::to_string(&1); println!("{}", msg=p.unwrap()); }'
+    )
+    assert _diagnostics(source) == [("unused.parameter", 1, 11)]
+
+
+def test_raw_identifier_name_matches_the_plain_capture() -> None:
+    """A named argument written as a raw identifier still fills its capture."""
+    source = (
+        'pub fn go() { let p = serde_json::to_string(&1); println!("{msg}", r#msg=p.unwrap()); }'
+    )
+    assert _diagnostics(source) == []
+
+
+def test_raw_identifier_named_argument_overrides_the_capture() -> None:
+    """A raw-identifier label supplies the placeholder, so the binding stays unused there."""
+    source = (
+        f'pub fn f() {{ {_UNWRAPPED_ENCODER} let _ = format!("{{p}}", r#p=1); '
+        'println!("{}", p); }'
+    )
+    assert _diagnostics(source) == []
+
+
+def test_raw_identifier_label_leaves_a_single_capture_unread() -> None:
+    """Without another read the encoder result stays an internal use."""
+    source = f'pub fn f() {{ {_UNWRAPPED_ENCODER} let _ = format!("{{p}}", r#p=1); }}'
+    assert _diagnostics(source) == [(_INTERNAL_USE, 1, 22)]
 
 
 @pytest.mark.parametrize(

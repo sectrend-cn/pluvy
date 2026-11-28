@@ -5,6 +5,7 @@ from collections.abc import Sequence
 from tree_sitter import Node
 
 from pluvy.languages.encoding_syntax import GrammarEncoding
+from pluvy.languages.rust.captures import PRINT_MACROS as _MACROS
 from pluvy.languages.rust.captures import (
     _capture_names,
     _enclosing_function,
@@ -17,6 +18,12 @@ from pluvy.languages.rust.captures import (
 from pluvy.languages.rust.captures import (
     _captures_name as _captures_value,
 )
+from pluvy.languages.rust.captures import (
+    _format_name as _argument_name,
+)
+from pluvy.languages.rust.captures import (
+    _redefined as _macro_redefined,
+)
 from pluvy.languages.rust.imports import COMMENTS
 from pluvy.languages.rust.paths import (
     TRANSPARENT_CALLS as _TRANSPARENT_CALLS,
@@ -27,7 +34,7 @@ from pluvy.languages.rust.paths import (
     _qualified_path,
     _transparent_call,
 )
-from pluvy.parsing.treesitter import field, node_text, walk
+from pluvy.parsing.treesitter import field, node_text
 from pluvy.semantics.aliases import QualifiedNames
 from pluvy.semantics.index import SemanticIndex
 from pluvy.semantics.model import ParameterSlot, Symbol
@@ -43,7 +50,6 @@ _WRAPPERS = frozenset(
 )
 _FORMATS = frozenset({"string_literal", "raw_string_literal"})
 _COMMENTS = COMMENTS
-_MACROS = frozenset({"println", "print", "eprintln", "eprint"})
 _WRITE_METHODS = frozenset({"write", "write_all"})
 _STREAMS = frozenset(
     {f"std::io::{stream}(){lock}" for stream in ("stdout", "stderr") for lock in ("", ".lock()")}
@@ -248,7 +254,7 @@ class RustEncodingSyntax(GrammarEncoding):
 
     def _print_macro(self, name: str, index: SemanticIndex) -> bool:
         """Require an unshadowed print macro, since a local macro_rules item replaces it."""
-        return name in _MACROS and not _redefined(index.context.root, name)
+        return name in _MACROS and not _macro_redefined(index.context.root, name)
 
     def _tree(self, invocation: Node | None) -> Node | None:
         if invocation is None or invocation.type != "macro_invocation":
@@ -308,18 +314,6 @@ def _format_group(group: tuple[Node, ...], print_macro: bool) -> bool:
     if not all(child.type in _FORMATS for child in group):
         return False
     return print_macro or any("{" in node_text(child) for child in group)
-
-
-def _redefined(root: Node, name: str) -> bool:
-    """Report a local macro_rules item that replaces a standard print macro."""
-    return any(
-        node.type == "macro_definition" and _defined_name(node) == name for node in walk(root)
-    )
-
-
-def _defined_name(node: Node) -> str:
-    declared = field(node, "name")
-    return node_text(declared) if declared is not None else ""
 
 
 _IGNORED_TOKENS = _COMMENTS | {"mutable_specifier"}
@@ -406,8 +400,9 @@ def _named_group(group: tuple[Node, ...], value: Node, literal: str, position: i
     name, payload = _named_argument(group)
     if name is None:
         return False
-    used = node_text(name) in _capture_names(literal) or position in _positional_arguments(literal)
-    return used and _direct_group(payload, value)
+    captured = _argument_name(name) in _capture_names(literal)
+    positional = position in _positional_arguments(literal)
+    return (captured or positional) and _direct_group(payload, value)
 
 
 def _transparent_to(node: Node, value: Node) -> bool:
