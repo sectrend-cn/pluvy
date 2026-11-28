@@ -675,6 +675,75 @@ def test_let_else_keeps_its_own_regions(source: str, expected: list[Diagnostic])
     assert _diagnostics(source) == expected
 
 
+_INHERENT_K = "struct S;\nimpl S { fn k() {} fn m(&self) { k(); } }\n"
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (
+            "fn k() -> i32 { 1 }\n" + _INHERENT_K,
+            [
+                ("unused.function", 3, 13),
+                ("unused.function", 3, 23),
+                ("unused.return", 3, 34),
+            ],
+        ),
+        (
+            "fn h() -> i32 { 1 }\nuse crate::h as k;\n" + _INHERENT_K,
+            [
+                ("unused.function", 4, 13),
+                ("unused.function", 4, 23),
+                ("unused.return", 4, 34),
+            ],
+        ),
+    ],
+)
+def test_associated_function_never_answers_a_bare_call(
+    source: str, expected: list[Diagnostic]
+) -> None:
+    """A method body's bare call reaches the module value, never its type's member."""
+    assert _diagnostics(source) == expected
+
+
+def test_trait_impl_method_never_answers_a_bare_call() -> None:
+    """A bare call in a trait impl method reaches the module function, not the member."""
+    source = (
+        "fn k() -> i32 { 1 }\ntrait T { fn k(); }\nstruct S;\n"
+        "impl T for S { fn k() {} fn m(&self) { k(); } }\n"
+    )
+    assert _diagnostics(source) == [("unused.return", 4, 40)]
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (
+            "fn k() -> i32 { 1 }\nstruct S;\nimpl S { fn m(&self) { k(); } }\n",
+            [("unused.function", 3, 13), ("unused.return", 3, 24)],
+        ),
+        (
+            "fn k() -> i32 { 1 }\nstruct S;\n"
+            "impl S { fn k() -> i32 { 2 } fn m(&self) { Self::k(); } }\n",
+            [
+                ("unused.function", 1, 4),
+                ("unused.function", 3, 33),
+                ("unused.return", 3, 44),
+            ],
+        ),
+        (
+            "fn k() -> i32 { 1 }\nstruct S;\nimpl S { fn k() {} }\npub fn n() { k(); }\n",
+            [("unused.function", 3, 13), ("unused.return", 4, 14)],
+        ),
+    ],
+)
+def test_associated_function_keeps_its_own_call_paths(
+    source: str, expected: list[Diagnostic]
+) -> None:
+    """An absent member keeps the module value, and a qualified path keeps the member."""
+    assert _diagnostics(source) == expected
+
+
 @pytest.mark.parametrize(
     "argument",
     [

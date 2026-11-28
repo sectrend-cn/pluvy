@@ -21,6 +21,7 @@ _HOISTED = frozenset(
     }
 )
 _TYPE_ONLY = frozenset({"trait_item", "type_item", "union_item", "mod_item"})
+_MEMBER_OWNERS = frozenset({"impl_item", "trait_item"})
 
 
 def _visible_binding(node: Node, name: str, values: ImportValues) -> Node | None:
@@ -140,15 +141,39 @@ def _item_binding(scope: Node, point: Node, name: str, values: ImportValues) -> 
     """
     item: Node | None = None
     local: Node | None = None
-    for child in scope.named_children:
-        if child.type in _HOISTED or _constructor(child):
-            if _named(child, name) or _imports_name(child, name, values):
-                item = child
+    for child in _bindable_items(scope):
+        if child.type in _DECLARATIONS:
+            local = _visible_local(child, point, name) or local
             continue
-        if child.type in _DECLARATIONS and child.end_byte <= point.start_byte:
-            if _binds(field(child, "pattern"), name):
-                local = child
+        item = _visible_item(child, name, values) or item
     return local or item
+
+
+def _bindable_items(scope: Node) -> tuple[Node, ...]:
+    """Collect the item-list children that can bind a value name.
+
+    A type's member list contributes no bare names, because an associated function is
+    reachable only through its own type.
+    """
+    if not _member_list(scope):
+        return tuple(scope.named_children)
+    return tuple(child for child in scope.named_children if child.type != "function_item")
+
+
+def _visible_local(child: Node, point: Node, name: str) -> Node | None:
+    """Report a let declaration that has finished binding the name at this point."""
+    if child.end_byte > point.start_byte:
+        return None
+    return child if _binds(field(child, "pattern"), name) else None
+
+
+def _visible_item(child: Node, name: str, values: ImportValues) -> Node | None:
+    """Report a hoisted item that declares the value name in this item list."""
+    if child.type not in _HOISTED and not _constructor(child):
+        return None
+    if _named(child, name) or _imports_name(child, name, values):
+        return child
+    return None
 
 
 def _within(container: Node, node: Node) -> bool:
@@ -169,6 +194,12 @@ def _value_entry(declaration: Node, entry: UseEntry) -> bool:
     if target is None or target.parent is None:
         return True
     return not _type_only(target.parent)
+
+
+def _member_list(scope: Node) -> bool:
+    """Report a type's member list, whose functions only its own type can reach by name."""
+    owner = scope.parent
+    return scope.type == "declaration_list" and owner is not None and owner.type in _MEMBER_OWNERS
 
 
 def _constructor(node: Node) -> bool:
