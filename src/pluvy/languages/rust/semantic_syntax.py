@@ -675,25 +675,24 @@ def _local_identity(module: str, local: frozenset[str], own: str) -> str:
 
 
 def _configured_roots(context: TreeContext) -> tuple[tuple[str, Node], ...]:
-    """Yield every configured crate root once, bound at the file's own scope."""
+    """Bind every configured crate root once per external use site."""
     configured = {module for module in context.policy.third_party_modules if "::" not in module}
-    occurrences = _root_occurrences(context.root) & configured
-    return tuple((name, context.root) for name in sorted(occurrences))
+    if not configured:
+        return ()
+    sites = (
+        (node_text(node), node)
+        for node in walk(context.root)
+        if node.type == "identifier"
+        and _qualified_root(node)
+        and node_text(node) in configured
+        and _root_external(node)
+    )
+    return tuple(sorted(sites, key=lambda site: (site[0], site[1].start_byte)))
 
 
-def _root_occurrences(root: Node) -> frozenset[str]:
-    """Collect the crate roots this file spells, skipping locally shadowed ones."""
-    found: set[str] = set()
-    for node in walk(root):
-        if node.type != "identifier" or not _qualified_root(node):
-            continue
-        name = node_text(node)
-        if name in found:
-            continue
-        if not _root_absolute(node) and name in _scope_modules(node):
-            continue
-        found.add(name)
-    return frozenset(found)
+def _root_external(node: Node) -> bool:
+    """Report a crate root that names an external crate at this site."""
+    return _root_absolute(node) or node_text(node) not in _scope_modules(node)
 
 
 def _root_absolute(node: Node) -> bool:

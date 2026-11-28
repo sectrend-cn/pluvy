@@ -13,8 +13,11 @@ _RUST_SUFFIX = ".rs"
 _recovered: list[tuple[str, bytes]] = []
 
 
+_RECOVERY_TEST = "tests/test_rust.py::test_rust_recovered_syntax_warns_and_keeps_type_findings"
+
+
 @pytest.fixture(scope="session", autouse=True)
-def _rust_parse_guard() -> Iterator[None]:
+def _rust_parse_guard(request: pytest.FixtureRequest) -> Iterator[None]:
     """Record every recovered Rust parse and fail the session on an unintended one."""
     original = treesitter.TreeParser.tree
 
@@ -34,4 +37,5 @@ def _rust_parse_guard() -> Iterator[None]:
         (path, content) for path, content in recovered if _RECOVERED_TEST not in content
     )
     assert not unexpected, tuple((path, content[:120]) for path, content in unexpected)
-    assert recovered, "the recovery test must still exercise a recovered parse"
+    if any(item.nodeid == _RECOVERY_TEST for item in request.session.items):
+        assert recovered, "the recovery test must still exercise a recovered parse"

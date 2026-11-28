@@ -1828,3 +1828,113 @@ def test_rust_snapshots_cache_import_expansion_and_release_it(
     del contexts, evidence
     gc.collect()
     assert all(reference() is None for reference in references)
+
+
+_LOCAL_SERDE = "mod serde_json { pub fn to_string<T>(_value: &T) -> String { String::new() } }\n"
+
+
+@pytest.mark.parametrize(
+    ("preamble", "body"),
+    [
+        (
+            "mod a { mod serde_json { pub fn to_string<T>(_value: &T) -> String { "
+            "String::new() } } }\nuse serde_json::to_string;\n",
+            "struct U;\npub fn run(value: &U) { let _encoded = to_string(&value); }\n",
+        ),
+        (
+            "mod a { mod serde_json { pub fn to_string<T>(_value: &T) -> String { "
+            "String::new() } } }\n",
+            "struct U;\npub fn run(value: &U) { let _encoded = serde_json::to_string(&value); }\n",
+        ),
+        (
+            "mod a { mod serde_json { pub fn to_string<T>(_value: &T) -> String { "
+            "String::new() } } }\nuse serde_json as sj;\n",
+            "struct U;\npub fn run(value: &U) { let _encoded = sj::to_string(&value); }\n",
+        ),
+        (
+            "mod a { mod serde_json { pub fn to_string<T>(_value: &T) -> String { "
+            "String::new() } } }\n",
+            "struct U;\npub fn run(value: &U) { "
+            "let _encoded = serde_json :: to_string(&value); }\n",
+        ),
+        (
+            "mod a { mod serde_json { pub fn to_string<T>(_value: &T) -> String { "
+            "String::new() } } }\n",
+            "mod b { use serde_json::to_string; pub fn run(value: &U) { "
+            "let _encoded = to_string(&value); } }\nstruct U;\n",
+        ),
+    ],
+)
+def test_rust_nested_modules_do_not_shadow_root_paths(preamble: str, body: str) -> None:
+    findings = _rules(preamble + body, Policy(), "type.broad")
+    assert len(findings) == 1
+
+
+def test_rust_same_module_declarations_shadow_external_crates() -> None:
+    assert (
+        _rules(
+            _LOCAL_SERDE + "use serde_json::to_string;\nstruct U;\n"
+            "pub fn run(value: &U) { let _encoded = to_string(&value); }\n",
+            Policy(),
+            "type.broad",
+        )
+        == []
+    )
+    assert (
+        _rules(
+            _LOCAL_SERDE + "struct U;\n"
+            "pub fn run(value: &U) { let _encoded = serde_json::to_string(&value); }\n",
+            Policy(),
+            "type.broad",
+        )
+        == []
+    )
+    nested_scope = (
+        "mod a { " + _LOCAL_SERDE + "use serde_json::to_string; "
+        "pub fn run(value: &U) { let _encoded = to_string(&value); } }\nstruct U;\n"
+    )
+    assert _rules(nested_scope, Policy(), "type.broad") == []
+
+
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        (
+            "mod vendor_api { pub struct Client; "
+            "impl Client { pub fn fetch() -> String { String::new() } } }\n"
+            "pub fn run() -> String { ::vendor_api::Client::fetch() }\n",
+            [(2, 26)],
+        ),
+        (
+            "mod a { mod vendor_api { pub struct Client; "
+            "impl Client { pub fn fetch() -> String { String::new() } } } }\n"
+            "pub fn run() -> String { ::vendor_api::Client::fetch() }\n",
+            [(2, 26)],
+        ),
+    ],
+)
+def test_rust_leading_absolute_paths_bypass_local_modules(
+    content: str, expected: list[tuple[int, int]]
+) -> None:
+    findings = _rules(content, _configured("vendor_api"), "type.boundary")
+    assert [(f.line, f.column) for f in findings] == expected
+
+
+def test_rust_local_module_still_shadows_the_relative_crate_path() -> None:
+    content = (
+        "mod vendor_api { pub struct Client; "
+        "impl Client { pub fn fetch() -> String { String::new() } } }\n"
+        "pub fn run() -> String { vendor_api::Client::fetch() }\n"
+    )
+    assert _rules(content, _configured("vendor_api"), "type.boundary") == []
+
+
+def test_rust_local_and_absolute_paths_keep_their_own_receiver() -> None:
+    content = (
+        "mod vendor_api { pub struct Client; "
+        "impl Client { pub fn fetch() -> String { String::new() } } }\n"
+        "pub fn local() -> String { vendor_api::Client::fetch() }\n"
+        "pub fn external() -> String { ::vendor_api::Client::fetch() }\n"
+    )
+    findings = _rules(content, _configured("vendor_api"), "type.boundary")
+    assert [(f.line, f.column) for f in findings] == [(3, 31)]
