@@ -23,6 +23,7 @@ class SemanticIndex:
         self.peer_symbols: dict[str, Symbol] = {}
         self.unresolved_reads: set[str] = set()
         self.attached_members: dict[int, Symbol] = {}
+        self._binding_scopes: dict[int, int] = {}
         self._declare(context.root, 0)
         self._imports()
         self._receivers()
@@ -96,17 +97,43 @@ class SemanticIndex:
         return symbol
 
     def _declare(self, node: Node, scope: int) -> None:
+        scope = self._binding_scopes.get(node.id, scope)
         self.locations[node.id] = scope
+        own = scope
         if self.syntax.class_name(node) is not None:
-            scope = self._class(node, scope)
+            own = self._class(node, scope)
         elif self.syntax.function(node):
-            scope = self._function(node, scope)
+            own = self._function(node, scope)
         elif self.syntax.block_scope(node):
             self.scopes.append(Scope(node, scope))
-            scope = len(self.scopes) - 1
+            own = len(self.scopes) - 1
+        if own != scope:
+            for exterior in self.syntax.scope_exterior(node):
+                self._binding_scopes[exterior.id] = scope
+        current = own
         for child in node.named_children:
-            self._declare(child, scope)
-        self._fields(node, scope)
+            if self.syntax.sequential_scope(child):
+                following = self._following(child, current)
+                self._declare(child, current)
+                current = following
+                continue
+            self._declare(child, own if self.syntax.hoisted(child) else current)
+        self._fields(node, own)
+
+    def _following(self, statement: Node, scope: int) -> int:
+        """Open the scope that a sequential binding statement's names govern."""
+        self.scopes.append(Scope(statement, scope))
+        region = len(self.scopes) - 1
+        target, _ = self.syntax.assignment(statement)
+        for name in self._leaves(target) if target is not None else ():
+            self._binding_scopes[name.id] = region
+        return region
+
+    def _leaves(self, target: Node) -> tuple[Node, ...]:
+        targets = self.syntax.assignment_targets(target)
+        if targets == (target,):
+            return targets
+        return tuple(leaf for child in targets for leaf in self._leaves(child))
 
     def _fields(self, node: Node, scope: int) -> None:
         for name in self.syntax.field_names(node):
@@ -128,7 +155,8 @@ class SemanticIndex:
     def _function(self, node: Node, scope: int) -> int:
         name = self.syntax.function_name(node)
         if name is not None:
-            symbol = self._bind(name, "function", scope, self.syntax.static_member(node))
+            named = self._binding_scopes.get(name.id, scope)
+            symbol = self._bind(name, "function", named, self.syntax.static_member(node))
             symbol.value = node
             symbol.annotation = self.syntax.result_annotation(node)
             symbol.annotation_text = (

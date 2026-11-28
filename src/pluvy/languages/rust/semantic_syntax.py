@@ -259,7 +259,34 @@ class RustSemanticSyntax(SemanticNodes):
         parent = node.parent
         if node.type == "declaration_list" and parent is not None and parent.type == "mod_item":
             return False
+        if node.type == "if_expression":
+            return _first_let(field(node, "condition")) is not None
         return super().block_scope(node)
+
+    def sequential_scope(self, node: Node) -> bool:
+        """A `let` binds only for the code evaluated after its own value."""
+        parent = node.parent
+        if parent is None:
+            return False
+        return (node.type == "let_declaration" and parent.type == "block") or node.type in {
+            "let_condition"
+        }
+
+    def hoisted(self, node: Node) -> bool:
+        """Items stay visible to the whole block even inside a sequential scope."""
+        return node.type in _ITEMS or node.type in {"const_item", "static_item"}
+
+    def scope_exterior(self, node: Node) -> tuple[Node, ...]:
+        """Evaluate loop values and let-chain values before their bindings exist."""
+        if node.type == "for_expression":
+            value = field(node, "value")
+            return (value,) if value is not None else ()
+        if node.type in {"if_expression", "while_expression"}:
+            condition = _first_let(field(node, "condition"))
+            value = field(condition, "value") if condition is not None else None
+            alternative = field(node, "alternative")
+            return tuple(part for part in (value, alternative) if part is not None)
+        return ()
 
     def implicit_use(self, name: str) -> bool:
         return name.startswith("_") or super().implicit_use(name)
@@ -1116,3 +1143,17 @@ def _contract_member(node: Node) -> bool:
         or owner.type == "trait_item"
         or (owner.type == "impl_item" and field(owner, "trait") is not None)
     )
+
+
+def _first_let(condition: Node | None) -> Node | None:
+    """Return the first let condition whose value is evaluated outside its bindings."""
+    if condition is None:
+        return None
+    if condition.type == "let_condition":
+        return condition
+    if condition.type == "let_chain":
+        return next(
+            (child for child in condition.named_children if child.type == "let_condition"),
+            None,
+        )
+    return None

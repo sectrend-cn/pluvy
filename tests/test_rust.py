@@ -2041,45 +2041,56 @@ def test_rust_local_value_type_is_not_the_erased_json_value(annotation: str) -> 
     assert [(f.line, f.column) for f in _rules(external, policy, "type.boundary")] == [(4, 35)]
 
 
-def test_rust_same_function_mixed_paths_remain_a_documented_limitation() -> None:
+_MIXED_PATH_LOCAL = (
+    "mod vendor_api { pub struct Client; "
+    "impl Client { pub fn fetch() -> String { String::new() } } }\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        (
+            "let local = vendor_api::Client::fetch(); "
+            "let abs = ::vendor_api::Client::fetch(); (local, abs)",
+            [(2, 83)],
+        ),
+        (
+            "(vendor_api::Client::fetch(), ::vendor_api::Client::fetch())",
+            [(2, 39), (2, 68)],
+        ),
+        (
+            "let abs = ::vendor_api::Client::fetch(); "
+            "let local = vendor_api::Client::fetch(); (local, abs)",
+            [(2, 42), (2, 83)],
+        ),
+    ],
+)
+def test_rust_same_function_mixed_paths_remain_a_documented_limitation(
+    body: str, expected: list[tuple[int, int]]
+) -> None:
     """Pin the mixed relative and absolute path limitation of type.boundary.md.
 
-    A leading :: site of a configured crate root binds that crate name in the
-    enclosing function, so a relative path to a same-named local `mod` inside the
-    same function is conservatively classified as external too. Cross function
-    use stays accurate; the single-form cases are covered by
+    A configured crate root binds its crate name at the leading :: site and only
+    for the statements after it, so a relative path to a same-named local `mod`
+    written after that site, or inside the same expression, is still classified
+    as external. The single-form cases are covered by
     test_rust_local_module_still_shadows_the_relative_crate_path and
     test_rust_local_and_absolute_paths_keep_their_own_receiver.
     """
-    local = (
-        "mod vendor_api { pub struct Client; "
-        "impl Client { pub fn fetch() -> String { String::new() } } }\n"
-    )
-    mixed = local + (
-        "pub fn mixed() -> (String, String) { "
-        "(vendor_api::Client::fetch(), ::vendor_api::Client::fetch()) }\n"
-    )
-    assert [
-        (f.rule, f.line, f.column)
-        for f in _rules(mixed, _configured("vendor_api"), "type.boundary")
-    ] == [("type.boundary", 2, 39), ("type.boundary", 2, 68)]
-    bound = local + (
-        "pub fn mixed() -> (String, String) { "
-        "let local = vendor_api::Client::fetch(); "
-        "let abs = ::vendor_api::Client::fetch(); (local, abs) }\n"
-    )
-    assert [
-        (f.rule, f.line, f.column)
-        for f in _rules(bound, _configured("vendor_api"), "type.boundary")
-    ] == [("type.boundary", 2, 42), ("type.boundary", 2, 83)]
-    across = local + (
+    content = _MIXED_PATH_LOCAL + ("pub fn mixed() -> (String, String) { " + body + " }\n")
+    findings = _rules(content, _configured("vendor_api"), "type.boundary")
+    assert [(f.line, f.column) for f in findings] == expected
+
+
+def test_rust_cross_function_mixed_paths_stay_accurate() -> None:
+    """A relative path in another function is never joined to an external crate."""
+    content = _MIXED_PATH_LOCAL + (
         "pub fn f() -> String { vendor_api::Client::fetch() }\n"
         "pub fn g() -> String { ::vendor_api::Client::fetch() }\n"
     )
-    assert [
-        (f.rule, f.line, f.column)
-        for f in _rules(across, _configured("vendor_api"), "type.boundary")
-    ] == [("type.boundary", 3, 24)]
+    findings = _rules(content, _configured("vendor_api"), "type.boundary")
+    assert [(f.line, f.column) for f in findings] == [(3, 24)]
 
 
 @pytest.mark.parametrize(
@@ -2372,3 +2383,58 @@ def test_rust_local_and_absolute_paths_keep_their_own_receiver() -> None:
     )
     findings = _rules(content, _configured("vendor_api"), "type.boundary")
     assert [(f.line, f.column) for f in findings] == [(3, 31)]
+
+
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        (
+            "pub fn f(x: i32) { let x = 5; let _v = x; }\n",
+            [("unused.parameter", 1, 10)],
+        ),
+        (
+            "pub fn f(x: Option<i32>, d: i32) { if let Some(x) = Some(d) { let _v = x; } }\n",
+            [("unused.parameter", 1, 10)],
+        ),
+        (
+            "pub fn f(x: Option<i32>, d: Option<i32>) { "
+            "let Some(x) = d else { return; }; let _v = x; }\n",
+            [("unused.parameter", 1, 10)],
+        ),
+        ("pub fn f(x: i32) { let x = x + 1; let _v = x; }\n", []),
+        ("pub fn f(x: Option<i32>) { if let Some(x) = x { let _v = x; } }\n", []),
+        (
+            "pub fn f(x: Option<i32>) { match x { Some(x) => { let _v = x; } None => {} } }\n",
+            [],
+        ),
+        ("pub fn f(x: [i32; 1]) { for x in x { let _v = x; } }\n", []),
+        (
+            "pub fn f(mut x: Option<i32>) { while let Some(x) = x { let _v = x; } }\n",
+            [],
+        ),
+        (
+            "pub fn run(u: u32) -> Result<(), String> { "
+            "let s = serde_json::to_string(&u).unwrap(); "
+            'let s = s; println!("{s}"); Ok(()) }\n',
+            [],
+        ),
+        ("pub fn run() { let g = || 1; let g = || g() + 1; let _v = g(); }\n", []),
+        (
+            "pub fn run() { let g = || 1; let h = || g() + 1; "
+            "let g = || 2; let _v = (h(), g()); }\n",
+            [],
+        ),
+        ("pub fn run() { let _v = helper(); fn helper() -> i32 { 1 } }\n", []),
+        ("pub fn run() { let _v = LIMIT; const LIMIT: i32 = 1; }\n", []),
+        (
+            "pub fn f(x: Option<i32>, y: Option<i32>) { "
+            "if let Some(x) = x && let Some(y) = y { let _v = (x, y); } }\n",
+            [],
+        ),
+    ],
+)
+def test_rust_sequential_bindings_follow_evaluation_order(
+    content: str, expected: list[tuple[str, int, int]]
+) -> None:
+    """A rebinding governs later code only; earlier values and items still resolve."""
+    assert [(f.rule, f.line, f.column) for f in _check(content)] == expected

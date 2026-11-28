@@ -70,6 +70,18 @@ class SemanticNodes(ABC):
             and not self.function(node.parent)
         )
 
+    def sequential_scope(self, node: Node) -> bool:
+        """Bindings stay visible to the whole enclosing scope by default."""
+        return False
+
+    def scope_exterior(self, node: Node) -> tuple[Node, ...]:
+        """A scope's descendants are evaluated inside that scope by default."""
+        return ()
+
+    def hoisted(self, node: Node) -> bool:
+        """Without sequential scopes every declaration already binds in its owner."""
+        return False
+
     def field_names(self, node: Node) -> tuple[Node, ...]:
         if node.type not in self.fields:
             return ()
