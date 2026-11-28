@@ -4,7 +4,7 @@ import pytest
 
 from pluvy.diagnostics import Finding
 from pluvy.engine import check
-from pluvy.policy.models import Policy
+from pluvy.policy.models import Checkers, FunctionSizeOptions, Policy
 from pluvy.source import Language, Source
 
 Diagnostic = tuple[str, int, int]
@@ -206,3 +206,100 @@ def test_associated_type_does_not_enter_the_module_type_names() -> None:
         "pub fn f(x: &A, y: &B) -> i32 { x.n + y.n }\n"
     )
     assert _diagnostics(source) == []
+
+
+_INTERNAL_USE = "type.broad"
+
+
+def _encoder_binding(body: str, tail: str) -> str:
+    return f"pub fn go() {{\n    {_ENCODER}\n    {body}\n    {tail}\n}}\n"
+
+
+@pytest.mark.parametrize(
+    "argument",
+    ['println!("{:?}", p..);', 'println!("{msg:?}", msg=p..);'],
+)
+def test_range_argument_stays_an_internal_use(argument: str) -> None:
+    """A range built from the payload is derived data, not the payload reaching output."""
+    source = _encoder_binding(argument, 'println!("{}", p);')
+    assert _diagnostics(source) == [(_INTERNAL_USE, 2, 13)]
+
+
+@pytest.mark.parametrize(
+    "argument",
+    [
+        'println!("{}", p.unwrap());',
+        'println!("{msg}", msg=p.unwrap());',
+        'println!("{msg}", msg=p.expect("reason"));',
+    ],
+)
+def test_named_and_positional_calls_stay_transparent_arguments(argument: str) -> None:
+    """Both argument forms follow a proven unwrap or expect call to the output."""
+    source = f"pub fn go() {{\n    let p = serde_json::to_string(&1);\n    {argument}\n}}\n"
+    assert _diagnostics(source) == []
+
+
+@pytest.mark.parametrize(
+    "argument",
+    ['println!("{}", p.unwrap(1));', 'println!("{msg}", msg=p.expect());'],
+)
+def test_unapproved_call_shapes_stay_an_internal_use(argument: str) -> None:
+    """Only the approved argument counts of unwrap and expect stay transparent."""
+    source = f"pub fn go() {{\n    let p = serde_json::to_string(&1);\n    {argument}\n}}\n"
+    assert _diagnostics(source) == [(_INTERNAL_USE, 2, 13)]
+
+
+def test_iterable_capture_is_not_the_loop_pattern() -> None:
+    """A for expression evaluates its iterable before the pattern binds, so it reads outward."""
+    source = (
+        "pub fn go() {\n"
+        f"    {_ENCODER}\n"
+        '    for p in [format!("{p}")] {\n'
+        "        let _ = p;\n"
+        "    }\n"
+        '    println!("{}", p);\n'
+        "}\n"
+    )
+    assert _diagnostics(source) == [(_INTERNAL_USE, 2, 13)]
+
+
+def test_named_argument_overrides_the_same_named_placeholder() -> None:
+    """An explicit format argument supplies the value, so the placeholder reads nothing."""
+    source = _encoder_binding('format!("{p}", p = 1);', 'println!("{}", p);')
+    assert _diagnostics(source) == []
+
+
+def test_placeholder_without_an_override_stays_an_internal_use() -> None:
+    """A placeholder left to the binding is still an internal use of the payload."""
+    source = _encoder_binding('format!("{p}");', 'println!("{}", p);')
+    assert _diagnostics(source) == [(_INTERNAL_USE, 2, 13)]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "let _g = |c: bool, d: bool| if c { 1 } else if d { 2 } else { 3 };\n    0",
+        "match c { true => if c { 1 } else if d { 2 } else { 3 }, false => 0 }",
+    ],
+)
+def test_value_position_of_a_closure_or_arm_keeps_branches_out_of_statements(body: str) -> None:
+    """A closure body and a match arm value inherit the position of their own expression."""
+    source = f"pub fn f(c: bool, d: bool) -> i32 {{\n    {body}\n}}\n"
+    policy = Policy(checkers=Checkers(function_size=FunctionSizeOptions(statements=1)))
+    findings = check(Source("Example.rs", source.encode(), Language.RUST), policy)
+    assert [finding.rule for finding in findings if finding.rule.startswith("size.")] == []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "if c { 1 } else { 2 };",
+        "match c { true => if c { 1 } else if d { 2 } else { 3 }, false => 0 };",
+    ],
+)
+def test_branch_statements_still_count_outside_a_value_position(body: str) -> None:
+    """A statement position keeps counting the branches it evaluates as statements."""
+    source = f"pub fn f(c: bool, d: bool) -> i32 {{\n    {body}\n    0\n}}\n"
+    policy = Policy(checkers=Checkers(function_size=FunctionSizeOptions(statements=1)))
+    findings = check(Source("Example.rs", source.encode(), Language.RUST), policy)
+    assert "size.statements" in {finding.rule for finding in findings}

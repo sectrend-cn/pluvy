@@ -7,6 +7,7 @@ from pluvy.languages.rust.captures import (
     _capture_names,
     _enclosing_function,
     _format_string,
+    _named_argument,
     _scope_nodes,
     _token_groups,
 )
@@ -321,21 +322,18 @@ def _defined_name(node: Node) -> str:
 _IGNORED_TOKENS = _COMMENTS | {"mutable_specifier"}
 
 
-def _argument_members(group: tuple[Node, ...]) -> list[Node]:
-    """Strip one complete borrow or parenthesized wrapper from a macro argument."""
-    members = _named_members(group)
-    while len(members) == 1 and _parenthesized(members[0]) and not _holds_comma(members[0]):
-        members = _named_members(members[0].children[1:-1])
-    return members
+def _argument_tokens(group: tuple[Node, ...]) -> tuple[Node, ...]:
+    """Strip comments, placement markers and complete parentheses from a macro argument."""
+    tokens = tuple(child for child in group if child.type not in _IGNORED_TOKENS)
+    while len(tokens) == 1 and _parenthesized(tokens[0]) and not _holds_comma(tokens[0]):
+        inner = tokens[0].children[1:-1]
+        tokens = tuple(child for child in inner if child.type not in _IGNORED_TOKENS)
+    return tokens
 
 
 def _holds_comma(node: Node) -> bool:
     """Report a parenthesized token tree holding a top-level comma, i.e. a tuple."""
     return any(child.type == "," for child in node.children)
-
-
-def _named_members(tokens: tuple[Node, ...] | list[Node]) -> list[Node]:
-    return [child for child in tokens if child.is_named and child.type not in _IGNORED_TOKENS]
 
 
 def _parenthesized(node: Node) -> bool:
@@ -345,48 +343,50 @@ def _parenthesized(node: Node) -> bool:
 
 def _direct_group(group: tuple[Node, ...], value: Node) -> bool:
     """Report a macro argument that carries the value itself, never a derived value."""
-    members = _argument_members(group)
-    if not members or members[0].id != value.id:
+    tokens = _argument_tokens(group)
+    index = _borrows(tokens)
+    if index >= len(tokens) or tokens[index].id != value.id:
         return False
-    return _transparent_members(members[1:])
+    return _transparent_chain(tokens[index + 1 :])
 
 
-def _transparent_members(members: list[Node]) -> bool:
-    """Require any trailing member access to be a proven unwrap or expect call."""
+def _borrows(tokens: tuple[Node, ...]) -> int:
+    """Skip the complete borrow markers that wrap one macro argument's value."""
     index = 0
-    while index < len(members):
-        member = members[index]
-        if member.type != "identifier" or node_text(member) not in _TRANSPARENT_CALLS:
+    while index < len(tokens) and tokens[index].type == "&":
+        index += 1
+    return index
+
+
+def _transparent_chain(tokens: tuple[Node, ...]) -> bool:
+    """Require every trailing token to be a proven unwrap or expect call."""
+    index = 0
+    while index < len(tokens):
+        if index + 2 >= len(tokens):
             return False
-        if index + 1 >= len(members):
+        member, arguments = tokens[index + 1], tokens[index + 2]
+        if tokens[index].type != "." or member.type != "identifier":
             return False
-        if _argument_count(members[index + 1]) != _TRANSPARENT_CALLS[node_text(member)]:
+        if arguments.type != "token_tree":
             return False
-        index += 2
+        if not _transparent_member(member, arguments):
+            return False
+        index += 3
     return True
 
 
+def _transparent_member(member: Node, arguments: Node) -> bool:
+    """Report a member call whose name and argument count are approved as transparent."""
+    expected = _TRANSPARENT_CALLS.get(node_text(member))
+    return expected is not None and _argument_count(arguments) == expected
+
+
 def _named_group(group: tuple[Node, ...], value: Node, literal: str) -> bool:
-    """Accept an explicit named format argument whose value is the payload itself."""
-    name, payload = _named_payload(group)
+    """Accept an explicit named format argument whose payload is the value itself."""
+    name, payload = _named_argument(group)
     if name is None:
         return False
-    members = _argument_members(payload)
-    if len(members) != 1 or members[0].id != value.id:
-        return False
-    return node_text(name) in _capture_names(literal)
-
-
-def _named_payload(group: tuple[Node, ...]) -> tuple[Node | None, tuple[Node, ...]]:
-    """Split one named macro argument into its format name and payload tokens."""
-    for index, child in enumerate(group):
-        if child.is_named or child.type != "=":
-            continue
-        names = [token for token in group[:index] if token.type not in _COMMENTS]
-        if len(names) == 1 and names[0].is_named:
-            return names[0], group[index + 1 :]
-        return None, ()
-    return None, ()
+    return node_text(name) in _capture_names(literal) and _direct_group(payload, value)
 
 
 def _transparent_to(node: Node, value: Node) -> bool:

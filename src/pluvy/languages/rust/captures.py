@@ -79,8 +79,49 @@ def _token_tree(invocation: Node) -> Node | None:
 
 
 def _captures_name(invocation: Node, name: str) -> bool:
-    """Report an exact inline capture of the name in one macro invocation."""
-    return name in _capture_names(_format_string(invocation))
+    """Report an exact inline capture of the name that no named argument overrides."""
+    if name not in _capture_names(_format_string(invocation)):
+        return False
+    return name not in _named_arguments(invocation)
+
+
+def _named_arguments(invocation: Node) -> frozenset[str]:
+    """Collect the format names one invocation passes as explicit named arguments."""
+    tree = _token_tree(invocation)
+    if tree is None:
+        return frozenset()
+    return frozenset(
+        node_text(name)
+        for group in _token_groups(tree)
+        for name, _ in (_named_argument(group),)
+        if name is not None
+    )
+
+
+def _named_argument(group: tuple[Node, ...]) -> tuple[Node | None, tuple[Node, ...]]:
+    """Split one macro argument group into its explicit format name and payload tokens."""
+    for index, child in enumerate(group):
+        if child.is_named or child.type != "=":
+            continue
+        names = [token for token in group[:index] if token.type not in COMMENTS]
+        if len(names) == 1 and names[0].is_named:
+            return names[0], group[index + 1 :]
+        return None, ()
+    return None, ()
+
+
+def _argument_name_token(node: Node) -> bool:
+    """Report a macro token that spells the explicit name of one format argument."""
+    tree = node.parent
+    if tree is None or tree.type != "token_tree" or tree.parent is None:
+        return False
+    if tree.parent.type != "macro_invocation":
+        return False
+    return any(
+        name is not None and name.id == node.id
+        for group in _token_groups(tree)
+        for name, _ in (_named_argument(group),)
+    )
 
 
 def _capture_names(literal: str) -> frozenset[str]:

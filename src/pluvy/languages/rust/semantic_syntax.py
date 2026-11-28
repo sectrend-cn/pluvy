@@ -8,7 +8,7 @@ from tree_sitter import Node
 from pluvy.analysis.context import TreeContext
 from pluvy.languages.rust.attributes import _attribute_paths
 from pluvy.languages.rust.bindings import _visible_binding
-from pluvy.languages.rust.captures import _internal_capture
+from pluvy.languages.rust.captures import _argument_name_token, _internal_capture
 from pluvy.languages.rust.consumed_fields import RustConsumedFields
 from pluvy.languages.rust.imports import (
     COMMENTS as _COMMENTS,
@@ -545,6 +545,8 @@ class RustSemanticSyntax(SemanticNodes):
 
     def read(self, node: Node) -> bool:
         """Attribute a keyword-rooted path to its target declaration, not to a local name."""
+        if _argument_name_token(node):
+            return False
         parent = node.parent
         if (
             parent is not None

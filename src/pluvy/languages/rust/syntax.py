@@ -155,7 +155,15 @@ def _value_position(node: Node) -> bool:
     if parent.type == "else_clause":
         outer = parent.parent
         return outer is not None and _value_position(outer)
+    if parent.type in {"closure_expression", "match_arm"}:
+        return _branch_value_position(parent)
     return False
+
+
+def _branch_value_position(node: Node) -> bool:
+    """Report whether a closure body or match arm value inherits a value position."""
+    owner = _branch_owner(node) if node.type == "match_arm" else node
+    return owner is not None and _value_position(owner)
 
 
 def _statement_value_position(statement: Node) -> bool:
