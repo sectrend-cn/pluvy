@@ -989,9 +989,74 @@ def test_rust_crate_root_configuration_covers_direct_paths() -> None:
     assert [(f.line, f.column) for f in findings] == [(1, 24), (2, 24), (3, 36)]
 
 
-def test_rust_crate_root_configuration_ignores_used_names() -> None:
+def test_rust_crate_root_configuration_covers_sub_item_imports() -> None:
     policy = Policy(third_party_modules=("vendor_api",))
     content = "use vendor_api::Client;\npub fn run() -> String { Client::fetch() }\n"
+    assert [(f.line, f.column) for f in _rules(content, policy, "type.boundary")] == [(2, 26)]
+
+
+@pytest.mark.parametrize(
+    "declaration",
+    [
+        "use vendor_api::Client;",
+        "use vendor_api::{Client};",
+        "use vendor_api::Client as Api;",
+        "use vendor_api::sub::Client;",
+    ],
+)
+def test_rust_configured_crate_root_covers_imported_forms(declaration: str) -> None:
+    """A configured crate root classifies the items imported from that crate."""
+    policy = Policy(third_party_modules=("vendor_api",))
+    name = "Api" if " as Api" in declaration else "Client"
+    content = declaration + "\npub fn run() -> String { " + name + "::fetch() }\n"
+    assert [(f.line, f.column) for f in _rules(content, policy, "type.boundary")] == [(2, 26)]
+
+
+def test_rust_configured_crate_root_covers_absolute_sub_item_imports() -> None:
+    """A leading :: import keeps its external crate identity beside a local mod."""
+    policy = Policy(third_party_modules=("vendor_api",))
+    local = (
+        "mod vendor_api { pub struct Client; "
+        "impl Client { pub fn fetch() -> String { String::new() } } }\n"
+    )
+    content = local + "use ::vendor_api::Client;\npub fn run() -> String { Client::fetch() }\n"
+    assert [(f.line, f.column) for f in _rules(content, policy, "type.boundary")] == [(3, 26)]
+
+
+@pytest.mark.parametrize(
+    ("path", "content"),
+    [
+        (
+            "Example.rs",
+            "use vendor_api_ext::Client;\npub fn run() -> String { Client::fetch() }\n",
+        ),
+        (
+            "Example.rs",
+            "use vendor_api::*;\npub fn run() -> String { fetch() }\n",
+        ),
+        (
+            "vendor_api.rs",
+            "mod vendor_api { pub struct Client; "
+            "impl Client { pub fn fetch() -> String { String::new() } } }\n"
+            "use vendor_api::Client;\npub fn run() -> String { Client::fetch() }\n",
+        ),
+    ],
+)
+def test_rust_configured_crate_root_skips_local_imports(path: str, content: str) -> None:
+    """Sibling crates, wildcard imports and local modules stay unclassified."""
+    policy = Policy(third_party_modules=("vendor_api",))
+    assert _rules(content, policy, "type.boundary", path) == []
+
+
+@pytest.mark.parametrize("keyword", ["crate", "self", "super"])
+def test_rust_configured_keyword_roots_stay_internal(keyword: str) -> None:
+    """A configured crate, self or super keyword never classifies an import."""
+    policy = Policy(third_party_modules=(keyword,))
+    content = (
+        "mod m { pub struct Client; "
+        "impl Client { pub fn fetch() -> String { String::new() } } }\n"
+        "use " + keyword + "::m::Client;\npub fn run() -> String { Client::fetch() }\n"
+    )
     assert _rules(content, policy, "type.boundary") == []
 
 

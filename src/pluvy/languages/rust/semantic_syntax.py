@@ -198,6 +198,7 @@ class ImportEvidence:
     entries: tuple[ImportedName, ...]
     modules: dict[int, str]
     aliases: dict[int, tuple[tuple[str, str], ...]]
+    external: frozenset[int]
 
 
 class RustSemanticSyntax(SemanticNodes):
@@ -645,6 +646,16 @@ class RustSemanticSyntax(SemanticNodes):
     def imports(self, context: TreeContext) -> tuple[ImportedName, ...]:
         return self.import_evidence(context).entries
 
+    def configured_import(self, entry: ImportedName, context: TreeContext) -> bool:
+        """A configured crate root also covers items imported from that external crate."""
+        configured = context.policy.third_party_modules
+        if entry.module in configured:
+            return True
+        root = _module_root(entry.module)
+        if root in _MODULES or root not in configured:
+            return False
+        return entry.node.id in self.import_evidence(context).external
+
     def import_target(self, entry: ImportedName, context: TreeContext) -> str:
         """Link a keyword-rooted import to the file-level declaration it names."""
         if _module_root(entry.module) not in _MODULES:
@@ -661,6 +672,7 @@ def _import_evidence(context: TreeContext) -> ImportEvidence:
     entries: list[ImportedName] = []
     modules: dict[int, str] = {}
     aliases: dict[int, tuple[tuple[str, str], ...]] = {}
+    external: set[int] = set()
     for declaration, expanded in _declaration_entries(context.root):
         local = _scope_modules(declaration)
         root = _root_node(field(declaration, "argument") or declaration)
@@ -675,10 +687,12 @@ def _import_evidence(context: TreeContext) -> ImportEvidence:
                 continue
             entries.append(ImportedName(entry.name, module, entry.node, entry.original))
             modules[entry.node.id] = module
+            if module == entry.module:
+                external.add(entry.node.id)
             entries.extend(_root_binding(root, entry.name, local, own, absolute))
     for module, node in _configured_roots(context):
         entries.append(ImportedName(module, module, node))
-    return ImportEvidence(tuple(entries), modules, aliases)
+    return ImportEvidence(tuple(entries), modules, aliases, frozenset(external))
 
 
 def _root_binding(

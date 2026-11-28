@@ -148,7 +148,6 @@ class SemanticIndex:
         return own
 
     def _imports(self) -> None:
-        configured = self.context.policy.third_party_modules
         for entry in self.syntax.imports(self.context):
             scope = self.locations.get(entry.node.id, 0)
             existing = self.scopes[scope].symbols.get(entry.name)
@@ -158,7 +157,7 @@ class SemanticIndex:
             self.scopes[scope].symbols.pop(symbol.name)
             symbol.name = entry.name
             symbol.kind = "import"
-            symbol.library = entry.module in configured
+            symbol.library = self.syntax.configured_import(entry, self.context)
             self.scopes[scope].symbols[symbol.name] = symbol
 
     def _receivers(self) -> None:

@@ -488,6 +488,10 @@ class SemanticNodes(ABC):
             module = posixpath.splitext(module)[0]
         return module
 
+    def configured_import(self, entry: ImportedName, context: TreeContext) -> bool:
+        """Configured third-party specifiers match an import's module exactly."""
+        return entry.module in context.policy.third_party_modules
+
     def for_session(self) -> Self:
         """Stateless grammar interpretation is shared by every analysis session."""
         return self
