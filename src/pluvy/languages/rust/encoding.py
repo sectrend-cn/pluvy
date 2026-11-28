@@ -10,6 +10,7 @@ from pluvy.languages.rust.captures import (
     _enclosing_function,
     _format_string,
     _named_argument,
+    _positional_arguments,
     _scope_nodes,
     _token_groups,
 )
@@ -263,8 +264,8 @@ class RustEncodingSyntax(GrammarEncoding):
             return False
         format_string = _format_string(invocation)
         return any(
-            _direct_group(group, value) or _named_group(group, value, format_string)
-            for group in self._format_arguments(invocation, tree)
+            _direct_group(group, value) or _named_group(group, value, format_string, position)
+            for position, group in enumerate(self._format_arguments(invocation, tree))
         )
 
     def _macro_slot(self, invocation: Node, tree: Node, value: Node) -> ParameterSlot | None:
@@ -322,14 +323,20 @@ def _defined_name(node: Node) -> str:
 
 
 _IGNORED_TOKENS = _COMMENTS | {"mutable_specifier"}
+_BORROWS = frozenset({"&", "&&"})
 
 
 def _argument_tokens(group: tuple[Node, ...]) -> tuple[Node, ...]:
-    """Strip comments, placement markers and complete parentheses from a macro argument."""
+    """Strip comments, markers, borrows and complete parentheses that wrap a value."""
     tokens = _bare_tokens(group)
-    while _strippable(tokens):
-        tokens = (*_bare_tokens(tokens[0].children[1:-1]), *tokens[1:])
-    return tokens
+    while True:
+        if _strippable(tokens):
+            tokens = (*_bare_tokens(tokens[0].children[1:-1]), *tokens[1:])
+            continue
+        borrowed = _borrow_end(tokens)
+        if not borrowed:
+            return tokens
+        tokens = tokens[borrowed:]
 
 
 def _bare_tokens(tokens: Sequence[Node]) -> tuple[Node, ...]:
@@ -355,16 +362,15 @@ def _parenthesized(node: Node) -> bool:
 def _direct_group(group: tuple[Node, ...], value: Node) -> bool:
     """Report a macro argument that carries the value itself, never a derived value."""
     tokens = _argument_tokens(group)
-    index = _borrows(tokens)
-    if index >= len(tokens) or tokens[index].id != value.id:
+    if not tokens or tokens[0].id != value.id:
         return False
-    return _transparent_chain(tokens[index + 1 :])
+    return _transparent_chain(tokens[1:])
 
 
-def _borrows(tokens: tuple[Node, ...]) -> int:
-    """Skip the complete borrow markers that wrap one macro argument's value."""
+def _borrow_end(tokens: tuple[Node, ...]) -> int:
+    """Count the leading borrow markers that wrap one macro argument's value."""
     index = 0
-    while index < len(tokens) and tokens[index].type == "&":
+    while index < len(tokens) and tokens[index].type in _BORROWS:
         index += 1
     return index
 
@@ -395,12 +401,13 @@ def _transparent_member(member: Node, arguments: Node) -> bool:
     return expected is not None and _argument_count(arguments) == expected
 
 
-def _named_group(group: tuple[Node, ...], value: Node, literal: str) -> bool:
-    """Accept an explicit named format argument whose payload is the value itself."""
+def _named_group(group: tuple[Node, ...], value: Node, literal: str, position: int) -> bool:
+    """Accept a named format argument that the format reads by name or by position."""
     name, payload = _named_argument(group)
     if name is None:
         return False
-    return node_text(name) in _capture_names(literal) and _direct_group(payload, value)
+    used = node_text(name) in _capture_names(literal) or position in _positional_arguments(literal)
+    return used and _direct_group(payload, value)
 
 
 def _transparent_to(node: Node, value: Node) -> bool:

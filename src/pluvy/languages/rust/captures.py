@@ -126,7 +126,25 @@ def _argument_name_token(node: Node) -> bool:
 
 def _capture_names(literal: str) -> frozenset[str]:
     """Parse exact inline captures out of one format string, honouring escapes."""
-    names: set[str] = set()
+    return frozenset(argument for argument in _format_fields(literal) if argument.isidentifier())
+
+
+def _positional_arguments(literal: str) -> frozenset[int]:
+    """Collect the argument indices one format string reads by position."""
+    used: set[int] = set()
+    implied = 0
+    for argument in _format_fields(literal):
+        if argument.isdigit():
+            used.add(int(argument))
+        elif not argument.isidentifier():
+            used.add(implied)
+            implied += 1
+    return frozenset(used)
+
+
+def _format_fields(literal: str) -> tuple[str, ...]:
+    """Read the argument field of every placeholder, honouring escaped braces."""
+    fields: list[str] = []
     index = 0
     while index < len(literal):
         if literal.startswith("{{", index) or literal.startswith("}}", index):
@@ -138,11 +156,9 @@ def _capture_names(literal: str) -> frozenset[str]:
         end = literal.find("}", index + 1)
         if end < 0:
             break
-        argument = literal[index + 1 : end].split(":", 1)[0].split(".", 1)[0].strip()
-        if argument.isidentifier():
-            names.add(argument)
+        fields.append(literal[index + 1 : end].split(":", 1)[0].split(".", 1)[0].strip())
         index = end + 1
-    return frozenset(names)
+    return tuple(fields)
 
 
 def _macro_name(invocation: Node) -> str:

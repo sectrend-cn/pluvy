@@ -10,6 +10,7 @@ from pluvy.source import Language, Source
 Diagnostic = tuple[str, int, int]
 
 _ENCODER = "let p = serde_json::to_string(&1).unwrap();"
+_SERIALIZER_RESULT = "let p = serde_json::to_string(&1);"
 
 
 def _diagnostics(source: str) -> list[Diagnostic]:
@@ -247,6 +248,105 @@ def test_unapproved_call_shapes_stay_an_internal_use(argument: str) -> None:
     """Only the approved argument counts of unwrap and expect stay transparent."""
     source = f"pub fn go() {{\n    let p = serde_json::to_string(&1);\n    {argument}\n}}\n"
     assert _diagnostics(source) == [(_INTERNAL_USE, 2, 13)]
+
+
+_UNWRAPPED_ENCODER = "let p = serde_json::to_string(&1).unwrap();"
+_RESULT_HEADER = "pub fn go() -> Result<(), serde_json::Error> {"
+
+
+@pytest.mark.parametrize(
+    "argument",
+    [
+        'println!("{}", &(p));',
+        'println!("{}", &&p);',
+        'println!("{}", (&(p)));',
+        'println!("{}", (&&p));',
+        'println!("{}", &mut (p));',
+        'println!("{}", &(p.unwrap()));',
+        'println!("{}", /*c*/&(p));',
+        'println!("{}", &(/*c*/p));',
+        'println!("{}", & &p);',
+        'println!("{}", (&p));',
+        'println!("{}", (&mut p));',
+        'println!("{msg}", msg=&&(p));',
+        'println!("{msg}", msg=&(p));',
+    ],
+)
+def test_borrow_and_parenthesis_wrappers_stay_transparent_arguments(argument: str) -> None:
+    """A borrow or complete parentheses around the payload never make it a derived value."""
+    source = f"pub fn go() {{ {_UNWRAPPED_ENCODER} {argument} }}"
+    assert _diagnostics(source) == []
+
+
+@pytest.mark.parametrize(
+    "argument",
+    [
+        'println!("{}", &(p?));',
+        'println!("{}", (& &(p))?);',
+        'println!("{msg}", msg=&(p)?);',
+        'println!("{}", (&p)?);',
+        'println!("{}", (&p.unwrap())?);',
+    ],
+)
+def test_try_suffix_keeps_wrapped_arguments_transparent(argument: str) -> None:
+    """A try suffix keeps the wrapped payload transparent at a result-carrying call."""
+    source = f"{_RESULT_HEADER} let p = serde_json::to_string(&1); {argument} Ok(()) }}"
+    assert _diagnostics(source) == []
+
+
+@pytest.mark.parametrize(
+    "argument",
+    [
+        'println!("{}", (p,).0);',
+        'println!("{}", &(p,).0);',
+        'println!("{}", p..);',
+        'println!("{}", &(p..));',
+        'println!("{}", &(p.n));',
+    ],
+)
+def test_tuple_range_and_derived_wrappers_stay_an_internal_use(argument: str) -> None:
+    """Tuple indexing, ranges and derived members stay derived values."""
+    source = f"pub fn go() {{ {_UNWRAPPED_ENCODER} {argument} }}"
+    assert _diagnostics(source) == [(_INTERNAL_USE, 1, 23)]
+
+
+@pytest.mark.parametrize(
+    "argument",
+    [
+        'println!("{}", msg=p.unwrap());',
+        'println!("{}", msg=p.expect("reason"));',
+        'println!("{0}", msg=p.unwrap());',
+        'println!("{}", msg=(p.unwrap()));',
+        'println!("{}", msg=&p.unwrap());',
+        'println!("{}", msg = p.unwrap());',
+        'println!("{:?}", msg=p.unwrap());',
+        'println!("{}", msg=p.unwrap(), x);',
+        'println!("{} {x}", msg=p.unwrap(), x);',
+    ],
+)
+def test_named_argument_read_positionally_is_still_the_payload(argument: str) -> None:
+    """Rust only warns when a positional placeholder reads a named argument."""
+    source = f"pub fn go() {{ {_SERIALIZER_RESULT} let x = 1; {argument} }}"
+    assert _diagnostics(source) == []
+
+
+def test_named_try_argument_read_positionally_stays_transparent() -> None:
+    """A positional placeholder keeps a named argument whose payload carries a try suffix."""
+    source = f'{_RESULT_HEADER} {_SERIALIZER_RESULT} println!("{{}}", msg=p.unwrap()?); Ok(()) }}'
+    assert _diagnostics(source) == []
+
+
+@pytest.mark.parametrize(
+    "argument",
+    [
+        'println!("{}", msg=p.unwrap(1));',
+        'println!("{msg}", msg=p..);',
+    ],
+)
+def test_named_derived_arguments_stay_an_internal_use(argument: str) -> None:
+    """A derived named payload keeps the encoder result an internal use."""
+    source = f"pub fn go() {{ {_SERIALIZER_RESULT} {argument} }}"
+    assert _diagnostics(source) == [(_INTERNAL_USE, 1, 23)]
 
 
 def test_iterable_capture_is_not_the_loop_pattern() -> None:
