@@ -459,6 +459,22 @@ def test_custom_macro_equality_reads_the_bound_name(body: str) -> None:
 
 
 @pytest.mark.parametrize(
+    "source",
+    [
+        "pub const F: fn(bool, bool) -> i32 = |c, d| if c { 1 } else if d { 2 } else { 3 };",
+        "pub static F: fn(bool, bool) -> i32 = |c, d| if c { 1 } else if d { 2 } else { 3 };",
+        "pub fn f() { const F: fn(bool, bool) -> i32 = "
+        "|c, d| if c { 1 } else if d { 2 } else { 3 }; }",
+    ],
+)
+def test_item_initializer_is_a_value_position(source: str) -> None:
+    """A const or static initializer holds a value, so a closure's branches stay out."""
+    policy = Policy(checkers=Checkers(function_size=FunctionSizeOptions(statements=1)))
+    findings = check(Source("Example.rs", source.encode(), Language.RUST), policy)
+    assert [finding.rule for finding in findings if finding.rule.startswith("size.")] == []
+
+
+@pytest.mark.parametrize(
     "body",
     [
         f'{_ENCODER} take!(p = 1); println!("{{}}", p);',

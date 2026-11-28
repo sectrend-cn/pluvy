@@ -146,7 +146,7 @@ def _value_position(node: Node) -> bool:
     parent = node.parent
     if parent is None:
         return False
-    if parent.type in _VALUE_SLOTS:
+    if parent.type in _VALUE_SLOTS or _declaration_value(parent, node):
         return True
     if parent.type == "block":
         return _value_block(parent) and _is_tail(node, parent)
@@ -158,6 +158,11 @@ def _value_position(node: Node) -> bool:
     if parent.type in {"closure_expression", "match_arm"}:
         return _branch_value_position(parent)
     return False
+
+
+def _declaration_value(parent: Node, node: Node) -> bool:
+    """Report a const or static initializer, whose own expression holds a value."""
+    return parent.type in _DECLARATIONS and field(parent, "value") == node
 
 
 def _branch_value_position(node: Node) -> bool:
