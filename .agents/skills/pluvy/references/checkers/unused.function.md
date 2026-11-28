@@ -44,8 +44,10 @@ declared methods to the type; associated paths such as `Self::new()` and
 `Self` annotations (such as `&Self`) resolve through the `impl` type. Within a
 single file, `crate::`, file-root `self::`, inline `mod` `super::`/`self::`
 paths and `use super::name`/`use crate::name` bindings resolve to their target
-scopes; unresolved keyword-rooted paths defer matching candidates rather than
-reporting them. Files declaring an external submodule (`mod child;`) treat their
+scopes; the final-segment exemption applies only to keyword-rooted paths that
+cannot be resolved within the file (such as a file-root `super::name`
+referencing a parent module in another file), acting conservatively by name
+across the entire file. Files declaring an external submodule (`mod child;`) treat their
 private items as potentially used by descendant modules and do not report them,
 while cross-file `use crate::...` or `super::...` references do not link across
 separate snapshots. Methods whose only call sites appear inside macro bodies are

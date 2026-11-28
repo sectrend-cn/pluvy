@@ -74,10 +74,11 @@ members are not reported, but encoder calls written inside macros are not recogn
 `super::...` paths do not link across separate snapshots. Within a single file,
 `crate::`, file-root `self::`, inline `mod` `super::`/`self::` paths and
 `use super::name`/`use crate::name` bindings resolve to their corresponding scopes;
-keyword-rooted paths whose target still cannot be resolved retain their final segment
-as an external-use contract so they are not reported, and files declaring an external
-submodule (`mod child;`) treat their private items as potentially used by descendant
-modules. `exported` keeps `pub`/`pub(crate)` items, attributed items, trait impl
+the final-segment exemption applies only to keyword-rooted paths that cannot be
+resolved within the file (such as a file-root `super::name` referencing a parent
+module in another file), acting conservatively by name across the entire file, and
+files declaring an external submodule (`mod child;`) treat their private items as
+potentially used by descendant modules. `exported` keeps `pub`/`pub(crate)` items, attributed items, trait impl
 methods and root `fn main` outside `lib.rs`, while `implicit_use()` exempts
 `_`-prefixed names, matching rustc's own dead-code conventions. Rust registers no
 failure-flow rule because it has no exception handlers.

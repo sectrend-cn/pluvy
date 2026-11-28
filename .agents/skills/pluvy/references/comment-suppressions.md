@@ -42,7 +42,8 @@ and `lint:ignore` are reported as `type.suppression` in every supported language
 `@SuppressWarnings`/`@SuppressFBWarnings` annotations are Java-only detection,
 reported there by the Java comment and annotation policy path described below.
 Rust reports every `#[allow(...)]` and `#[expect(...)]` attribute, including
-`#![allow(...)]` crate-root and `#[cfg_attr(..., allow(...))]` forms, as
+`#![allow(...)]` crate-root and `#[cfg_attr(..., allow(...))]` /
+`#[cfg_attr(..., expect(...))]` forms, as
 `type.suppression` at the attribute, as foreign lint suppressions.
 
 The selector must be one exact diagnostic ID registered for the source's analyzer,

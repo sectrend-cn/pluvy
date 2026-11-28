@@ -163,9 +163,11 @@ findings.
 
 The `third_party_modules` policy above
 applies directionally: serialized data may be passed directly to a configured
-library (including keyword arguments, inline containers and returns from
-callbacks used exclusively by that library), or held in a single-assignment
-local whose resolved reads all reach permitted library inputs or proven outputs.
+library (including keyword arguments, inline containers where the language
+forwards containers—Rust struct, tuple and array literals do not count—and
+returns from callbacks used exclusively by that library), or held in a
+single-assignment local whose resolved reads all reach permitted library inputs
+or proven outputs.
 Internal consumers, retained fields, ordinary helper returns, intermediate
 transformations, dictionary keys, reassigned carriers and encoder-to-decoder
 round trips remain findings—even when the serializer module itself is listed in

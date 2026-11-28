@@ -50,9 +50,9 @@ supported languages and report `type.suppression`:
   reason text in Java files as well, since Java's comment check matches them
   independently).
 - **Rust additionally**: every `#[allow(...)]` and `#[expect(...)]` attribute,
-  including `#![allow(...)]` crate-root forms and `#[cfg_attr(..., allow(...))]`
-  attributes, whatever lint they name; fix the code instead of silencing rustc
-  or clippy.
+  including `#![allow(...)]` crate-root forms and `#[cfg_attr(..., allow(...))]` /
+  `#[cfg_attr(..., expect(...))]` attributes, whatever lint they name; fix the
+  code instead of silencing rustc or clippy.
 
 ## Selector and placement rules
 

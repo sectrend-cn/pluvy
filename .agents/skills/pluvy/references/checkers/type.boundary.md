@@ -34,9 +34,10 @@ bindings.
 
 #### Rust
 
-An explicitly imported `serde_json::Value` (including aliases such as
-`use serde_json::Value as Json`) receives the dictionary-carrier exception when
-every read supplies an argument to a configured library, whereas a `Value` or
+A `serde_json::Value` path (fully qualified or explicitly imported, including
+aliases such as `use serde_json::Value as Json`) receives the dictionary-carrier
+exception when every read supplies an argument to a configured library, whereas a
+`Value` or
 `Json` returned from a configured library (for example `Client::fetch::<Json>()`)
 or received as a callback parameter still requires typed ingress conversion and
 reports `type.boundary` if left unconverted. In `third_party_modules`, the

@@ -43,9 +43,13 @@ Closure parameters (`|a, b|`, including typed and pattern forms such as
 `|(a, b)|`) are declared parameters of the closure's own scope, so an unread
 closure parameter is reported like any other. Receiver forms `self`, `&self`,
 `&mut self` and `self: Box<Self>` are excluded. Names bound by `for`, `while`,
-`loop`, `if let` and `match`-arm patterns are local variables that shadow an
-outer parameter of the same name, so an outer parameter that is shadowed without
-being read itself is still reported. Trait implementations do not share
+`loop` and `match`-arm patterns are local variables that shadow an outer
+parameter of the same name, so an outer parameter that is shadowed without being
+read itself is still reported. Rebinding an existing parameter or local variable
+of the same name in the same scope with `let` or `if let` is recorded by the
+shared index as a reassignment to the original binding rather than a fresh
+binding, so an outer parameter that is never read before being rebound may go
+unreported. Trait implementations do not share
 parameter-read evidence across `impl` blocks: each `impl` is checked
 independently, matching rustc's `unused_variables` behavior. Explicit argument
 reads inside macro bodies (`println!("{}", value)`) count, whereas a parameter

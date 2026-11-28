@@ -73,7 +73,15 @@ checking does not descend into macro bodies (token trees such as `vec![...]` or
 written inside macro invocations are not inspected. No Rust `instance_outputs` are
 recognized; use explicit `outputs` entries, which also match macro invocations such
 as `vendor::publish!("{}", payload)` with zero-based top-level comma-separated
-arguments (skipping only a leading format string literal when present).
+arguments (skipping only a leading format string literal when present). Known
+limits: rebinding an encoded result with `let` to a name already used by a
+parameter in the same scope is treated by the shared index as a reassignment
+rather than a single-assignment binding and may report `type.broad` even when the
+rebound value reaches a permitted output; method names alone never prove a
+terminal output (local trait methods such as `write_all` or `writeln` cannot be
+distinguished without receiver proof); async runtime file APIs such as
+`tokio::fs::write(...).await` are not recognized built-in outputs; and nested
+`#[cfg_attr(..., cfg_attr(...))]` attributes are not expanded recursively.
 
 ## Configuration
 
