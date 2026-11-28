@@ -80,7 +80,8 @@ bare type names), binds pattern introducers (`let`, `for`, `while`, `loop`,
 sequential scope
 regions visible only to subsequent siblings through the shared
 `sequential_scope` hook—`let_chain` is a sequential node whose bindings nest in
-evaluation order across the guarded branch or loop body and stay hidden from
+evaluation order across later conditions and operands of the chain as well as
+the guarded branch or loop body and stay hidden from
 `else`, and `captured_pattern` bindings such as
 `let y @ Some(x) = d else { return; };` enter the same region; plain `let`
 initializers stay in the enclosing scope through the sequential mechanism
@@ -110,7 +111,8 @@ shadowing inside an inline `mod` does not hijack `crate::h()`, value bindings
 block) compete innermost scope first and stop at the innermost `mod` boundary,
 type-namespace items (`type`, `struct`, `enum`, `trait`, `union`, `mod`) do not
 shadow value names, guarded-condition (`if let`/`while let`) bindings stay
-visible only in the guarded branch (not in `else` branches or a condition's own
+visible in the guarded branch and in later conditions and operands of the same
+`let` chain (not in `else` branches or a condition's own
 initializer), and downstream checks
 such as `unused.return` match bare and turbofish calls. Paths whose `super::` steps past the file
 root (such as root-level `super::name` or `super::super::name` inside a one-level

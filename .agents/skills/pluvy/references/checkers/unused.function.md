@@ -57,8 +57,11 @@ value items (`fn`, `const`, `static`) plus `use` aliases hoisted across their
 block—so a module-level alias shadowed at the call site by a local closure
 (`let k = || {}; k();`), a parameter (`fn go(k: fn()) { k(); }`), a local item
 anywhere in the block (`fn k() {} k();` or hoisted `k(); fn k() {}`) or a
-pattern binding inside the guarded branch resolves to that lexical binding
-rather than the shadowed function (and therefore does not emit `unused.return`),
+pattern binding inside the guarded branch or in a later condition or operand of
+the same `let` chain (such as
+`if let Some(k) = None::<fn()> && { k(); true } {}`) resolves to that lexical
+binding rather than the shadowed function (and therefore does not emit
+`unused.return`),
 a block-scoped `use crate::h as k; k();` outranks a module-level `fn k() {}`
 (leaving the module-level `fn k` unused and reporting `unused.return` when `h`
 returns a value), type-namespace items (`type`, `struct`, `enum`, `trait`,

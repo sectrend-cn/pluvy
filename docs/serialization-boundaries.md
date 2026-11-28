@@ -334,14 +334,17 @@ consume(body); // reported by type.broad
   binds the capture to the latest encoding and reports `type.broad` while
   rebinding after output (`let p = 1; let _s = format!("{p}");`) does not taint
   the earlier encoding, `if let`/`while let` (including `let`-chain)
-  condition-pattern bindings stay local to the guarded branch so a capture inside
-  the guarded branch (`if let Some(p) = Some(1) { let _s = format!("{p}"); }`)
-  does not taint an outer encoding that is otherwise only printed whereas the
+  condition-pattern bindings are visible to the guarded branch and to later
+  conditions and operands of the same `let` chain—so a capture inside the
+  guarded branch (`if let Some(p) = Some(1) { let _s = format!("{p}"); }`) or in
+  a later condition or operand of the chain
+  (`if let Some(p) = Some(1) && let Some(q) = Some(format!("{p}")) { let _s = q; }`)
+  does not taint an outer encoding that is otherwise only printed, whereas the
   `else` branch (including after `else if let`, such as
   `if let Some(p) = None::<i32> { let _ = p; } else { let _ = format!("{p}"); }`)
   and a condition's own initializer
   (`if let Some(p) = Some(format!("{p}")) { let _ = p; }`) resolve to the
-  enclosing binding and report `type.broad`, and a `for` loop's iterable
+  enclosing binding and report `type.broad`—and a `for` loop's iterable
   evaluates before its pattern binding so
   `for p in [format!("{p}")] { let _ = p; }` resolves to the enclosing binding
   and reports `type.broad`, while captures require single assignment and share
