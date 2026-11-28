@@ -245,6 +245,10 @@ class SemanticNodes(ABC):
         """Static and instance methods occupy separate namespaces by default."""
         return False
 
+    def binds_value(self, node: Node) -> bool:
+        """Every declared name answers bare value references by default."""
+        return True
+
     def abstract_base(self, name: str) -> bool:
         return name in self.abstract_names
 

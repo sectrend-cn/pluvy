@@ -7,7 +7,7 @@ from tree_sitter import Node
 
 from pluvy.analysis.context import TreeContext
 from pluvy.languages.rust.attributes import _attribute_paths
-from pluvy.languages.rust.bindings import _visible_binding
+from pluvy.languages.rust.bindings import _value_entry, _visible_binding
 from pluvy.languages.rust.captures import _argument_name_token, _internal_capture
 from pluvy.languages.rust.consumed_fields import RustConsumedFields
 from pluvy.languages.rust.imports import (
@@ -20,6 +20,7 @@ from pluvy.languages.rust.imports import (
     PATHS as _PATHS,
 )
 from pluvy.languages.rust.imports import (
+    UseEntry,
     _declaration_entries,
     _item_absolute,
     _module_root,
@@ -45,6 +46,7 @@ from pluvy.semantics.model import ImportedName, Symbol
 from pluvy.semantics.results import ResultKind, ResultResolver
 
 _FUNCTIONS = frozenset({"function_item", "function_signature_item", "closure_expression"})
+_MEMBER_OWNERS = frozenset({"impl_item", "trait_item"})
 _CLASSES = frozenset({"struct_item", "enum_item", "trait_item", "union_item", "mod_item"})
 _FIELD_OWNERS = frozenset({"struct_item", "union_item"})
 _BLOCK_SCOPES = frozenset(
@@ -200,6 +202,7 @@ class ImportEvidence:
     modules: dict[int, str]
     aliases: dict[int, tuple[tuple[str, str], ...]]
     external: frozenset[int]
+    type_only: frozenset[int]
 
 
 @dataclass(frozen=True)
@@ -262,6 +265,18 @@ class RustSemanticSyntax(SemanticNodes):
 
     def consumed_fields(self, index: SemanticIndex) -> frozenset[int]:
         return RustConsumedFields(index).used_declarations()
+
+    def binds_value(self, node: Node) -> bool:
+        """Report a declared name that a bare lexical value reference reaches as a value.
+
+        An associated function of an ``impl`` or ``trait`` body is reachable only through
+        its type, and an imported name whose in-file target is type-only stays in the type
+        namespace.
+        """
+        if node.type in _FUNCTIONS:
+            return not _member_declaration(node)
+        evidence = self._evidence_for(node)
+        return evidence is None or node.id not in evidence.type_only
 
     def block_scope(self, node: Node) -> bool:
         """Keep an inline module's items in the module's own owner scope."""
@@ -757,7 +772,9 @@ def _import_evidence(context: TreeContext) -> ImportEvidence:
     modules: dict[int, str] = {}
     aliases: dict[int, tuple[tuple[str, str], ...]] = {}
     external: set[int] = set()
+    type_only: set[int] = set()
     for declaration, expanded in _declaration_entries(context.root):
+        type_only.update(_type_only_entries(declaration, expanded))
         local = _scope_modules(declaration)
         root = _root_node(field(declaration, "argument") or declaration)
         aliases[declaration.id] = tuple(
@@ -776,7 +793,14 @@ def _import_evidence(context: TreeContext) -> ImportEvidence:
             entries.extend(_root_binding(root, entry.name, local, own, absolute))
     for module, node in _configured_roots(context):
         entries.append(ImportedName(module, module, node))
-    return ImportEvidence(tuple(entries), modules, aliases, frozenset(external))
+    return ImportEvidence(
+        tuple(entries), modules, aliases, frozenset(external), frozenset(type_only)
+    )
+
+
+def _type_only_entries(declaration: Node, expanded: tuple[UseEntry, ...]) -> set[int]:
+    """Collect the imported names whose in-file target stays in the type namespace."""
+    return {entry.node.id for entry in expanded if not _value_entry(declaration, entry)}
 
 
 def _root_binding(
@@ -1089,6 +1113,18 @@ def _receiver(child: Node) -> bool:
     pattern = field(child, "pattern")
     return child.type == "self_parameter" or (
         child.type == "parameter" and pattern is not None and pattern.type == "self"
+    )
+
+
+def _member_declaration(node: Node) -> bool:
+    """Report an associated function that only its declaring type can reach by name."""
+    declarations = node.parent
+    owner = declarations.parent if declarations is not None else None
+    return (
+        declarations is not None
+        and declarations.type == "declaration_list"
+        and owner is not None
+        and owner.type in _MEMBER_OWNERS
     )
 
 

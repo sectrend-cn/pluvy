@@ -57,12 +57,13 @@ class SemanticIndex:
         """Report whether this index's snapshot owns the symbol's declaration."""
         return self._same_tree(symbol.node)
 
-    def lookup(self, name: str, scope: int) -> Symbol | None:
+    def lookup(self, name: str, scope: int, value: bool = False) -> Symbol | None:
+        """Locate a name from a scope, skipping names that bind no value when asked."""
         current: int | None = scope
         while current is not None:
             frame = self.scopes[current]
             symbol = frame.symbols.get(name) or frame.static_symbols.get(name)
-            if symbol is not None:
+            if symbol is not None and not (value and not symbol.binds_value):
                 return symbol
             current = frame.parent
         return self.peer_symbols.get(name)
@@ -81,7 +82,9 @@ class SemanticIndex:
 
     def _resolved_reference(self, node: Node) -> Symbol | None:
         """Follow local declarations and import aliases inside one snapshot."""
-        symbol = self.lookup(self.text(node), self.locations.get(node.id, 0))
+        symbol = self.lookup(
+            self.text(node), self.locations.get(node.id, 0), not self.in_annotation(node)
+        )
         seen: set[int] = set()
         while symbol is not None and symbol.target is not None and symbol.node.id not in seen:
             seen.add(symbol.node.id)
@@ -181,6 +184,7 @@ class SemanticIndex:
         if name is not None:
             named = self._binding_scopes.get(name.id, scope)
             symbol = self._bind(name, "function", named, self.syntax.static_member(node))
+            symbol.binds_value = self.syntax.binds_value(node)
             symbol.value = node
             symbol.annotation = self.syntax.result_annotation(node)
             symbol.annotation_text = (
@@ -209,6 +213,7 @@ class SemanticIndex:
             self.scopes[scope].symbols.pop(symbol.name)
             symbol.name = entry.name
             symbol.kind = "import"
+            symbol.binds_value = self.syntax.binds_value(entry.node)
             symbol.library = self.syntax.configured_import(entry, self.context)
             self.scopes[scope].symbols[symbol.name] = symbol
 

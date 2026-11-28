@@ -2,7 +2,8 @@
 
 from tree_sitter import Node
 
-from pluvy.languages.rust.imports import _expand_use, _extern_entries
+from pluvy.languages.rust.imports import MODULES, UseEntry, _expand_use
+from pluvy.languages.rust.modules import _target
 from pluvy.languages.rust.patterns import _pattern_names
 from pluvy.parsing.treesitter import field, node_text
 
@@ -17,9 +18,9 @@ _HOISTED = frozenset(
         "const_item",
         "static_item",
         "use_declaration",
-        "extern_crate_declaration",
     }
 )
+_TYPE_ONLY = frozenset({"trait_item", "type_item", "union_item", "mod_item"})
 
 
 def _visible_binding(node: Node, name: str) -> Node | None:
@@ -97,22 +98,25 @@ def _pattern_binding(scope: Node, pattern: Node | None, name: str, point: Node) 
 
 
 def _item_binding(scope: Node, point: Node, name: str) -> Node | None:
-    """Locate the value binding or use alias one item list declares under a name.
+    """Locate the value binding or item one item list declares under a name.
 
     ``let`` declarations apply only after their own end, while functions, constants,
-    statics and use aliases are hoisted across the item list. Type-namespace items
-    (``type``, ``struct``, ``enum``, ``trait``, ``union``, ``mod``) never answer here.
+    statics, use aliases and tuple or unit struct constructors are hoisted across the
+    item list. A visible ``let`` outranks those hoisted entries. Type-namespace items
+    (``type``, a struct with fields, ``enum``, ``trait``, ``union``, ``mod``) and an
+    ``extern crate`` alias never answer here.
     """
-    found: Node | None = None
+    item: Node | None = None
+    local: Node | None = None
     for child in scope.named_children:
-        if child.type in _HOISTED:
+        if child.type in _HOISTED or _constructor(child):
             if _named(child, name) or _imports_name(child, name):
-                found = child
+                item = child
             continue
         if child.type in _DECLARATIONS and child.end_byte <= point.start_byte:
             if _binds(field(child, "pattern"), name):
-                found = child
-    return found
+                local = child
+    return local or item
 
 
 def _within(container: Node, node: Node) -> bool:
@@ -120,11 +124,45 @@ def _within(container: Node, node: Node) -> bool:
 
 
 def _imports_name(declaration: Node, name: str) -> bool:
-    """Report a use or extern crate declaration that binds the name locally."""
-    if declaration.type == "extern_crate_declaration":
-        return any(entry.name == name for entry in _extern_entries(declaration))
+    """Report a use declaration that binds the name in the value namespace locally.
+
+    An imported name whose in-file target is a type-namespace item stays in that
+    namespace, so it does not answer for a value of the same name. A target the file
+    cannot resolve (an external crate) keeps the imported binding.
+    """
     argument = field(declaration, "argument")
-    return argument is not None and any(entry.name == name for entry in _expand_use(argument))
+    if argument is None:
+        return False
+    return any(
+        entry.name == name and _value_entry(declaration, entry) for entry in _expand_use(argument)
+    )
+
+
+def _value_entry(declaration: Node, entry: UseEntry) -> bool:
+    """Report an imported entry whose in-file target also binds a value."""
+    segments = tuple(entry.module.split("::"))
+    if not segments or segments[0] not in MODULES:
+        return True
+    target = _target(declaration, segments)
+    if target is None or target.parent is None:
+        return True
+    return not _type_only(target.parent)
+
+
+def _constructor(node: Node) -> bool:
+    """Report a tuple or unit struct, whose name also binds a value constructor."""
+    return node.type == "struct_item" and not _braced(node)
+
+
+def _braced(node: Node) -> bool:
+    """Report a struct that declares named fields instead of a value constructor."""
+    body = field(node, "body")
+    return body is not None and body.type == "field_declaration_list"
+
+
+def _type_only(item: Node) -> bool:
+    """Report an item that declares this name in the type namespace only."""
+    return item.type in _TYPE_ONLY or (item.type == "struct_item" and _braced(item))
 
 
 def _binds(pattern: Node | None, name: str) -> bool:

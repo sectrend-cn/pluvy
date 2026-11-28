@@ -403,6 +403,107 @@ def test_raw_identifier_label_leaves_a_single_capture_unread() -> None:
     assert _diagnostics(source) == [(_INTERNAL_USE, 1, 22)]
 
 
+def test_visible_let_outranks_a_hoisted_item_of_the_same_name() -> None:
+    """A let in effect at the call site answers before a hoisted use alias."""
+    source = "fn h() -> i32 { 1 }\npub fn f() { let k = || (); use crate::h as k; k(); }\n"
+    assert _diagnostics(source) == []
+
+
+@pytest.mark.parametrize(
+    ("item", "expected"),
+    [
+        ("static p: i32 = 1;", [(_INTERNAL_USE, 1, 22)]),
+        ("const p: i32 = 1;", [(_INTERNAL_USE, 1, 22)]),
+        ("fn p() {}", [(_INTERNAL_USE, 1, 22), ("unused.function", 1, 61)]),
+    ],
+)
+def test_visible_let_answers_a_capture_before_a_hoisted_item(
+    item: str, expected: list[Diagnostic]
+) -> None:
+    """A capture at the call site still reads the let that is already in effect."""
+    source = (
+        f'pub fn f() {{ {_UNWRAPPED_ENCODER} {item} let _ = format!("{{p}}"); '
+        'println!("{}", p); }'
+    )
+    assert _diagnostics(source) == expected
+
+
+def test_extern_crate_never_shadows_the_use_alias_of_its_block() -> None:
+    """An extern crate alias names a module, so the value stays with the use alias."""
+    source = (
+        "fn h() -> i32 { 1 }\nuse crate::h as k;\npub fn f() { extern crate core as k; k(); }\n"
+    )
+    assert _diagnostics(source) == [("unused.return", 3, 38)]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "pub fn f() { extern crate core as k; k(); }\n",
+        "extern crate h as k;\npub fn f() { k(); }\n",
+    ],
+)
+def test_extern_crate_alias_is_not_a_value_binding(source: str) -> None:
+    """A module alias does not answer a bare value reference."""
+    assert _diagnostics(source) == []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "struct K(i32); K(1);",
+        "struct K(i32); let _ = K(1);",
+        "struct K(i32); let _v: K = K(1);",
+        "struct K; let _ = K;",
+    ],
+)
+def test_tuple_and_unit_struct_constructors_shadow_a_value_alias(body: str) -> None:
+    """A tuple or unit struct binds a value constructor beside the type its name names."""
+    source = f"fn h() -> i32 {{ 1 }}\nuse crate::h as K;\npub fn f() {{ {body} }}\n"
+    assert _diagnostics(source) == []
+
+
+def test_tuple_struct_constructor_does_not_use_a_free_function() -> None:
+    """The constructor call resolves to the type, so the same-named free function stays unused."""
+    source = "fn K() -> i32 { 1 }\npub fn f() { struct K(i32); K(1); }\n"
+    assert _diagnostics(source) == [("unused.function", 1, 4)]
+
+
+def test_root_tuple_struct_constructor_still_answers_a_block_call() -> None:
+    """A root tuple struct constructor answers a call written in a function body."""
+    source = (
+        "struct K(i32);\nfn h() -> i32 { 1 }\nuse crate::h as K;\npub fn f() { let _ = K(1); }\n"
+    )
+    assert _diagnostics(source) == [("unused.return", 4, 22)]
+
+
+@pytest.mark.parametrize(
+    ("header", "expected"),
+    [
+        (
+            "trait Ty {}\nuse crate::Ty as k;\nfn k() -> i32 { 1 }\n"
+            "pub fn f() { use crate::Ty as k; k(); }\n",
+            [("unused.return", 4, 34)],
+        ),
+        (
+            "trait Ty {}\nfn k() -> i32 { 1 }\npub fn f() { use crate::Ty as k; k(); }\n",
+            [("unused.return", 3, 34)],
+        ),
+    ],
+)
+def test_type_only_import_does_not_shadow_a_value_name(
+    header: str, expected: list[Diagnostic]
+) -> None:
+    """An imported name whose target is type-only stays in the type namespace."""
+    assert _diagnostics(header) == expected
+
+
+def test_function_import_still_shadows_a_value_name() -> None:
+    """An import of a function keeps answering the bare value reference of its block."""
+    source = "fn k() -> i32 { 1 }\nfn h() -> i32 { 2 }\npub fn f() { use crate::h as k; k(); }\n"
+    assert _diagnostics(source) == [("unused.function", 1, 4), ("unused.return", 3, 33)]
+
+
 @pytest.mark.parametrize(
     "argument",
     [
