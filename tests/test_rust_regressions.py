@@ -452,12 +452,23 @@ def test_tuple_range_and_derived_wrappers_stay_an_internal_use(argument: str) ->
         'println!("{}", msg=&p.unwrap());',
         'println!("{}", msg = p.unwrap());',
         'println!("{:?}", msg=p.unwrap());',
-        'println!("{}", msg=p.unwrap(), x);',
-        'println!("{} {x}", msg=p.unwrap(), x);',
     ],
 )
 def test_named_argument_read_positionally_is_still_the_payload(argument: str) -> None:
     """Rust only warns when a positional placeholder reads a named argument."""
+    source = f"pub fn go() {{ {_SERIALIZER_RESULT} {argument} }}"
+    assert _diagnostics(source) == []
+
+
+@pytest.mark.parametrize(
+    "argument",
+    [
+        'println!("{}", msg=p.unwrap(), x);',
+        'println!("{} {x}", msg=p.unwrap(), x);',
+    ],
+)
+def test_named_argument_among_local_arguments_stays_the_payload(argument: str) -> None:
+    """A named argument read by position stays transparent beside a local argument."""
     source = f"pub fn go() {{ {_SERIALIZER_RESULT} let x = 1; {argument} }}"
     assert _diagnostics(source) == []
 
