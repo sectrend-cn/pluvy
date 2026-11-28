@@ -65,14 +65,24 @@ and associated functions (including `Self::new()`) against that `impl` type, rep
 `Self` (including nested annotations such as `&Self`, `&mut Self`, `Option<Self>`
 and `Box<Self>` when the outer type is not declared in the same file, while a
 locally declared outer struct keeps that outer type as owner and `type` aliases
-resolve to the actual field owner declared in the same file, so
-`h: &Alias<Self>` with `type Alias<T> = Wrap<T>` behaves identically to
-`h: &Wrap<Self>`), binds pattern introducers (`let`, `for`, `while`, `loop`,
-`if let`, `match` arms, closures) as lexical declarations (same-scope `let` and
-`if let` bindings open sequential scope regions visible only to subsequent
-siblings through the shared `sequential_scope` hook, with `scope_exterior`
-evaluating initializers and `if`-`else` branches in the enclosing scope and
-`hoisted` keeping inner items visible across the block; see
+resolve in the annotation's enclosing module scope and follow alias chains to
+the actual field owner declared in the same file, so `h: &Twice<Self>` with
+`type Alias<T> = Wrap<T>; type Twice<T> = Alias<T>;` behaves identically to
+`h: &Wrap<Self>` while an alias declared inside a nested `mod` does not apply to
+outer annotations), binds pattern introducers (`let`, `for`, `while`, `loop`,
+`if let`, `match` arms, closures) as lexical declarations (same-scope `let`,
+`if let`, `while let`, `let`-`else` and `let` chains open sequential scope
+regions visible only to subsequent siblings through the shared
+`sequential_scope` hook—`let_chain` is a sequential node whose bindings nest in
+evaluation order across the guarded branch or loop body and stay hidden from
+`else`, and `captured_pattern` bindings such as
+`let y @ Some(x) = d else { return; };` enter the same region; plain `let`
+initializers stay in the enclosing scope through the sequential mechanism
+itself, `scope_exterior` evaluates `for` iterables, the first `let` value of an
+`if let`/`while let` chain, `if` `else` branches and item name nodes
+(`fn`, `struct`, `enum`, `trait`, `union`, `mod`) in the enclosing scope so
+`crate::h` and aliases resolve to the function symbol rather than a same-named
+parameter, and `hoisted` keeps inner items visible across the block; see
 [`unused.parameter`](../.agents/skills/pluvy/references/checkers/unused.parameter.md)),
 treats `const_item`/`static_item` in any scope as non-fields, and treats fields of
 `#[derive]` items (including single-level `#[cfg_attr(..., derive(...))]`) and
@@ -97,10 +107,14 @@ by name without producing `unused.return`. Files declaring an external submodule
 or inside inline `mod`/`impl`/`trait` bodies as well as all `struct`/`union` fields
 (including `pub`), without exempting nested functions or named closures inside
 function bodies. Session-scoped adapter instances are created through `for_session()`.
-`RustSemanticSyntax.for_session()` returns a fresh instance per
-`AnalysisSession` whose `ImportEvidence` and `ModuleUses` caches are plain
-dictionaries keyed by snapshot root (`context.root.id`) and released with the
-session, while the composition-time instance holds no per-snapshot evidence.
+`AnalysisSession` caches one session-scoped instance per composed adapter
+instance by object identity (holding the composed instance so dataclass-derived
+adapters work without custom equality handling), calling `for_session()` once
+per composed adapter per session. `RustSemanticSyntax.for_session()` returns a
+fresh instance per `AnalysisSession` whose `ImportEvidence`, `ModuleUses` and
+`RustTypeAliases` caches are plain dictionaries keyed by snapshot root
+(`context.root.id`) and released with the session, while the composition-time
+instance holds no per-snapshot evidence.
 Semantic alias resolution reuses `ImportEvidence.aliases` instead of
 re-expanding `use` declarations directly (architecture `RustImports` and
 `RustConsumedFields` still expand `use` declarations directly). `exported` keeps
@@ -112,17 +126,22 @@ has no exception handlers.
 Shared semantic analysis exposes five narrow adapter hooks with safe defaults on
 `SemanticNodes` so existing languages retain unchanged behavior:
 `BindingSyntax.sequential_scope(node)` defaults to `False` (when `True`, a
-declaration's targets become visible only to subsequent siblings in a new scope
-region); `BindingSyntax.scope_exterior(node)` defaults to `()` (subtrees inside
-a scope-owning node that evaluate in the enclosing scope);
+declaration or `let` condition/chain opens a new scope region so its targets
+become visible only to subsequent siblings and guarded branches);
+`BindingSyntax.scope_exterior(node)` defaults to `()` (subtrees inside a
+scope-owning node that evaluate in the enclosing scope, including in Rust `for`
+iterables, the first `let` value of an `if let`/`while let` chain, `if` `else`
+branches and item name nodes);
 `BindingSyntax.hoisted(node)` defaults to `False` (items declared in the
 enclosing block scope across sequential regions);
 `SemanticSyntax.configured_import(entry, context)` defaults to exact module
 matching (`entry.module in context.policy.third_party_modules`), letting Rust
-extend a configured external crate root to its imported sub-items; and
-`SemanticSyntax.for_session()` defaults to returning `self` for stateless
-adapters while letting stateful adapters keep per-snapshot caches inside the
-active `AnalysisSession`.
+keep keyword roots (`crate`, `self`, `super`, including whole-root aliases)
+internal while extending a configured external crate root to its imported
+sub-items; and `SemanticSyntax.for_session()` defaults to returning `self` for
+stateless adapters while letting stateful adapters keep per-snapshot caches
+inside the active `AnalysisSession`, cached by composed adapter instance
+identity.
 
 ## Shared alias and output analysis
 

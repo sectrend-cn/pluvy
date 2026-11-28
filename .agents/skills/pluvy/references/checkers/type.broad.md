@@ -55,8 +55,9 @@ decoders are `from_str`, `from_slice`, `from_value` and `from_reader`; a local
 the `use` declaration or path (a nested `mod` does not affect root-level paths),
 whereas leading `::serde_json::...` always refers to the external crate and
 retains that external identity for every expanded `use` item (so
-`use ::serde_json::to_string as enc;`, `use ::serde_json as ext;` and
-`use {::serde_json::to_string as enc};` still classify as external encoders even
+`use ::serde_json::to_string as enc;`, `use ::serde_json as ext;`,
+`use {::serde_json::to_string as enc};` and
+`use ::{serde_json::to_string as enc};` still classify as external encoders even
 when a local `mod serde_json` exists), and
 `to_writer` and `impl Serialize::serialize` methods are not classified. Encoded
 results are tracked through `?`, `.await`, zero-argument `.unwrap()`,
@@ -70,8 +71,10 @@ encoded value itself directly reaches a permitted output or third-party input;
 `.map_err(...)` is not a transparent wrapper, so
 `let r = serde_json::to_string(u).map_err(|e| e.to_string())?; println!("{r}");`
 treats the result as a derived value and reports `type.broad`. Struct, tuple and
-array literals (`Envelope { body: payload }`, or `[p]` inside a macro argument
-such as `println!("{:?}", [p])`) do not prove container forwarding, and derived
+array literals (`Envelope { body: payload }`, or single-element tuples `(p,)` /
+`msg = (p,)` and arrays `[p]` inside macro arguments such as
+`println!("{:?}", (p,))` or `println!("{:?}", [p])`) do not prove container
+forwarding, and derived
 values (`payload.len()`, `body.as_bytes()`, `to_string(&u).unwrap().len()`,
 slices and indexing such as `&payload[..1]` or `payload[0]`) do not exempt the
 carrier (use `serde_json::to_vec` with `stdout().write_all(&bytes)` rather than
@@ -80,18 +83,27 @@ carrier (use `serde_json::to_vec` with `stdout().write_all(&bytes)` rather than
 `{name}`, `{name:?}`, `{name:spec}` and explicit named arguments such as
 `println!("{p}", p = payload)` when the first argument is a literal format
 string—a non-literal first argument such as `concat!(...)` does not parse
-captures; both internal captures and print captures resolve in the capture
-site's lexical scope, so an inner block
-`{ let payload = 1; println!("{payload}"); }` does not exempt an outer encoding
-and an inner shadowed internal capture
-`{ let payload = 1; let _s = format!("{payload}"); }` does not taint an outer
-encoding that is otherwise only printed, while captures still require single
+captures; both internal captures and print captures resolve to the binding
+visible at the capture site—the nearest preceding same-named declaration in
+scope—so an inner block `{ let payload = 1; println!("{payload}"); }` does not
+exempt an outer encoding, rebinding before an internal capture in the same scope
+(`let p = 0; let p = serde_json::to_string(&1)?; let _s = format!("{p}");`)
+binds the capture to the latest encoding and reports `type.broad` while
+rebinding after output (`let p = 1; let _s = format!("{p}");`) does not taint
+the earlier encoding, and `if let`/`while let` condition-pattern bindings stay
+local to the guarded branch
+(`if let Some(p) = Some(1) { let _s = format!("{p}"); }` does not taint an outer
+encoding that is otherwise only printed), while captures still require single
 assignment so a reassigned binding stays reported and share the
 all-reads-to-output rule so `format!("{payload}"); println!("{}", payload);`
 still reports; `{{`/`}}` escapes do not capture, `{payload_more}` does not match
-`payload`, explicit arguments are transparent through parentheses and `&`/`&mut`
-such as `println!("{}", (&p))`, `println!("{}", ((p)))`,
-`println!("{msg}", msg = (p))` and `&mut p`, printing only a derived value does
+`payload`, explicit arguments are transparent through parentheses and complete
+borrow wrappers `&p`/`&mut p` (including named arguments) such as
+`println!("{}", (&p))`, `println!("{}", ((p)))`, `println!("{msg}", msg = (p))`,
+`println!("{}", &mut p)` and `println!("{msg}", msg = &mut p)`, whereas
+trailing-comma single-element tuples `(p,)` (including
+`println!("{msg:?}", msg = (p,))`) and arrays `[p]` are opaque and report
+`type.broad`, printing only a derived value does
 not exempt the carrier, and a local `macro_rules!` of the same name shadows the
 macro in the file), `std::io::stdout()`/`stderr()` (optionally `.lock()`,
 parenthesized/borrowed as `(&mut std::io::stdout()).write_all(...)`, or held in

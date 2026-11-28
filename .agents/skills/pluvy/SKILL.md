@@ -297,7 +297,9 @@ Rules that apply to every checker:
   the top level.
 - `third_party_modules` is a top-level list of exact import specifiers; adapters
   may extend a configured crate root to sub-items imported from that external
-  crate (Rust). It grants a directional library-input exception for erased
+  crate (Rust), while keyword roots (`crate`, `self`, `super`, including
+  whole-root aliases such as `use crate as api;` or `use super as api;`) stay
+  internal. It grants a directional library-input exception for erased
   dictionaries, not a file or checker exemption.
 - `type.broad.encoding` holds four lists, all empty by default: `encoders`,
   `decoders`, `outputs` and `instance_outputs`. They extend built-in

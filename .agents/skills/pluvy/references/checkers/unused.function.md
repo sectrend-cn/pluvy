@@ -51,11 +51,15 @@ and `use crate::m::k as mk`, and block-scoped aliases such as
 `use crate::h as k;`) resolve by the binding visible at the call site and link
 by target declaration identity directly to their target declarations—so inside
 an inline module that also defines a same-named `fn h()`, `crate::h()` marks the
-root `h` used and leaves the inner `h` unused, a module-level alias shadowed by
-a local closure (`let k = || {}; k();`) resolves to that closure rather than the
-shadowed function (and therefore does not emit `unused.return`), a target
-function's own same-named parameter (`fn h(h: i32)`) does not interfere with
-call resolution, and downstream rules such as `unused.return` match bare calls.
+root `h` used and leaves the inner `h` unused, a module-level alias shadowed at
+the call site by a local closure (`let k = || {}; k();`), a parameter
+(`fn go(k: fn()) { k(); }`), a local item (`fn k() {} k();`) or a pattern
+binding (`if let Some(k) = opt { k(); }`) resolves to that lexical binding
+rather than the shadowed function (and therefore does not emit `unused.return`;
+module boundaries do not inherit enclosing module names), a target function's
+own same-named parameter (`fn h(h: i32) -> i32 { h }`) does not interfere with
+`crate::h(h)` or alias `k(1)` resolution, and downstream rules such as
+`unused.return` match bare calls.
 Paths whose `super::` steps past the file root
 (such as a root-level `use super::h as g; g();` or `super::super::h()` inside a
 single-level inline module) stay unresolved and do not match an in-file `h` or

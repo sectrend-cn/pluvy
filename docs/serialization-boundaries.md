@@ -18,7 +18,8 @@ Declare third-party import specifiers explicitly at policy level:
 
 The default is an empty list. Entries match the actual import module exactly
 (adapters may extend a configured crate root to sub-items imported from that
-external crate in Rust); import aliases retain that identity. Do not list
+external crate in Rust, while keyword roots stay internal); import aliases
+retain that identity. Do not list
 application modules to bypass
 typing. This setting grants a directional boundary exception, not a file or
 checker exemption. Internal dictionaries and other broad carriers remain checked.
@@ -157,8 +158,9 @@ external crate (including single items `use vendor_api::Client;`, grouped
 imports `use vendor_api::{Client};`, aliases `use vendor_api::Client as Api;`,
 deep paths `use vendor_api::a::b::Client;`, and `use ::vendor_api::Client;` under
 a same-named local `mod`); multiple crate roots do not interfere regardless of
-configuration order. Relative imports from a local `mod`, keyword roots (such as
-`use crate::m::Client;` when `crate`, `self` or `super` is configured), sibling
+configuration order. Relative imports from a local `mod`, keyword roots (both sub-item imports such
+as `use crate::m::Client;` and whole-root aliases such as `use crate as api;`
+or `use super as api;` when `crate`, `self` or `super` is configured), sibling
 crates (`use vendor_api_ext::Client;`) and wildcard imports (`use vendor_api::*;`)
 are not classified; Python, Go, Java, JavaScript, TypeScript and TSX retain
 exact import matching (configuring a package root such as `vendor` does not
@@ -167,14 +169,27 @@ classify `vendor.sub`). Configuring a full item path (such as
 aliases and groups) and does not classify direct paths. Local `mod` shadowing is
 checked in the module directly enclosing the `use` declaration or path (a nested
 `mod` does not affect root-level paths), whereas leading `::` paths always
-target external crates and are never shadowed by a local `mod` (known limit:
-within one block, a relative path placed after a leading `::` path—or inside the
-same expression as a leading `::` path—is conservatively classified as the
-external crate, whereas a relative path placed before a leading `::` path,
-cross-function usage and single-form usage remain exact). Listing an encoder
-crate itself
-(such as `serde_json`) in `third_party_modules` reports both `type.boundary` and
-`type.broad` on an unemitted encoding result regardless of configuration order.
+target external crates and are never shadowed by a local `mod` (known limit: a
+configured crate-root binding for a leading `::` path lives in that statement's
+sequential scope region and visibility is tracked at statement-region
+granularity, so within one block a relative path in the same expression as a
+leading `::` path, in a later statement, or in an earlier ordinary expression
+statement in the same region—such as
+`drop(vendor_api::Client::fetch()); drop(::vendor_api::Client::fetch());`—is
+conservatively classified as the external crate and reports two `type.boundary`
+findings; only a relative path evaluated in an earlier sequential region, such
+as the initializer of a preceding `let` statement
+`let _rel = vendor_api::Client::fetch(); drop(::vendor_api::Client::fetch());`
+which reports one finding, cross-function usage and single-form usage remain
+exact). Listing an encoder crate itself (such as `serde_json`) in
+`third_party_modules` reports both `type.boundary` and `type.broad` on a
+consumed unemitted encoding result (returned directly, bound and read later, or
+passed through `.unwrap()`, including `let _ = serde_json::to_string(&1).unwrap();`)
+regardless of configuration order; by exception, directly discarding the raw
+call result without consuming it (`let _ = serde_json::to_string(&1);`,
+statement-position `serde_json::to_string(&1);`, or binding an unread local such
+as `let _s = serde_json::to_string(&1);`, including behind `?`) reports only
+`type.broad` (unknown external calls do not emit `unused.return`).
 
 ## Serialization and output boundaries
 
@@ -293,8 +308,9 @@ consume(body); // reported by type.broad
   directly enclosing the `use` or path (a nested `mod` does not affect root-level
   paths), whereas leading `::serde_json::...` always refers to the external crate
   and retains that external identity for every expanded `use` item (so
-  `use ::serde_json::to_string as enc;`, `use ::serde_json as ext;` and
-  `use {::serde_json::to_string as enc};` still classify as external encoders
+  `use ::serde_json::to_string as enc;`, `use ::serde_json as ext;`,
+  `use {::serde_json::to_string as enc};` and
+  `use ::{serde_json::to_string as enc};` still classify as external encoders
   under a local `mod serde_json`).
   Each returns a single `Result`, so the carrier is the bound value behind `?`,
   zero-argument `.unwrap()` or single-argument `.expect(...)` (calls with other
@@ -311,17 +327,27 @@ consume(body); // reported by type.broad
   explicit named arguments such as `println!("{p}", p = payload)` when the first
   argument is a literal format string—a non-literal first argument such as
   `concat!(...)` does not parse captures; both internal captures and print
-  captures resolve in the capture site's lexical scope, so an inner block
-  `{ let payload = 1; println!("{payload}"); }` does not exempt an outer encoding
-  and an inner shadowed capture
-  `{ let payload = 1; let _s = format!("{payload}"); }` does not taint an outer
-  encoding that is otherwise only printed, while captures require single
+  captures resolve to the binding visible at the capture site—the nearest
+  preceding same-named declaration in scope—so an inner block
+  `{ let payload = 1; println!("{payload}"); }` does not exempt an outer encoding,
+  rebinding before an internal capture in the same scope
+  (`let p = 0; let p = serde_json::to_string(&1)?; let _s = format!("{p}");`)
+  binds the capture to the latest encoding and reports `type.broad` while
+  rebinding after output (`let p = 1; let _s = format!("{p}");`) does not taint
+  the earlier encoding, and `if let`/`while let` condition-pattern bindings stay
+  local to the guarded branch
+  (`if let Some(p) = Some(1) { let _s = format!("{p}"); }` does not taint an
+  outer encoding that is otherwise only printed), while captures require single
   assignment and share the all-reads-to-output rule so
   `format!("{payload}"); println!("{}", payload);` still reports; `{{`/`}}`
   escapes do not capture, `{payload_more}` does not match `payload`, explicit
-  arguments are transparent through parentheses and `&`/`&mut` such as
-  `println!("{}", (&p))`, `println!("{}", ((p)))`, `println!("{msg}", msg = (p))`
-  and `&mut p`, and a local `macro_rules!` of the same name shadows the macro in
+  arguments are transparent through parentheses and complete borrow wrappers
+  `&p`/`&mut p` (including named arguments) such as `println!("{}", (&p))`,
+  `println!("{}", ((p)))`, `println!("{msg}", msg = (p))`,
+  `println!("{}", &mut p)` and `println!("{msg}", msg = &mut p)`, whereas
+  trailing-comma single-element tuples `(p,)` (including
+  `println!("{msg:?}", msg = (p,))`) and arrays `[p]` are opaque and report
+  `type.broad`, and a local `macro_rules!` of the same name shadows the macro in
   the file); `std::io::stdout()` /
   `std::io::stderr()` (optionally `.lock()`, parenthesized/borrowed as
   `(&mut io::stdout()).write_all(...)`, or held in a single-assignment local)
@@ -342,8 +368,10 @@ consume(body); // reported by type.broad
   a single-assignment `let`, `?`, `.await`, zero-argument `.unwrap()`,
   single-argument `.expect(...)`, borrows `&`/`&mut`, parentheses or `as`
   conversions). Wrapping an encoding in a struct, tuple or array literal
-  (`Envelope { body: wrapped }`, or `[p]` inside a macro argument such as
-  `println!("{:?}", [p])`) does not prove container forwarding, and derived
+  (`Envelope { body: wrapped }`, or single-element tuples `(p,)` /
+  `msg = (p,)` and arrays `[p]` inside macro arguments such as
+  `println!("{:?}", (p,))` or `println!("{:?}", [p])`) does not prove container
+  forwarding, and derived
   values (`text.len()`, `text.as_bytes()`, `to_string(&u).unwrap().len()`,
   `.map_err(...)`, slices and indexing such as `&text[..1]` or `text[0]`) do not
   exempt the carrier—use
