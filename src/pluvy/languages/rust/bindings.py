@@ -27,7 +27,9 @@ def _visible_binding(node: Node, name: str) -> Node | None:
 
     A Rust module does not inherit the names of the module that declares it, so the walk
     stops once it leaves the innermost module boundary, and value bindings and use aliases
-    of one scope compete at that scope before any enclosing scope answers.
+    of one scope compete at that scope before any enclosing scope answers. A let chain does
+    not move the queried point, so each of its conditions answers with the operands written
+    ahead of it only.
     """
     point = node
     current = node.parent
@@ -37,7 +39,8 @@ def _visible_binding(node: Node, name: str) -> Node | None:
             return found
         if current.type == "mod_item":
             return None
-        point = current
+        if current.type != "let_chain":
+            point = current
         current = current.parent
     return None
 

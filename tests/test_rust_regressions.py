@@ -343,3 +343,82 @@ def test_try_suffix_stays_transparent_inside_a_print_argument(argument: str) -> 
 def test_derived_print_arguments_stay_an_internal_use(argument: str) -> None:
     """A derived value or an unapproved call keeps the payload an internal use."""
     assert _diagnostics(_try_binding(argument)) == [("type.broad", 2, 13)]
+
+
+_CHAIN_ENCODER = "let p = serde_json::to_string(&1).unwrap();"
+_ALIAS_HEADER = "fn h() -> i32 { 1 }\nuse crate::h as k;\n"
+
+
+@pytest.mark.parametrize(
+    ("guard", "expected"),
+    [
+        (
+            'if let Some(p) = Some(1) && let Some(q) = Some(format!("{p}")) { let _ = q; }',
+            [],
+        ),
+        (
+            'if let Some(x) = None::<i32> && let Some(p) = Some(format!("{p}")) { let _ = p; }',
+            [("type.broad", 1, 24)],
+        ),
+        (
+            "if let Some(a) = Some(1) && let Some(p) = Some(2) "
+            '&& let Some(r) = Some(format!("{p}")) { let _ = r; }',
+            [],
+        ),
+        (
+            'if let Some(q) = Some(format!("{p}")) && let Some(p) = Some(1) '
+            "{ let _ = p; let _ = q; }",
+            [("type.broad", 1, 24)],
+        ),
+        (
+            'if let Some(p) = Some(format!("{p}")) { let _ = p; }',
+            [("type.broad", 1, 24)],
+        ),
+        (
+            'if let Some(a) = Some(1) && let Some(p) = Some(2) { let _ = format!("{p}"); }',
+            [],
+        ),
+        (
+            "if true { let _ = 1; } else if let Some(p) = Some(1) "
+            '&& let Some(q) = Some(format!("{p}")) { let _ = q; }',
+            [],
+        ),
+    ],
+)
+def test_chain_condition_sees_the_bindings_written_ahead_of_it(
+    guard: str, expected: list[Diagnostic]
+) -> None:
+    """Each condition of a let chain sees only the conditions that have finished binding."""
+    source = f'pub fn run() {{ {_CHAIN_ENCODER} {guard} println!("{{}}", p); }}'
+    assert _diagnostics(source) == expected
+
+
+def test_while_let_chain_capture_is_the_earlier_condition_binding() -> None:
+    """A while let chain answers its later condition with the binding written ahead of it."""
+    source = (
+        "pub fn run(mut it: std::vec::IntoIter<i32>) { "
+        f"{_CHAIN_ENCODER} "
+        'while let Some(p) = it.next() && let Some(q) = Some(format!("{p}")) '
+        "{ let _ = q; } "
+        'println!("{}", p); }'
+    )
+    assert _diagnostics(source) == []
+
+
+@pytest.mark.parametrize(
+    ("guard", "expected"),
+    [
+        ("if let Some(k) = None::<fn()> && { k(); true } {}", []),
+        ("if let Some(k) = { k(); None::<fn()> } {}", [("unused.return", 3, 34)]),
+        ("if true && let Some(k) = None::<fn()> && { k(); true } {}", []),
+        (
+            "if true && let Some(k) = Some(1) && k > 0 { let _ = k; } else { k(); }",
+            [("unused.return", 3, 79)],
+        ),
+    ],
+)
+def test_chain_operand_sees_only_the_earlier_condition_binding(
+    guard: str, expected: list[Diagnostic]
+) -> None:
+    """A later chain operand keeps the pattern binding while its own value does not."""
+    assert _diagnostics(_ALIAS_HEADER + f"pub fn go() {{ {guard} }}") == expected
