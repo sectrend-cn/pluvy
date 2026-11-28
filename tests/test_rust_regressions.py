@@ -303,3 +303,43 @@ def test_branch_statements_still_count_outside_a_value_position(body: str) -> No
     policy = Policy(checkers=Checkers(function_size=FunctionSizeOptions(statements=1)))
     findings = check(Source("Example.rs", source.encode(), Language.RUST), policy)
     assert "size.statements" in {finding.rule for finding in findings}
+
+
+def _try_binding(argument: str) -> str:
+    return (
+        "pub fn run() -> Result<(), String> {\n"
+        "    let p = serde_json::to_string(&1);\n"
+        f"    {argument}\n"
+        "    Ok(())\n"
+        "}\n"
+    )
+
+
+@pytest.mark.parametrize(
+    "argument",
+    [
+        'println!("{}", p.unwrap()?);',
+        'println!("{}", p?);',
+        'println!("{}", &p?);',
+        'println!("{}", (p)?);',
+        'println!("{msg}", msg=p.unwrap()?);',
+    ],
+)
+def test_try_suffix_stays_transparent_inside_a_print_argument(argument: str) -> None:
+    """A try suffix propagates the error without changing the value it carries."""
+    assert _diagnostics(_try_binding(argument)) == []
+
+
+@pytest.mark.parametrize(
+    "argument",
+    [
+        'println!("{}", p.unwrap()?.as_str());',
+        'println!("{:?}", (p,));',
+        'println!("{}", [p]);',
+        'println!("{}", p.unwrap(1));',
+        'println!("{}", p.expect());',
+    ],
+)
+def test_derived_print_arguments_stay_an_internal_use(argument: str) -> None:
+    """A derived value or an unapproved call keeps the payload an internal use."""
+    assert _diagnostics(_try_binding(argument)) == [("type.broad", 2, 13)]

@@ -1,5 +1,7 @@
 """Rust serializer identities, macro arguments and terminal output APIs."""
 
+from collections.abc import Sequence
+
 from tree_sitter import Node
 
 from pluvy.languages.encoding_syntax import GrammarEncoding
@@ -324,11 +326,20 @@ _IGNORED_TOKENS = _COMMENTS | {"mutable_specifier"}
 
 def _argument_tokens(group: tuple[Node, ...]) -> tuple[Node, ...]:
     """Strip comments, placement markers and complete parentheses from a macro argument."""
-    tokens = tuple(child for child in group if child.type not in _IGNORED_TOKENS)
-    while len(tokens) == 1 and _parenthesized(tokens[0]) and not _holds_comma(tokens[0]):
-        inner = tokens[0].children[1:-1]
-        tokens = tuple(child for child in inner if child.type not in _IGNORED_TOKENS)
+    tokens = _bare_tokens(group)
+    while _strippable(tokens):
+        tokens = (*_bare_tokens(tokens[0].children[1:-1]), *tokens[1:])
     return tokens
+
+
+def _bare_tokens(tokens: Sequence[Node]) -> tuple[Node, ...]:
+    """Drop comments and placement markers the argument's payload does not depend on."""
+    return tuple(child for child in tokens if child.type not in _IGNORED_TOKENS)
+
+
+def _strippable(tokens: tuple[Node, ...]) -> bool:
+    """Report a leading complete parenthesized value, which a tuple keeps by its comma."""
+    return bool(tokens) and _parenthesized(tokens[0]) and not _holds_comma(tokens[0])
 
 
 def _holds_comma(node: Node) -> bool:
@@ -359,9 +370,12 @@ def _borrows(tokens: tuple[Node, ...]) -> int:
 
 
 def _transparent_chain(tokens: tuple[Node, ...]) -> bool:
-    """Require every trailing token to be a proven unwrap or expect call."""
+    """Require every trailing token to be a try suffix or a proven unwrap or expect call."""
     index = 0
     while index < len(tokens):
+        if tokens[index].type == "?":
+            index += 1
+            continue
         if index + 2 >= len(tokens):
             return False
         member, arguments = tokens[index + 1], tokens[index + 2]
