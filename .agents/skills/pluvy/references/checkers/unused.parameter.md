@@ -41,12 +41,18 @@ semantic declarations.
 
 Closure parameters (`|a, b|`, including typed and pattern forms such as
 `|(a, b)|`) are declared parameters of the closure's own scope, so an unread
-closure parameter is reported like any other. `self`, `&self`, `&mut self` and
-`self: Box<Self>` receivers are never candidates. Names bound by `match`, `if let`
-and `for` patterns are local variables rather than parameters. Reads inside macro
-bodies (`println!("{}", value)`) count; a method called only inside a macro
-(`p.len()` in `println!`) leaves the receiver read resolved but records the
-member as uncertain rather than resolved.
+closure parameter is reported like any other. Receiver forms `self`, `&self`,
+`&mut self` and `self: Box<Self>` are excluded. Names bound by `for`, `while`,
+`loop`, `if let` and `match`-arm patterns are local variables that shadow an
+outer parameter of the same name, so an outer parameter that is shadowed without
+being read itself is still reported. Trait implementations do not share
+parameter-read evidence across `impl` blocks: each `impl` is checked
+independently, matching rustc's `unused_variables` behavior. Explicit argument
+reads inside macro bodies (`println!("{}", value)`) count, whereas a parameter
+referenced only through an inline format capture (`println!("{value}")`) may
+still be reported as unused; a method called only inside a macro (`p.len()` in
+`println!`) leaves the receiver read resolved but records the member as
+uncertain rather than resolved.
 
 ## Configuration
 

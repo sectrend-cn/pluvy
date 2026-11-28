@@ -87,7 +87,8 @@ always a `warning`, `test.vacuous` is a `warning` when a test's only assertions
 are snapshot matchers, and `test.deletion` reports a changed snapshot path as a
 `warning`; text labels them and JSON retains them in `findings`. A known
 non-void local or resolved imported function result discarded as a standalone
-call, Python/Go `_` assignment, or JS `void` expression produces a warning.
+call, Python/Go `_` assignment, Rust `let _ = call;`, or JS `void` expression
+produces a warning.
 Unknown external return types are not guessed. Warnings alone leave exit status 0.
 
 Result classification uses the call expression as well as the declaration.
@@ -140,18 +141,22 @@ engine's inference limits.
 
 Rust evidence is syntax-backed rather than rustc or cargo resolution. Trait
 dispatch through generic bounds, `Deref` chains beyond `Box`/`Rc`/`Arc`/`Cow`
-annotations, `use crate::...` module linking, macro-generated code and encoder calls
-written inside macro bodies are not resolved; member tokens after `.` or `::` inside
-macro bodies are treated as unresolved reads, and `#[derive]` items and struct
-patterns count as field reads. Third-party boundaries need an explicit `use` of the
-configured specifier; crate paths used without `use` are not classified.
+annotations, cross-file `use crate::...` or `super::...` module linking,
+macro-generated code and encoder calls written inside macro bodies are not
+resolved; member tokens after `.` or `::` inside macro bodies are treated as
+unresolved reads, trait `impl` blocks do not share parameter-read evidence across
+implementations, and `#[derive]` items (including `#[cfg_attr(..., derive(...))]`)
+and struct patterns count as field reads. In `third_party_modules`, configuring a
+crate root (such as `vendor_api`) classifies direct crate-qualified paths anywhere
+in the file (`vendor_api::Client::fetch()`), whereas configuring a full item path
+(such as `vendor_api::Client`) requires an explicit `use`.
 
 ## Serialization and output boundaries
 
 `type.broad` reports serializer calls that erase concrete internal application
 objects into JSON text or bytes unless every observed use reaches a proven
 output destination or a permitted outbound library call. Alias resolution and
-output forwarding share the same semantic engine across all five supported
+output forwarding share the same semantic engine across all six supported
 languages. Disabling `type.boundary` does not disable serialization checks or
 alter their boundary evidence; disabling `type.broad` disables its serialization
 findings.
@@ -255,20 +260,51 @@ consume(body); // reported by type.broad
 - **Recognized encoders and decoders**: `serde_json::to_string`, `to_string_pretty`,
   `to_vec` and `to_value` (encoders) and `from_str`, `from_slice`, `from_value` and
   `from_reader` (decoders), spelled through explicit `use` bindings, `use ... as`
-  aliases or written directly on the `serde_json` crate path. Each returns a single
-  `Result`, so the carrier is the bound value behind `?`. `to_writer` and
-  `impl Serialize::serialize` methods are not classified.
-- **Recognized outputs**: `println!`, `print!`, `eprintln!` and `eprint!` arguments;
+  aliases, `self as` aliases or written directly on the `serde_json` crate path
+  (including leading `::` paths). A locally declared `mod serde_json` is not treated
+  as the external crate. Each returns a single `Result`, so the carrier is the bound
+  value behind `?`. `to_writer` and `impl Serialize::serialize` methods are not
+  classified.
+- **Recognized outputs**: `println!`, `print!`, `eprintln!` and `eprint!` arguments
+  (including inline format captures such as `println!("{printed}")`, unless a local
+  `macro_rules!` of the same name shadows the macro in the file);
   `std::io::stdout()` / `std::io::stderr()` (`lock()` optional) `write_all`, `write`
-  and `writeln` payload argument `0`; `std::io::Write::write_all` / `write` /
-  `writeln` payload argument `1`; `std::fs::write` payload argument `1`; and
-  `std::fs::File::create().write_all` / `write` payload argument `0`. `write!`,
-  `dbg!`, `format!` and arbitrary writers do not establish egress by name alone.
+  and `writeln` payload argument `0`; `std::fs::write` payload argument `1`; and
+  `std::fs::File::create(...)` (including `File::create("event.json")?.write_all(...)`)
+  `write_all` / `write` payload argument `0`. Standard stream and file outputs
+  require receiver proof: `std::io::Write::write_all` by method or trait name and
+  argument position alone is not accepted, and memory buffers such as
+  `&mut Vec::new()` are not outputs. `write!`, `dbg!`, `format!` and arbitrary
+  writers do not establish egress by name alone.
+- **Direct-flow limits**: an encoded value is exempt only when the value itself
+  reaches a recognized output or permitted third-party input directly (or through
+  a single-assignment `let`, `?`, `.await` or borrow `&`). Wrapping an encoding in
+  a struct, tuple or array literal (`Envelope { body: wrapped }`) does not prove
+  container forwarding, and derived values (`text.len()`, `text.as_bytes()`) do not
+  exempt the carrier—use `serde_json::to_vec` with `stdout().write_all(&bytes)`
+  rather than `to_string` with `write_all(text.as_bytes())`.
 
 ```rust
-let payload = serde_json::to_string(&event)?;
-println!("{payload}");      // permitted terminal output
-forward(payload);            // reported by type.broad
+use std::fs::File;
+use std::io::{self, Write};
+
+fn emit(event: &Event) -> io::Result<()> {
+    let printed = serde_json::to_string(event)?;
+    println!("{printed}");                                      // permitted terminal output
+
+    let streamed = serde_json::to_vec(event)?;
+    io::stdout().write_all(&streamed)?;                         // permitted standard-stream output
+
+    let saved = serde_json::to_vec(event)?;
+    File::create("event.json")?.write_all(&saved)?;             // permitted file output
+
+    let wrapped = serde_json::to_string(event)?;
+    let _envelope = Envelope { body: wrapped };                 // reported by type.broad
+
+    let text = serde_json::to_string(event)?;
+    io::stdout().write_all(text.as_bytes())?;                   // reported by type.broad
+    Ok(())
+}
 ```
 
 Across all languages, conditional result branches (`cond ? encode(x) : text`)
@@ -329,8 +365,9 @@ configuration validation even when `type.broad` is disabled.
 This configuration applies uniformly across Python, Go, Java, Rust, JavaScript,
 JSX, TypeScript and TSX. Exact qualified API names do not resolve arbitrary instance
 methods, computed members or dynamic imports without import evidence; Rust macro
-outputs such as `vendor::publish!(payload)` are matched by their path with
-zero-based `arguments` counted after the format string. Decoder
+outputs such as `vendor::publish!("{}", payload)` are matched by their path with
+zero-based top-level comma-separated `arguments` (skipping only a leading format
+string literal when present). Decoder
 rejection always takes precedence over both `outputs` declarations and
 `third_party_modules` input exemptions, and encoding settings never exempt
 broad annotations (`Any`, `any`), casts or unconverted library return values.

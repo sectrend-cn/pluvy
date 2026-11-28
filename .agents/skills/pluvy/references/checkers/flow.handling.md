@@ -10,10 +10,8 @@ semantically appropriate.
 
 **Severity**: error.
 
-**Languages**: Python, Java, JavaScript, JSX, TypeScript and TSX; the recognized
-wide captures differ. Go and Rust have no exception handlers and register
-neither diagnostic; Rust `Result` handling such as `unwrap_or`, `ok()` or `let _ =
-fallible()?` is not classified as swallowing.
+**Languages**: Python, Java, JavaScript, JSX, TypeScript and TSX (Go and Rust do
+not register this checker); the recognized wide captures differ:
 
 | Language | Wide captures |
 | --- | --- |
@@ -51,6 +49,12 @@ its operator count exceeds `max_chain` and every default is a bare literal, so a
 mixed chain stays silent. The finding is anchored at the deepest `??` (the chain
 head), with the earliest source position breaking a tie. The `||` operator is
 not a coalescing chain and is never reported.
+
+#### Rust
+
+Because Rust models recoverable failures with `Result` rather than exception
+handlers, `Result` handling such as `unwrap_or`, `ok()` or `let _ = fallible()?`
+is not classified as swallowing.
 
 ## Configuration
 

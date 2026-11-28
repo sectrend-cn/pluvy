@@ -60,19 +60,27 @@ resolution limits follow the shared per-checker coverage in
 [checker configuration](checker-configuration.md).
 
 Rust follows the same composition under `languages/rust/`. Its semantic adapter
-resolves `self` receivers and associated functions against the `impl` type that
-declares them, spells a bare `Self` result or parameter as that impl type, binds
-pattern introducers (`let`, `for`, `if let`, `match` arms, closures) as lexical
-declarations, and treats fields of `#[derive]` items and fields bound by struct
-patterns as read. Macro bodies stay untyped token trees: a member token written
-after `.` or `::` inside `println!`-style invocations is recorded as an unresolved
-member read so same-named members are not reported, but encoder calls written
-inside macros are not recognized. `module_names` is the file path, as in Go, so
-`use crate::...` paths do not link across selected snapshots; `exported` keeps
-`pub`/`pub(crate)` items, attributed items, trait impl methods and root `fn main`
-outside `lib.rs`, and treats `_`-prefixed names as intentionally unused, matching
-rustc's own dead-code conventions. Rust registers no failure-flow rule because it
-has no exception handlers.
+attaches only directly declared methods to an `impl` type, resolves `self` receivers
+and associated functions (including `Self::new()`) against that `impl` type, replaces
+`Self` (including nested annotations such as `&Self`) with that impl type, binds
+pattern introducers (`let`, `for`, `while`, `loop`, `if let`, `match` arms, closures)
+as lexical declarations, and treats fields of `#[derive]` items (including
+`#[cfg_attr(..., derive(...))]`) and fields bound by struct patterns as read. Macro
+bodies stay untyped token trees: a member token written after `.` or `::` inside
+`println!`-style invocations is recorded as an unresolved member read so same-named
+members are not reported, but encoder calls written inside macros are not recognized.
+`package()` returns the file path (following Python's precedent rather than Go's), and
+`module_names` uses the extension-stripped file path, so `use crate::...` and
+`super::...` paths do not link across separate snapshots. Within a single file,
+`crate::`, file-root `self::`, inline `mod` `super::`/`self::` paths and
+`use super::name`/`use crate::name` bindings resolve to their corresponding scopes;
+keyword-rooted paths whose target still cannot be resolved retain their final segment
+as an external-use contract so they are not reported, and files declaring an external
+submodule (`mod child;`) treat their private items as potentially used by descendant
+modules. `exported` keeps `pub`/`pub(crate)` items, attributed items, trait impl
+methods and root `fn main` outside `lib.rs`, while `implicit_use()` exempts
+`_`-prefixed names, matching rustc's own dead-code conventions. Rust registers no
+failure-flow rule because it has no exception handlers.
 
 ## Shared alias and output analysis
 
@@ -124,12 +132,16 @@ Current serializer adapters cover Python `json.dumps` plus pydantic
 `JSON.stringify`, imported Go JSON Marshal/MarshalIndent, selected imported
 Gson/Jackson Java serializers and Rust `serde_json` `to_string`/`to_string_pretty`/
 `to_vec`/`to_value` paths (spelled through `use` aliases or directly). Exact scoped
-instance outputs are available in all registered languages. Java interprets
+instance outputs are available in Python, Go, Java, JavaScript, TypeScript and TSX;
+Rust does not recognize instance outputs. Java interprets
 invocation nodes and functional-interface fields; Go supplies the proven first
 payload binding of a byte/error result; Rust spells qualified paths through
-`RustPathNames` and treats `println!`/`print!`/`eprintln!`/`eprint!` arguments and
-standard stream, `Write` and `std::fs::write` payload slots as terminal outputs,
-following a carrier through `?`, `await` and borrows.
+`RustPathNames` and treats unshadowed `println!`/`print!`/`eprintln!`/`eprint!`
+arguments (including inline format captures), receiver-proven standard stream and
+`std::fs::File::create` writers, and `std::fs::write` payload slots as terminal
+outputs, following a carrier directly through `?`, `await` and borrows without
+treating arbitrary `Write` calls, memory buffers, literal containers or derived
+values as outputs.
 Shared flow checks that binding's every read and leaves sibling error results
 independent. Exact supported signatures and conservative limits are documented in
 [Serialization boundaries](serialization-boundaries.md#source-owned-instance-output-callbacks).
@@ -176,7 +188,10 @@ composition.
 `builtin_registry()`. It iterates `builtin_languages()`, attaches each plugin's
 parser, and selects the matching `TestSyntax`; TypeScript and TSX reuse
 `JavaScriptTestSyntax`, and Rust binds `RustTestSyntax`, whose candidates are
-`#[test]` (and `*::test`) functions whose file matches the shared test paths. The private bindings container implements
+`#[test]` (and `*::test`) functions whose file matches the shared test paths (the
+default globs cover `tests/*` and `*/tests/*`, so inline `#[cfg(test)] mod tests`
+modules under `src/` are not checked by `test.integrity` or `test.deletion` unless
+those source paths are added to `paths`). The private bindings container implements
 `BaselineParsing`. Gate bindings are fixed to the built-in language set: a custom
 `AnalyzerRegistry` passed to `main(..., analyzers=...)` does not participate in
 gate composition, so a deleted file in a language outside that set is selected

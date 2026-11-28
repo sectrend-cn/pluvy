@@ -104,10 +104,12 @@ JavaScript/TypeScript/TSX apply the same policy to native `JSON.stringify`, with
 recognized console, standard-stream and imported filesystem outputs. Go recognizes
 imported JSON Marshal/MarshalIndent results with explicit byte/error separation;
 Java recognizes selected imported Gson/Jackson serializer signatures; Rust recognizes
-`serde_json` `to_string`/`to_string_pretty`/`to_vec`/`to_value` results reaching print
-macros, standard stream writers or `std::fs::write`, while encoder calls written inside
-macro invocations stay unrecognized because macro bodies are untyped token trees. Scoped
-instance outputs use language-owned receiver proof across all supported languages.
+`serde_json` `to_string`/`to_string_pretty`/`to_vec`/`to_value` results directly reaching
+unshadowed print macros, receiver-proven standard stream or `std::fs::File::create`
+writers, or `std::fs::write`, while encoder calls written inside macro invocations stay
+unrecognized because macro bodies are untyped token trees. Scoped instance outputs use
+language-owned receiver proof in Python, Go, Java, JavaScript, TypeScript and TSX; Rust
+does not recognize instance outputs.
 See [encoding configuration](serialization-boundaries.md#configuring-encoding-apis)
 for exact signatures, output slots and conservative inference limits.
 
@@ -206,7 +208,8 @@ control nesting 3, five parameters**. Count function signatures and nested bodie
 in line spans. Blank/comment lines and Python docstrings are excluded. Nested
 functions receive independent control-flow checks; their decisions do not inflate
 the enclosing function's complexity. Go grouped parameter names count separately;
-Go receivers and Python `self`/`cls` do not consume the argument budget.
+Go receivers, Python `self`/`cls` and Rust `self` receivers do not consume the
+argument budget.
 
 Document purpose, public contracts, invariants and failure behavior. Use Python
 docstrings, public API documentation and durable architecture records. This shared
@@ -240,12 +243,12 @@ Approvals granted in other projects do not transfer here.
 | `unused.function` | Non-exported functions and methods without resolved references |
 | `unused.field` | Fields without reads; initialization and writes do not count |
 | `unused.return` | Warning for a known non-void result discarded at a call site |
-| `test.tautology` | Mirrored positive-equality assertion operands and literal-true assertions |
+| `test.tautology` | Mirrored positive-equality assertion operands and literal-true assertions (negative and inequality assertions such as `assertNotEqual`, `assert_ne!` and `debug_assert_ne!` are excluded) |
 | `test.vacuous` | Always-true matchers, assertion-free test bodies and snapshot-only tests (snapshot-only warnings) |
 | `test.deletion` | Changed-audit baseline comparison: deleted test-file baseline parsing, test declaration multisets, assertion counts against `removed_assertions`, and snapshot path globs |
 | `flow.swallow` | Wide catch/except handler or `.catch` callback whose subtree contains no re-throw |
 | `flow.fallback` | `??` chain whose operator count exceeds `max_chain` while every direct default is a bare non-nullish literal |
-| `type.assertion` | Python typing casts, TS assertions except `as const`, TS non-null assertions, Java reference casts, Rust pointer `as` casts and `std::mem::transmute`/`transmute_copy` call sites |
+| `type.assertion` | Python typing casts, TS assertions except `as const`, TS non-null assertions, Java reference casts, Rust pointer `as` casts and `std::mem`/`core::mem` `transmute`/`transmute_copy` call sites |
 | `type.suppression` | Recognized suppression comments, Python no-type-check markers and Rust `#[allow]`/`#[expect]` attributes (including `cfg_attr` forms) |
 | `imports.wildcard` | Python wildcard imports |
 | `architecture.owner` | Missing or overlapping configured file owners |

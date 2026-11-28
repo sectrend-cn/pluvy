@@ -18,7 +18,7 @@ projection syntax differ:
 | Python | Indented blocks and the module body | `None` with `is`/`is not` or `==`/`!=`; literal equality with `==`; boolean identity with `is` | Guarded attribute or literal-string-key assignments; conditional dictionary unpacking |
 | Go | Statement lists | Unshadowed `nil` with `==`/`!=`; equality to unshadowed booleans, numbers or strings | Guarded selector assignments; no conditional spread form |
 | Java | Method and constructor bodies | `null` with `==`/`!=`; equality to boolean, number, character or string literals | Guarded field assignments; no conditional spread form |
-| Rust | Blocks in statement position | unshadowed `None` with `==`/`!=`; equality to boolean, number or plain string literals. `if let Some(v) = ...` patterns, `is_none()`/`is_some()` calls and `Option::is_some` paths are not predicates | Guarded `target.field = source.field` assignments; struct-literal entries only when their `if`/`else` leaves the other branch empty, which typed code rarely does; no spread form |
+| Rust | Blocks in statement position and struct literals | Unshadowed `None` with `==`/`!=`; equality to boolean, number or plain string literals. `if let Some(v) = ...` patterns, `is_none()`/`is_some()` calls and `Option::is_some` paths are not predicates | Guarded `target.field = source.field` assignments and struct-literal entries such as `field: if src.f != None { src.f } else {}` (with the struct name as destination and an empty opposite branch); no spread form |
 
 A candidate copies the tested source field or a primitive literal established by
 equality, with an absent or empty opposite branch. Signed numeric literals are
@@ -35,7 +35,7 @@ operations do not establish the pattern.
 For absence and null checks the active branch can be inverted by leaving the
 opposite branch empty; Python `pass` counts as empty. A cluster is a consecutive
 sequence within one statement block, the Python module body, the JavaScript,
-TypeScript and TSX top-level program body, or one object literal, sharing one
+TypeScript and TSX top-level program body, or one object/struct literal, sharing one
 source receiver and one destination binding or construction. Comments and empty
 statements are ignored. Other statements, ordinary properties, unrelated
 spreads, different receivers or different destinations end the cluster, and

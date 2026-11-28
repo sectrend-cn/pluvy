@@ -13,12 +13,25 @@ Reports dependencies forbidden by the configured boundaries.
 | Python and Go | Python and Go boundaries use module-name patterns, and Python relative imports are normalized using their source directory. |
 | JavaScript and TypeScript | JavaScript and TypeScript boundaries use module specifiers or normalized relative path patterns, with and without source extensions, and relative imports also match root-relative paths. |
 | Java | Java imports use qualified type and member names, including static imports and wildcard suffixes. |
-| Rust | `use` declarations expand to `::`-separated paths: `use vendor::api::Client;` is `vendor::api::Client`, `use vendor::{a, b};` yields `vendor::a` and `vendor::b`, `use vendor::*;` is `vendor::*`, `use x as y;` keeps the path `x`, nested lists and `self` keep their full path, and `extern crate name;` is `name`. Paths used without a `use` declaration (`vendor::Client::new()`) and `mod` declarations are not imports. Each expanded path is anchored at its `use` keyword. |
 
 Type-only imports, re-exports, literal `require()` and literal `import()` are
 checked. Include both a package itself and its descendants where needed. All
 matching boundaries apply. Dynamic imports, escaped module strings and build
 aliases still need language-aware review.
+
+#### Rust
+
+`use` declarations expand to canonical `::`-separated paths: `use vendor::api::Client;`
+yields `vendor::api::Client`, `use vendor::{a, b};` yields `vendor::a` and
+`vendor::b`, `use vendor::*;` and `use vendor::{*};` both yield `vendor::*`,
+`use x as y;` keeps the path `x`, nested lists and `self` keep their full path,
+and `extern crate name;` yields `name`. Leading `::` prefixes (`use ::vendor::Client`),
+whitespace around `::` (`use vendor :: Client`) and comments inside use lists are
+normalized to the same canonical identity. Paths written without a `use` declaration
+(`vendor::Client::new()`) and `mod` declarations are not imports. Each expanded path
+is anchored at its `use` keyword.
+
+## Configuration
 
 **Options**: `enabled` (boolean, default `true`); `boundaries` (list, default
 empty). Each boundary is `{"name": ..., "sources": [...], "forbidden_imports":

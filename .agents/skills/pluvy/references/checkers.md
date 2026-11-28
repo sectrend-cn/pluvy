@@ -79,7 +79,7 @@ activate it.
 
 A registered diagnostic reports only for the analyzer that registered it. For
 example, `type.annotation`, `type.signature` and `imports.wildcard` appear in
-Python files only, and `type.assertion` covers Python, Java, Rust, TypeScript and TSX
+Python files only, and `type.assertion` covers Python, Java, TypeScript, TSX and Rust
 but not Go or JavaScript. Rust has no exception handlers, so it registers no
 `flow.handling` diagnostic.
 
@@ -105,7 +105,7 @@ module-level functions; its page records the per-language candidate rules.
 | [`unused.function`](checkers/unused.function.md) | Non-exported functions and methods without resolved references | All |
 | [`unused.field`](checkers/unused.field.md) | Fields without reads; initialization and writes alone do not count | All |
 | [`unused.return`](checkers/unused.return.md) | Known non-void results discarded at a call site; always a warning | All |
-| [`type.assertion`](checkers/type.assertion.md) | Unchecked casts and assertions | Python, Java, Rust, TypeScript, TSX |
+| [`type.assertion`](checkers/type.assertion.md) | Unchecked casts and assertions | Python, Java, TypeScript, TSX, Rust |
 | [`type.suppression`](checkers/type.suppression.md) | Foreign suppression directives and malformed or unused next-line exceptions | All |
 | [`imports.wildcard`](checkers/imports.wildcard.md) | Python wildcard imports | Python |
 | [`architecture.owner`](checkers/architecture.owner.md) | Missing or overlapping responsibility owners | All |

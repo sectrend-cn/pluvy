@@ -22,7 +22,7 @@ callback's declared contract takes precedence over its body.
 | Language | Discarded-return rules |
 | --- | --- |
 | Java | A Java overload family that mixes void and non-void members does not produce a discarded-return warning. |
-| Rust | A declared `-> T` return type proves a result unless it is `()` or `!`; an unannotated function proves one only through `return <expr>` statements or a literal/constructor tail expression, so `fn run() { helper(); }` discarding a helper's unannotated tail call is not guessed. Calls inside macro bodies are not classified. |
+| Rust | A declared `-> T` return type proves a result unless it is `()` or `!`, and calls returning `()` or `return ();` do not count; an unannotated function or closure proves a result only from non-unit `return` expressions or a literal/constructor tail expression, so a semicolon-free tail call such as `let f = || { helper() }; f();` is not guessed when `helper` has no proven non-unit return. Calls inside macro bodies are not classified. |
 
 **Options**: None beyond `enabled` (boolean, default `true`).
 

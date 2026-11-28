@@ -34,19 +34,25 @@ bindings.
 
 #### Rust
 
-Rust does not provide the dictionary-carrier exceptions either, although a
-`serde_json::Value` annotation (imported explicitly) is treated as a broad
-carrier for the typed-converter check. Imports are configured by exact `use`
-path identity: `use vendor_api::Client;` matches
-`"third_party_modules": ["vendor_api::Client"]`, and the path's first segment
-(`vendor_api`) is also bound so crate-qualified calls resolve; a crate path used
-without any `use` declaration is not classified. Typed ingress is a turbofish or
-annotated generic call (`decode::<User>(&raw)`, `raw.parse::<User>()`) or a
-call whose local target returns a concrete non-`dyn Any`/`Value` type; built-in
-converters include `to_string`, `to_owned`, `into`, `try_into`, `parse`,
-`String::from_utf8` and the primitive `::from` conversions. A `let` binding is
-ingress, so an unconverted result bound to a local is reported where that local
-is used, not at the call.
+An explicitly imported `serde_json::Value` (including aliases such as
+`use serde_json::Value as Json`) receives the dictionary-carrier exception when
+every read supplies an argument to a configured library, whereas a `Value` or
+`Json` returned from a configured library (for example `Client::fetch::<Json>()`)
+or received as a callback parameter still requires typed ingress conversion and
+reports `type.boundary` if left unconverted. In `third_party_modules`, the
+leading segment of any `::` path in the file binds as a crate root, so
+configuring a crate root (`"vendor_api"`) classifies direct crate-qualified calls
+(`vendor_api::Client::fetch()`) without a `use` declaration, while configuring a
+full item path (`"vendor_api::Client"`) requires an explicit `use`. Typed ingress
+is recognized for turbofish `generic_function` calls (`decode::<User>(&input)`,
+`raw.parse::<User>()`, including parenthesized receivers such as
+`(raw).parse::<User>()`) and calls whose local target returns a concrete
+non-`dyn Any`/`Value` type; built-in converters include `to_string`, `to_owned`,
+`into`, `try_into`, `parse`, `String::from`, `String::from_utf8`,
+`str::from_utf8` and the primitive `::from` conversions. When a raw third-party
+result is bound by a `let` declaration without conversion, `type.boundary` is
+reported at the `let` binding declaration rather than at later uses of that
+local.
 
 ## Configuration
 

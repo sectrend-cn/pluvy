@@ -19,7 +19,6 @@ control-flow statements differ:
 | JavaScript, TypeScript, TSX | `it(...)` and `test(...)` callbacks; `expect(...).matcher(...)` chains and `assert*`/`_assert*` calls. Tautology detection covers `expect(...).toBe`/`toEqual`/`toStrictEqual`, single-argument literal-`true` assertions, and `assert`/`_assert` members `equal`, `strictEqual`, `deepEqual` and `deepStrictEqual`. | `if`, `for`, `for...in`/`for...of`, `while`, `do`, `try`, `switch`, `with` and `throw`. |
 | Go | `func Test*` functions; `t.Error*`, `t.Fatal*` and `t.Fail*` calls. | `if`, `for`, `switch` and `select`. |
 | Java | `@Test` methods; `Assertions.assert*` and inherited `assert*` calls plus `assert` statements. Tautology detection covers literal-`true` and `==`-mirrored `assert` statements, `assertTrue(true)`, and the positive-equality calls `assertEquals` and `assertSame`. | `if`, `for`, enhanced `for`, `while`, `do`, `try`, try-with-resources, `switch`, `synchronized` and `throw`. |
-| Rust | functions carrying a `#[test]` attribute, or an attribute path ending in `::test` such as `#[tokio::test]`; `#[should_panic]` counts as the test's assertion. `assert!`, `assert_eq!`, `assert_ne!`, `debug_assert!`, `debug_assert_eq!` and `debug_assert_ne!` macros are assertions, with tautology detection covering `assert!(true)` and mirrored top-level arguments of the equality macros. Arguments are grouped by top-level commas, so commas inside string literals or nested delimiters do not split them. | `if`, `while`, `loop`, `for`, `match`, `return`, `break`, `continue` and the `?` operator. |
 
 A test is reported by default only when its path matches one of the default test
 globs. The checker classifies recognized assertions one site at a time. A
@@ -27,16 +26,16 @@ recognized assertion is a tautology only in these frozen positive forms: a
 literal-`true` assertion; a single-argument literal-`true` call whose name is not
 negated; an `assert` statement whose operands mirror on `==`/`is`, or an equality
 matcher whose expected and actual operands mirror; or a named positive-equality
-call from the per-language set in the table above. Negative and non-equality
-forms such as `assertNotEqual`, `assertLess`, `assertFalse` and `assert.notEqual`
-stay outside the set. The always-true matchers are `.not.toThrow()`,
+call from the per-language set. Negative and non-equality
+forms such as `assertNotEqual`, `assertLess`, `assertFalse`, `assert.notEqual`,
+`assert_ne!` and `debug_assert_ne!` stay outside the set. The always-true matchers are `.not.toThrow()`,
 `toBeTruthy()` and `toBeDefined()`. Go does not claim mirrored or always-true
 forms. Each assertion site produces at most one diagnostic, and a test containing
 both kinds reports each defective site separately.
 
 A test with no recognized assertion is vacuous only when its body also has no
 unrecognized call and no control-flow, context-manager or abort statement listed
-in the table. This is the conservative confirmed-no-assertion standard: only a
+for its language. This is the conservative confirmed-no-assertion standard: only a
 body made of literals, assignments and print calls is reported. Calls to the language
 print family are exempt from that conservative check: Python `print`,
 JavaScript-family `console.*`, Go `fmt.Print*`/`log.Print*`, Java
@@ -60,6 +59,27 @@ both diagnostics independently. A missing-assertion or snapshot finding can also
 be avoided by removing the test from the configured test paths. Disabling
 `test.integrity` disables both diagnostics, and text reports list the switch name
 rather than the diagnostic IDs.
+
+#### Rust
+
+Test declarations are functions carrying a `#[test]` attribute or an attribute
+path ending in `::test` (such as `#[tokio::test]`), and `#[should_panic]` counts
+as the test's assertion. The `assert!`, `assert_eq!`, `assert_ne!`,
+`debug_assert!`, `debug_assert_eq!` and `debug_assert_ne!` macros are recognized
+assertions. Tautology detection covers `assert!(true)`, `debug_assert!(true)`,
+and mirrored operands of `assert!` (on `==`), `debug_assert!` (on `==`),
+`assert_eq!` and `debug_assert_eq!`; `assert_ne!` and `debug_assert_ne!` are
+recognized assertions but are never reported as tautologies. Arguments are
+grouped by top-level commas so commas inside string literals or nested
+delimiters do not split them; string operands participate in comparison, and
+optional format messages are skipped only after the assertion expressions.
+Control-flow and abort statements for the conservative missing-assertion check
+are `if`, `while`, `loop`, `for`, `match`, `return`, `break`, `continue` and the
+`?` operator. Because the default `paths` match `tests/*` and `*/tests/*` rather
+than `src/*`, inline `#[cfg(test)] mod tests` modules in source files are not
+checked unless `paths` is configured to include them.
+
+## Configuration
 
 **Options**: `enabled` (boolean, default `true`); `paths` (tuple of strings,
 default `("test_*.py", "*/test_*.py", "*_test.py", "tests/*", "*/tests/*",
@@ -92,8 +112,9 @@ Incorrect — `globs` is not an option and unknown options are rejected:
 Known limits are deliberate. A custom assertion helper is recognized only when
 its name starts with `assert` or `_assert`; other helpers suppress the
 missing-assertion signal but are never proven to assert. Negative and inequality
-assertions (`assertNotEqual`, `assertLess`, `assert.notStrictEqual`) are not
-reported as tautologies: they fail rather than pass, which is a different defect
+assertions (`assertNotEqual`, `assertLess`, `assert.notStrictEqual`,
+`assert_ne!`, `debug_assert_ne!`) are not reported as tautologies: they fail
+rather than pass, which is a different defect
 outside this checker. `assertFalse(false)` is not detected. A custom equality
 helper outside the per-language set is not a tautology, although an
 `assert*`/`_assert*` name still counts as an assertion for the conservative

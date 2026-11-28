@@ -71,7 +71,7 @@ only default options.
 | `unused.field` | None | Fields without reads, including write-only fields |
 | `unused.return` | None | Non-failing warnings for discarded known return values |
 | `type.assertion` | None | Unchecked type assertions and casts |
-| `type.suppression` | None | Shared foreign suppression directives in every supported language, `NOSONAR`/`CHECKSTYLE:OFF`/`noinspection` only in Java, `#[allow]`/`#[expect]` (and `cfg_attr` carrying them) only in Rust, plus malformed or unused [next-line exceptions](comment-suppressions.md) |
+| `type.suppression` | None | Shared foreign suppression directives in every supported language, `NOSONAR`/`CHECKSTYLE:OFF`/`noinspection` only in Java, `#[allow]`/`#[expect]` (and `cfg_attr` applying them) only in Rust, plus malformed or unused [next-line exceptions](comment-suppressions.md) |
 | `imports.wildcard` | None | Python wildcard imports |
 | `architecture.owner` | `owners: []` | Exactly one responsibility owner when owners are configured |
 | `architecture.structure` | `placements: []` | Selected source paths must match their configured owning locations |
@@ -173,7 +173,7 @@ The remaining nine diagnostic IDs are registered per language:
 
 A registered diagnostic can only report for the analyzer that registered it:
 `type.annotation`, `type.signature` and `imports.wildcard` appear in Python files
-only, and `type.assertion` covers Python, Java, Rust, TypeScript and TSX but not Go
+only, and `type.assertion` covers Python, Java, TypeScript, TSX and Rust but not Go
 or JavaScript. Rust has no exception handlers, so it registers neither `flow.swallow`
 nor `flow.fallback`.
 
@@ -188,7 +188,7 @@ JSON encoding forms described in
 | Java | `java.lang.Object`, unbounded wildcards and recognized raw collections, plus recognized Gson/Jackson results |
 | JavaScript and JSX | `JSON.stringify` results only; JavaScript has no type annotations to check |
 | TypeScript and TSX | `any`, `unknown`, `object` and empty object types, plus `JSON.stringify` results |
-| Rust | `dyn Any` (including `std::any::Any`/`core::any::Any`) and `serde_json::Value` paths, plus recognized `serde_json` `to_string`/`to_string_pretty`/`to_vec`/`to_value` results; `type.assertion` covers `as` casts to pointer types and `std::mem::transmute`/`transmute_copy` call sites |
+| Rust | `dyn Any` (including `std::any::Any`/`core::any::Any`/`alloc::any::Any`) and `serde_json::Value` paths (including variant paths), plus recognized `serde_json` `to_string`/`to_string_pretty`/`to_vec`/`to_value` results |
 
 Python broad annotation markers such as `Any` or `object` are reported by
 `type.annotation`, and a `typing.Any` reference additionally triggers

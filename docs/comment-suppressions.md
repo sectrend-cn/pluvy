@@ -62,8 +62,9 @@ supported languages and report `type.suppression`:
   run-level `test.deletion` diagnostic are rejected as `type.suppression`.
 - **Standalone physical line**: Place the directive on its own line immediately
   above the line where the finding starts. Trailing end-of-line comments, block
-  comments (`/* ... */`), file-wide directives, missing reasons, and blank or
-  comment lines between the directive and its target report `type.suppression`.
+  comments (`/* ... */` in Go, Java, Rust, and the JavaScript family), file-wide
+  directives, missing reasons, and blank or comment lines between the directive
+  and its target report `type.suppression` and do not suppress any finding.
 - **Exact target coverage**: Every finding on that immediately following line
   matching the named diagnostic ID is omitted; all other rules and lines remain
   active. For example, suppressing `type.broad` on a mixed line covers both

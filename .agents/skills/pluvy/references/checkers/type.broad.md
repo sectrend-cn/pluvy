@@ -16,7 +16,6 @@ outside a proven output or a permitted library input.
 | Java | `java.lang.Object`, unbounded wildcards and recognized raw collections, plus recognized Gson/Jackson results |
 | JavaScript and JSX | `JSON.stringify` results only; JavaScript has no type annotations to check |
 | TypeScript and TSX | `any`, `unknown`, `object` and empty object types, plus `JSON.stringify` results; a generic type argument such as the second `unknown` in `Record<string, unknown>` is matched at its own node |
-| Rust | `dyn Any` (`std::any::Any`/`core::any::Any`/`alloc::any::Any`, including bounded forms such as `dyn Any + Send`) and `serde_json::Value` paths, including variant paths such as `serde_json::Value::Null`; a bare `Value` needs an explicit `use serde_json::Value` (or `as` alias) import, so a locally declared `Value` type or a `use serde_json::*` wildcard import is not mistaken for it. Recognized `serde_json::to_string`/`to_string_pretty`/`to_vec`/`to_value` results are tracked through `?`, `.await`, borrows and single-assignment `let` bindings; permitted outputs are `println!`/`print!`/`eprintln!`/`eprint!` arguments, `std::io::stdout()`/`stderr()` (optionally `.lock()`) `write_all`/`write`/`writeln` payload `0`, `std::io::Write::write_all`/`write`/`writeln` payload `1`, `std::fs::write` payload `1` and `std::fs::File::create().write_all`/`write` payload `0` |
 
 An encoding is permitted when it flows exclusively to a proven output or to a
 configured library input. Unshadowed `print`, standard streams, `pathlib`
@@ -40,16 +39,41 @@ generic declarations.
 
 #### Rust
 
-Encoder paths are spelled through explicit `use` bindings, `use ... as` aliases
-or written directly on the crate path (`serde_json::to_string`); `let` bindings
-through `?` and `&` carry the encoding, and struct-literal fields and tuples
-flow to their enclosing construction. `to_writer`, `impl Serialize::serialize`
-methods and encoder calls written inside macro bodies (token trees such as
-`format!("{}", serde_json::to_string(&x)?)`) are not recognized, so a `vec!`
-or `format!` wrapper keeps an encoding invisible rather than permitted. No Rust
-instance outputs are recognized; use explicit `outputs` entries, which also match
-macro invocations such as `vendor::publish!(payload)` with zero-based arguments
-counted after the format string.
+Broad markers are `dyn Any` (`std::any::Any`, `core::any::Any`, `alloc::any::Any`,
+including bounded forms such as `dyn Any + Send`) and `serde_json::Value` paths,
+including leading `::` or spaced spellings, variant paths such as
+`serde_json::Value::Null`, imported `Value::Null`, and `use ... as` or `self as`
+alias variant paths (for example `use serde_json::Value as Json; Json::Null`). A
+bare `Value` requires an explicit `use serde_json::Value` (or `as` alias) import,
+so a locally declared `Value` type or a `use serde_json::*` wildcard import is not
+mistaken for it. Recognized encoders are `serde_json::to_string`,
+`to_string_pretty`, `to_vec` and `to_value` (spelled through explicit `use`
+bindings, `use ... as` or `self as` aliases, leading `::` or crate-qualified
+paths), and recognized decoders are `from_str`, `from_slice`, `from_value` and
+`from_reader`; a locally declared `mod serde_json` is not treated as the external
+encoder, and `to_writer` and `impl Serialize::serialize` methods are not
+classified. Encoded results are tracked through `?`, `.await`, borrows (`&`) and
+single-assignment `let` bindings, and are exempt only when the encoded value itself
+directly reaches a permitted output or third-party input; struct, tuple and array
+literals (`Envelope { body: payload }`) do not prove container forwarding, and
+derived values (`payload.len()`, `body.as_bytes()`) do not exempt the carrier (use
+`serde_json::to_vec` with `stdout().write_all(&bytes)` rather than `to_string` with
+`write_all(body.as_bytes())`). Permitted outputs are `println!`, `print!`,
+`eprintln!` and `eprint!` arguments (including inline format captures such as
+`println!("{payload}")`, unless shadowed by a local `macro_rules!` of the same name
+in the file; printing only a derived value does not exempt the carrier),
+`std::io::stdout()`/`stderr()` (optionally `.lock()`) `write_all`/`write`/`writeln`
+payload `0`, `std::fs::write` payload `1`, and `std::fs::File::create(...)`
+(including `File::create("x")?.write_all(...)`) `write_all`/`write` payload `0`;
+standard stream and file outputs require receiver proof, so calling
+`std::io::Write::write_all` by method or trait name and argument position alone is
+not accepted, and memory buffers such as `&mut Vec::new()` are not outputs. Type
+checking does not descend into macro bodies (token trees such as `vec![...]` or
+`format!("{}", serde_json::to_string(&x)?)`), so broad markers and encoder calls
+written inside macro invocations are not inspected. No Rust `instance_outputs` are
+recognized; use explicit `outputs` entries, which also match macro invocations such
+as `vendor::publish!("{}", payload)` with zero-based top-level comma-separated
+arguments (skipping only a leading format string literal when present).
 
 ## Configuration
 

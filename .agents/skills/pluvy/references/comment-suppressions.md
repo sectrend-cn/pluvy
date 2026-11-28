@@ -62,7 +62,8 @@ comment. Blank lines and other comments are never skipped.
 Only actual parser comment nodes are considered. Strings and template-literal
 text cannot suppress anything. Trailing directives, block comments (Go, Java, Rust and
 the JavaScript family `/* ... */`; Python has no block comment form), file-wide
-forms, missing reasons and malformed syntax produce `type.suppression`. A valid
+forms, missing reasons and malformed syntax produce `type.suppression` and do not
+suppress any finding. A valid
 directive with no matching diagnostic on its target produces the same error.
 Existing per-checker enable flags still apply: a disabled rule emits no findings,
 so a directive selecting it is unused when suppression validation is enabled.
@@ -97,7 +98,8 @@ shared implementation walks the syntax tree itself, so grammars with distinct
 line and block comment node types are filtered correctly. Application composition
 (`plugins/builtins.py`) binds Python `({"comment"}, "#")`, Go
 `({"comment"}, "//")`, Java `({"line_comment", "block_comment"}, "//")`, Rust
-`({"line_comment"}, "//")` and the JavaScript family `({"comment"}, "//")`. The JavaScript family uses the same
+`({"line_comment", "block_comment"}, "//")` and the JavaScript family
+`({"comment"}, "//")`. The JavaScript family uses the same
 shared implementation, so the supported languages stay behaviorally identical by
 construction. Shared `suppressions.py` owns the concrete selector contract,
 syntax and registered-ID validation, usage validation and exact diagnostic
@@ -110,9 +112,10 @@ and import policies cover these modules without configuration changes.
 nested encoders, exact rule/path isolation, broad annotations, invalid selectors,
 blank/comment targets, parser literal isolation, stale directives, partial scope
 and CRLF/indentation for the JavaScript family, and the same acceptance,
-rejection, literal, stale and scope behavior for Python, Go, Rust and Java, including
+rejection, literal, stale and scope behavior for Python, Go and Java, including
 block-comment rejection, per-language registered-rule selection and the Java
 foreign-marker reason case. CLI regressions in `tests/test_cli.py` cover
 additions, removals and replacements in both changed modes plus disk/index
-isolation for the JavaScript family, the full Python matrix and sampled Go,
-Java and Rust operations.
+isolation for the JavaScript family, the full Python matrix and sampled Go and
+Java operations. Rust suppression acceptance, block-comment and invalid-directive
+rejection, and CLI regressions live in `tests/test_rust.py`.
