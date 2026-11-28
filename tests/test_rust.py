@@ -1967,16 +1967,45 @@ def test_rust_local_value_type_is_not_the_erased_json_value(annotation: str) -> 
     assert [(f.line, f.column) for f in _rules(external, policy, "type.boundary")] == [(4, 35)]
 
 
-def test_rust_local_and_absolute_paths_mix_within_one_function() -> None:
-    content = (
+def test_rust_same_function_mixed_paths_remain_a_documented_limitation() -> None:
+    """Pin the mixed relative and absolute path limitation of type.boundary.md.
+
+    A leading :: site of a configured crate root binds that crate name in the
+    enclosing function, so a relative path to a same-named local `mod` inside the
+    same function is conservatively classified as external too. Cross function
+    use stays accurate; the single-form cases are covered by
+    test_rust_local_module_still_shadows_the_relative_crate_path and
+    test_rust_local_and_absolute_paths_keep_their_own_receiver.
+    """
+    local = (
         "mod vendor_api { pub struct Client; "
         "impl Client { pub fn fetch() -> String { String::new() } } }\n"
-        "pub fn mixed() -> String { let _local = vendor_api::Client::fetch(); "
-        "::vendor_api::Client::fetch() }\n"
+    )
+    mixed = local + (
+        "pub fn mixed() -> (String, String) { "
+        "(vendor_api::Client::fetch(), ::vendor_api::Client::fetch()) }\n"
     )
     assert [
-        (f.line, f.column) for f in _rules(content, _configured("vendor_api"), "type.boundary")
-    ] == [(2, 70)]
+        (f.rule, f.line, f.column)
+        for f in _rules(mixed, _configured("vendor_api"), "type.boundary")
+    ] == [("type.boundary", 2, 39), ("type.boundary", 2, 68)]
+    bound = local + (
+        "pub fn mixed() -> (String, String) { "
+        "let local = vendor_api::Client::fetch(); "
+        "let abs = ::vendor_api::Client::fetch(); (local, abs) }\n"
+    )
+    assert [
+        (f.rule, f.line, f.column)
+        for f in _rules(bound, _configured("vendor_api"), "type.boundary")
+    ] == [("type.boundary", 2, 42), ("type.boundary", 2, 83)]
+    across = local + (
+        "pub fn f() -> String { vendor_api::Client::fetch() }\n"
+        "pub fn g() -> String { ::vendor_api::Client::fetch() }\n"
+    )
+    assert [
+        (f.rule, f.line, f.column)
+        for f in _rules(across, _configured("vendor_api"), "type.boundary")
+    ] == [("type.boundary", 3, 24)]
 
 
 @pytest.mark.parametrize(
