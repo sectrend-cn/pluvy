@@ -1,12 +1,14 @@
 """Grammar-independent calculations over typed syntax capabilities."""
 
+from bisect import bisect_left, bisect_right
+
 from tree_sitter import Node
 
 from pluvy.metrics.contracts import Metrics, MetricSyntax
 from pluvy.source import Source
 
 
-def _code_lines(root: Node, source: Source, semantics: MetricSyntax) -> frozenset[int]:
+def _code_lines(root: Node, source: Source, semantics: MetricSyntax) -> tuple[int, ...]:
     """Count token-bearing physical lines, excluding comments and Python docstrings."""
     rows: set[int] = set()
     physical = source.content.splitlines()
@@ -20,7 +22,7 @@ def _code_lines(root: Node, source: Source, semantics: MetricSyntax) -> frozense
             continue
         end = node.end_point.row + (node.end_point.column > 0)
         rows.update(row for row in range(node.start_point.row, end) if physical[row].strip())
-    return frozenset(rows)
+    return tuple(sorted(rows))
 
 
 def _control_metrics(body: Node, source: Source, semantics: MetricSyntax) -> tuple[int, int, int]:
@@ -38,11 +40,11 @@ def _control_metrics(body: Node, source: Source, semantics: MetricSyntax) -> tup
     return complexity, nesting, statements
 
 
-def _measure(node: Node, source: Source, rows: frozenset[int], semantics: MetricSyntax) -> Metrics:
+def _measure(node: Node, source: Source, rows: tuple[int, ...], semantics: MetricSyntax) -> Metrics:
     """Include nested bodies in line spans but isolate their control-flow metrics."""
     body = semantics.body(node)
     complexity, nesting, statements = (1, 0, 0)
     if body is not None:
         complexity, nesting, statements = _control_metrics(body, source, semantics)
-    lines = sum(node.start_point.row <= row <= node.end_point.row for row in rows)
+    lines = bisect_right(rows, node.end_point.row) - bisect_left(rows, node.start_point.row)
     return Metrics(lines, statements, complexity, nesting, semantics.parameters(node, source))
