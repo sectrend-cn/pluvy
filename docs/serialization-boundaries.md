@@ -179,7 +179,7 @@ statement in the same region—such as
 conservatively classified as the external crate and reports two `type.boundary`
 findings; only a relative path evaluated in an earlier sequential region, such
 as the initializer of a preceding `let` statement
-`let _rel = vendor_api::Client::fetch(); drop(::vendor_api::Client::fetch());`
+`let rel = vendor_api::Client::fetch(); drop(rel); drop(::vendor_api::Client::fetch());`
 which reports one finding, cross-function usage and single-form usage remain
 exact). Listing an encoder crate itself (such as `serde_json`) in
 `third_party_modules` reports both `type.boundary` and `type.broad` on a
@@ -327,28 +327,47 @@ consume(body); // reported by type.broad
   explicit named arguments such as `println!("{p}", p = payload)` when the first
   argument is a literal format string—a non-literal first argument such as
   `concat!(...)` does not parse captures; both internal captures and print
-  captures resolve to the binding visible at the capture site—the nearest
-  preceding same-named declaration in scope—so an inner block
+  captures resolve to the binding visible at the capture site—so an inner block
   `{ let payload = 1; println!("{payload}"); }` does not exempt an outer encoding,
   rebinding before an internal capture in the same scope
   (`let p = 0; let p = serde_json::to_string(&1)?; let _s = format!("{p}");`)
   binds the capture to the latest encoding and reports `type.broad` while
   rebinding after output (`let p = 1; let _s = format!("{p}");`) does not taint
-  the earlier encoding, and `if let`/`while let` condition-pattern bindings stay
-  local to the guarded branch
-  (`if let Some(p) = Some(1) { let _s = format!("{p}"); }` does not taint an
-  outer encoding that is otherwise only printed), while captures require single
-  assignment and share the all-reads-to-output rule so
-  `format!("{payload}"); println!("{}", payload);` still reports; `{{`/`}}`
-  escapes do not capture, `{payload_more}` does not match `payload`, explicit
-  arguments are transparent through parentheses and complete borrow wrappers
-  `&p`/`&mut p` (including named arguments) such as `println!("{}", (&p))`,
-  `println!("{}", ((p)))`, `println!("{msg}", msg = (p))`,
-  `println!("{}", &mut p)` and `println!("{msg}", msg = &mut p)`, whereas
-  trailing-comma single-element tuples `(p,)` (including
-  `println!("{msg:?}", msg = (p,))`) and arrays `[p]` are opaque and report
-  `type.broad`, and a local `macro_rules!` of the same name shadows the macro in
-  the file); `std::io::stdout()` /
+  the earlier encoding, `if let`/`while let` (including `let`-chain)
+  condition-pattern bindings stay local to the guarded branch so a capture inside
+  the guarded branch (`if let Some(p) = Some(1) { let _s = format!("{p}"); }`)
+  does not taint an outer encoding that is otherwise only printed whereas the
+  `else` branch (including after `else if let`, such as
+  `if let Some(p) = None::<i32> { let _ = p; } else { let _ = format!("{p}"); }`)
+  and a condition's own initializer
+  (`if let Some(p) = Some(format!("{p}")) { let _ = p; }`) resolve to the
+  enclosing binding and report `type.broad`, and a `for` loop's iterable
+  evaluates before its pattern binding so
+  `for p in [format!("{p}")] { let _ = p; }` resolves to the enclosing binding
+  and reports `type.broad`, while captures require single assignment and share
+  the all-reads-to-output rule so `format!("{payload}"); println!("{}", payload);`
+  still reports; an explicit named argument overrides a same-named inline
+  placeholder so `format!("{p}", p = 1); println!("{}", p);` does not report
+  whereas `format!("{p}"); println!("{}", p);` still reports; `{{`/`}}` escapes
+  do not capture, `{payload_more}` does not match `payload`, explicit positional
+  and named arguments share the same payload parsing and stay transparent through
+  complete parentheses in any position (such as `(&p)`, `((p))`, `(p)?`,
+  `(p).unwrap()` and `msg = (p)`), complete borrow wrappers `&p`/`&mut p`, `?`
+  suffixes (including after borrows, complete parentheses or an approved
+  `.unwrap()`/`.expect(...)` call) and approved `.unwrap()`/`.expect(...)` calls
+  (such as `println!("{}", (&p))`, `println!("{}", ((p)))`,
+  `println!("{msg}", msg = (p))`, `println!("{}", &mut p)`,
+  `println!("{msg}", msg = &mut p)`, `println!("{}", p?)`,
+  `println!("{}", &p?)`, `println!("{}", (p)?)`, `println!("{}", p.unwrap()?)`,
+  `println!("{msg}", msg = p.unwrap())`,
+  `println!("{msg}", msg = p.expect("reason"))` and
+  `println!("{msg}", msg = p.unwrap()?)`), whereas further derived access
+  (`println!("{}", p.unwrap()?.as_str())`), range expressions
+  (`println!("{:?}", p..)` and `println!("{msg:?}", msg = p..)`), trailing-comma
+  single-element tuples `(p,)` (kept distinct from parenthesized values by their
+  top-level comma, including `println!("{msg:?}", msg = (p,))`) and arrays `[p]`
+  are opaque and report `type.broad`, and a local `macro_rules!` of the same name
+  shadows the macro in the file); `std::io::stdout()` /
   `std::io::stderr()` (optionally `.lock()`, parenthesized/borrowed as
   `(&mut io::stdout()).write_all(...)`, or held in a single-assignment local)
   `write_all` and `write` payload argument `0`; `std::io::Write::write_all` /
@@ -373,7 +392,8 @@ consume(body); // reported by type.broad
   `println!("{:?}", (p,))` or `println!("{:?}", [p])`) does not prove container
   forwarding, and derived
   values (`text.len()`, `text.as_bytes()`, `to_string(&u).unwrap().len()`,
-  `.map_err(...)`, slices and indexing such as `&text[..1]` or `text[0]`) do not
+  `.map_err(...)`, range expressions such as `text..`, slices and indexing such
+  as `&text[..1]` or `text[0]`) do not
   exempt the carrier—use
   `serde_json::to_vec` with `stdout().write_all(&bytes)` rather than `to_string`
   with `write_all(text.as_bytes())`.

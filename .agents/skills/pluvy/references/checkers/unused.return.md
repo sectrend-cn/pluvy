@@ -26,9 +26,12 @@ callback's declared contract takes precedence over its body.
 #### Rust
 
 A declared `-> T` return type proves a result unless it is `()` (including
-commented or parenthesized unit types such as `-> (/*c*/)` and `-> ((/*c*/))`)
-or `!`, while
-calls returning `()`, `return ();` and `return *&();` do not count. An
+commented or parenthesized unit types such as `-> (())`, `-> (/*c*/)` and
+`-> ((/*c*/))`) or `!`, while
+calls returning `()`, `return ();` and `return *&();` do not count; a tuple type
+with its own top-level comma (such as `-> ((),)` or `-> (i32,)`) is a
+one-element tuple rather than unit, so discarding `h();` or
+`let g = || h(); g();` warns. An
 unannotated function or closure proves a result only when a `return` or tail
 expression in its own body (traversal does not descend into nested functions or
 closures, so `fn outer() { fn inner() -> i32 { return 1; } let _v = inner(); }`
@@ -39,9 +42,12 @@ float, string, boolean or char), struct literal, array, tuple, closure (such as
 annotation), a parenthesized value (ignoring comments, such as `(/*note*/1)`),
 or a call resolved via the shared index to a same-file function carrying a
 non-unit return annotation (matched by the resolved target declaration rather
-than by name, including through in-file `use` aliases such as
-`use crate::h as k; let g = || k(); g();`, which warns, so a root `fn h() {}`
-is not confused with `mod m { pub fn h() -> i32 { 1 } }`). Unit values,
+than by name, including through in-file `use` aliases and generic turbofish
+calls such as `use crate::h as k; let g = || k(); g();`, `k::<i32>();` and
+`let g = || k::<i32>(); g();`, which warn, so a root `fn h() {}`
+is not confused with `mod m { pub fn h() -> i32 { 1 } }`; direct turbofish calls
+`h::<i32>()` and turbofish method calls `s.m::<i32>()` resolve as direct
+function and method calls respectively). Unit values,
 identifiers, paths, `if`/`match` expressions, method calls (including generic
 turbofish method calls such as `|| p.n()` and `|| p.n::<i32>()`), unannotated or
 unresolved callees (such as `let f = || { helper() }; f();` when `helper` has

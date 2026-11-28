@@ -94,7 +94,7 @@ statement, or in an earlier ordinary expression statement in the same region
 conservatively classified as the external crate (reporting two `type.boundary`
 findings); only a relative path evaluated in an earlier sequential region (such
 as the initializer of a preceding `let` statement,
-`let _rel = vendor_api::Client::fetch(); drop(::vendor_api::Client::fetch());`,
+`let rel = vendor_api::Client::fetch(); drop(rel); drop(::vendor_api::Client::fetch());`,
 reporting one finding), cross-function usage and single-form usage remain exact.
 Typed ingress is recognized along
 single-assignment dataflow for turbofish `generic_function` calls

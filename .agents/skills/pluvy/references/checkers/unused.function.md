@@ -51,12 +51,23 @@ and `use crate::m::k as mk`, and block-scoped aliases such as
 `use crate::h as k;`) resolve by the binding visible at the call site and link
 by target declaration identity directly to their target declarations—so inside
 an inline module that also defines a same-named `fn h()`, `crate::h()` marks the
-root `h` used and leaves the inner `h` unused, a module-level alias shadowed at
-the call site by a local closure (`let k = || {}; k();`), a parameter
-(`fn go(k: fn()) { k(); }`), a local item (`fn k() {} k();`) or a pattern
-binding (`if let Some(k) = opt { k(); }`) resolves to that lexical binding
-rather than the shadowed function (and therefore does not emit `unused.return`;
-module boundaries do not inherit enclosing module names), a target function's
+root `h` used and leaves the inner `h` unused, value bindings and `use` aliases
+compete innermost scope first with `let` bindings visible by position and local
+value items (`fn`, `const`, `static`) plus `use` aliases hoisted across their
+block—so a module-level alias shadowed at the call site by a local closure
+(`let k = || {}; k();`), a parameter (`fn go(k: fn()) { k(); }`), a local item
+anywhere in the block (`fn k() {} k();` or hoisted `k(); fn k() {}`) or a
+pattern binding inside the guarded branch resolves to that lexical binding
+rather than the shadowed function (and therefore does not emit `unused.return`),
+a block-scoped `use crate::h as k; k();` outranks a module-level `fn k() {}`
+(leaving the module-level `fn k` unused and reporting `unused.return` when `h`
+returns a value), type-namespace items (`type`, `struct`, `enum`, `trait`,
+`union`, `mod`) do not shadow value names (so `type k = i32; k();` still
+resolves to `use crate::h as k;`), in
+`if let Some(k) = opt { k(); } else { k(); }` only the `else` call reaches the
+alias (emitting `unused.return` when `h` returns a value), and alias resolution
+stops at the innermost `mod` boundary so an inline `mod` does not inherit an
+enclosing module's `use` aliases—a target function's
 own same-named parameter (`fn h(h: i32) -> i32 { h }`) does not interfere with
 `crate::h(h)` or alias `k(1)` resolution, and downstream rules such as
 `unused.return` match bare calls.

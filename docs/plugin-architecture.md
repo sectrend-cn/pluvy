@@ -64,23 +64,30 @@ attaches only directly declared methods to an `impl` type, resolves `self` recei
 and associated functions (including `Self::new()`) against that `impl` type, replaces
 `Self` (including nested annotations such as `&Self`, `&mut Self`, `Option<Self>`
 and `Box<Self>` when the outer type is not declared in the same file, while a
-locally declared outer struct keeps that outer type as owner and `type` aliases
-resolve in the annotation's enclosing module scope and follow alias chains to
-the actual field owner declared in the same file, so `h: &Twice<Self>` with
+locally declared outer struct keeps that outer type as owner—both outer-type
+and alias-target same-file checks inspect declarations across the file—and
+`type` aliases follow alias chains by resolving each hop's right-hand name in
+the scope that declares that alias to the actual field owner declared in the
+same file, so `h: &Twice<Self>` with
 `type Alias<T> = Wrap<T>; type Twice<T> = Alias<T>;` behaves identically to
-`h: &Wrap<Self>` while an alias declared inside a nested `mod` does not apply to
-outer annotations), binds pattern introducers (`let`, `for`, `while`, `loop`,
+`h: &Wrap<Self>`, a block-scoped `type Target = B;` does not redirect a
+file-level `type Chain = Target;` away from `A`, an alias declared inside a
+nested `mod` does not apply to outer annotations, and associated types inside
+`impl`/`trait` bodies stay with their owner rather than joining module-level
+bare type names), binds pattern introducers (`let`, `for`, `while`, `loop`,
 `if let`, `match` arms, closures) as lexical declarations (same-scope `let`,
-`if let`, `while let`, `let`-`else` and `let` chains open sequential scope
+`if let`, `while let`, `let`-`else` and `let` chains with binding leaves open
+sequential scope
 regions visible only to subsequent siblings through the shared
 `sequential_scope` hook—`let_chain` is a sequential node whose bindings nest in
 evaluation order across the guarded branch or loop body and stay hidden from
 `else`, and `captured_pattern` bindings such as
 `let y @ Some(x) = d else { return; };` enter the same region; plain `let`
 initializers stay in the enclosing scope through the sequential mechanism
-itself, `scope_exterior` evaluates `for` iterables, the first `let` value of an
+itself, `scope_exterior` places `for` iterables, the first `let` value of an
 `if let`/`while let` chain, `if` `else` branches and item name nodes
-(`fn`, `struct`, `enum`, `trait`, `union`, `mod`) in the enclosing scope so
+(`fn`, `struct`, `enum`, `trait`, `union`, `mod`) in the enclosing scope before
+the node's own bindings so
 `crate::h` and aliases resolve to the function symbol rather than a same-named
 parameter, and `hoisted` keeps inner items visible across the block; see
 [`unused.parameter`](../.agents/skills/pluvy/references/checkers/unused.parameter.md)),
@@ -98,8 +105,14 @@ member read defers members inside them, as in types), and `crate::`, file-root
 `mod_item.body` lookups) and `use super::name`/`use crate::name` bindings (including
 groups and aliases such as `use super::h as alias` and `use crate::m::k as mk`)
 resolve by target declaration identity directly into call resolution—so same-named
-shadowing inside an inline `mod` does not hijack `crate::h()`, and downstream checks
-such as `unused.return` match bare calls. Paths whose `super::` steps past the file
+shadowing inside an inline `mod` does not hijack `crate::h()`, value bindings
+(`let` by position; `fn`, `const`, `static` and `use` aliases hoisted across the
+block) compete innermost scope first and stop at the innermost `mod` boundary,
+type-namespace items (`type`, `struct`, `enum`, `trait`, `union`, `mod`) do not
+shadow value names, guarded-condition (`if let`/`while let`) bindings stay
+visible only in the guarded branch (not in `else` branches or a condition's own
+initializer), and downstream checks
+such as `unused.return` match bare and turbofish calls. Paths whose `super::` steps past the file
 root (such as root-level `super::name` or `super::super::name` inside a one-level
 module) stay unresolved and apply a conservative whole-file final-segment exemption
 by name without producing `unused.return`. Files declaring an external submodule
@@ -126,10 +139,12 @@ has no exception handlers.
 Shared semantic analysis exposes five narrow adapter hooks with safe defaults on
 `SemanticNodes` so existing languages retain unchanged behavior:
 `BindingSyntax.sequential_scope(node)` defaults to `False` (when `True`, a
-declaration or `let` condition/chain opens a new scope region so its targets
+declaration or `let` condition/chain with binding leaves opens a new scope
+region so its targets
 become visible only to subsequent siblings and guarded branches);
 `BindingSyntax.scope_exterior(node)` defaults to `()` (subtrees inside a
-scope-owning node that evaluate in the enclosing scope, including in Rust `for`
+scope-owning node placed in the enclosing scope before the node's own bindings,
+including in Rust `for`
 iterables, the first `let` value of an `if let`/`while let` chain, `if` `else`
 branches and item name nodes);
 `BindingSyntax.hoisted(node)` defaults to `False` (items declared in the

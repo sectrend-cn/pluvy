@@ -54,12 +54,19 @@ tail expressions do not count as statements—under the default limit of 50, a
 function with exactly 50 statements plus a tail value does not report
 `size.statements`, whereas a 51st statement reports `is 51`. Semicolon-free
 expressions inherit value position only in true value positions (`let`
-initializers, call arguments, `return`, function/closure tail expressions, and
+initializers, call arguments, `return`, function/closure tail expressions,
+closure expression bodies whose closure is itself in value position such as
+`let _g = |c: bool, d: bool| if c { 1 } else if d { 2 } else { 3 };`, `match`
+arm values inheriting the position of their `match` expression such as a tail
+`match c { true => if c { 1 } else if d { 2 } else { 3 }, false => 0 }`, and
 branch tails of `if`/`else if`/`match` expressions themselves in value position,
 so an `else if` chain returned from a function such as
-`if c { 1 } else if d { 2 } else { 3 }` inherits value position across every
-branch and counts as one statement for the whole `if` expression rather than
-counting each branch tail separately): a
+`if c { 1 } else if d { 2 } else { 3 }`, inside a value-positioned closure
+expression body, or inside a value-positioned `match` arm inherits value
+position across every branch rather than counting each branch tail separately,
+whereas non-tail `if`/`match` statements such as `if c { 1 } else { 2 };` or
+`match c { true => if c { 1 } else if d { 2 } else { 3 }, false => 0 };` still
+count as statements): a
 `let` binding with a single-value or nested-value block initializer such as
 `let x = if cond { 1 } else { 2 };`, `let x = unsafe { a + b };` or
 `let x = {{1}};` counts as one statement, whereas inner statements inside a

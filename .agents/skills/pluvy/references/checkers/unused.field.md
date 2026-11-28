@@ -45,14 +45,21 @@ through the `impl` type, including associated functions returning `Self` and
 nested `Self` annotations such as `&Self`, `&mut Self`, `Option<Self>` or
 `Box<Self>` when the outer type is not declared in the same file (a locally
 declared outer `struct` retains that outer type as owner instead of mapping
-`Self` to the `impl` type, and `type` aliases resolve in the annotation's
-enclosing module scope and follow alias chains to the actual field owner
-declared in the same file—so `type Alias<T> = Wrap<T>; type Twice<T> = Alias<T>;`
+`Self` to the `impl` type, and `type` aliases start from the annotation's
+enclosing scope and follow alias chains by resolving each hop's right-hand name
+in the scope that declares that alias to the actual field owner declared in the
+same file—so `type Alias<T> = Wrap<T>; type Twice<T> = Alias<T>;`
 with `h: &Twice<Self>` behaves identically to `h: &Wrap<Self>`, reading
-`Wrap.size` and reporting `P.size` unread, whereas an alias declared inside a
-nested `mod` is not visible to outer annotations and does not replace them, and
+`Wrap.size` and reporting `P.size` unread, a block-scoped `type Target = B;`
+does not redirect a file-level `type Chain = Target;` away from
+`type Target = A;` (while directly annotating `&Target` in that block still
+resolves to `B`), an alias declared inside a
+nested `mod` is not visible to outer annotations and does not replace them,
+associated types declared inside `impl` or `trait` bodies stay with their owner
+and do not join module-level bare type alias resolution, and
 `h: &Self` reads `P.size` and reports `Wrap.size` unread; known limit: checking
-whether an alias's final target type is declared in the same file still inspects
+whether an alias's final target type or a `Self`-wrapping outer type is declared
+in the same file still inspects
 the file syntactically rather than separating same-named types by module scope);
 a bare `Self` in a trait is not resolved, and `pub` fields never read in the
 selected snapshots remain candidates, as in Go and Java.
