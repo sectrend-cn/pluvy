@@ -678,10 +678,12 @@ class RustSemanticSyntax(SemanticNodes):
     def configured_import(self, entry: ImportedName, context: TreeContext) -> bool:
         """A configured crate root also covers items imported from that external crate."""
         configured = context.policy.third_party_modules
+        root = _module_root(entry.module)
+        if root in _MODULES:
+            return False
         if entry.module in configured:
             return True
-        root = _module_root(entry.module)
-        if root in _MODULES or root not in configured:
+        if root not in configured:
             return False
         return entry.node.id in self.import_evidence(context).external
 

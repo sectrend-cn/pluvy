@@ -1060,6 +1060,32 @@ def test_rust_configured_keyword_roots_stay_internal(keyword: str) -> None:
     assert _rules(content, policy, "type.boundary") == []
 
 
+@pytest.mark.parametrize(
+    ("keyword", "content"),
+    [
+        (
+            "crate",
+            "pub fn fetch() -> i32 { 1 }\nuse crate as api;\npub fn f() -> i32 { api::fetch() }\n",
+        ),
+        (
+            "super",
+            "pub fn fetch() -> i32 { 1 }\n"
+            "mod m { use super as api; pub fn f() -> i32 { api::fetch() } }\n",
+        ),
+    ],
+)
+def test_rust_configured_keyword_root_alias_stays_internal(keyword: str, content: str) -> None:
+    """Aliasing a keyword root keeps it internal instead of configured evidence."""
+    assert _rules(content, Policy(third_party_modules=(keyword,)), "type.boundary") == []
+
+
+def test_rust_configured_root_alias_keeps_its_identity() -> None:
+    """An aliased non-keyword configured root still names the external crate."""
+    content = "use vendor_api as v;\npub fn run() -> String { v::Client::fetch() }\n"
+    findings = _rules(content, Policy(third_party_modules=("vendor_api",)), "type.boundary")
+    assert [(f.line, f.column) for f in findings] == [(2, 26)]
+
+
 def test_rust_full_path_configuration_keeps_broad_types() -> None:
     policy = Policy(third_party_modules=("serde_json::Value",))
     content = "pub fn run(value: serde_json::Value) {}\n"
