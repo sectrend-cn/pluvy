@@ -1,6 +1,6 @@
 """Session-scoped ownership of mutable semantic syntax interpretation."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import pytest
 
@@ -31,7 +31,7 @@ class _CountingSyntax(PythonSemanticSyntax):
 class _EqualSyntax(PythonSemanticSyntax):
     """A third-party adapter whose generated equality clears its hash."""
 
-    derived: int = 0
+    derived: int = field(default=0, compare=False)
 
     def for_session(self) -> "_EqualSyntax":
         self.derived += 1
@@ -98,6 +98,7 @@ def test_session_keeps_equal_but_distinct_compositions_apart() -> None:
     sources = _python_sources(2)
     session = AnalysisSession(Policy())
     session.prepare((sources[0],), {Language.PYTHON: SemanticBinding(parser, first)})
+    assert first == second
     session.prepare((sources[1],), {Language.PYTHON: SemanticBinding(parser, second)})
     first_session = session.context(sources[0], parser).require_index().syntax
     second_session = session.context(sources[1], parser).require_index().syntax

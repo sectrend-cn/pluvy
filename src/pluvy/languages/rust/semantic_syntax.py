@@ -287,7 +287,7 @@ class RustSemanticSyntax(SemanticNodes):
         return node.type in _ITEMS or node.type in {"const_item", "static_item"}
 
     def scope_exterior(self, node: Node) -> tuple[Node, ...]:
-        """Evaluate values and item names before the scope's own bindings exist."""
+        """Place values and item names in the enclosing scope before the node's own bindings."""
         if node.type == "for_expression":
             value = field(node, "value")
             return (value,) if value is not None else ()
@@ -421,7 +421,10 @@ class RustSemanticSyntax(SemanticNodes):
         return super().single_value(node)
 
     def assignment_targets(self, node: Node) -> tuple[Node, ...]:
-        return _pattern_names(node) if node.type in _PATTERNS else (node,)
+        """Return a pattern's binding leaves, leaving wildcards, literals and paths out."""
+        if node.type in _PATTERNS or _pattern_slot(node):
+            return _pattern_names(node)
+        return (node,)
 
     def declares_local(self, node: Node) -> bool:
         current = node
@@ -561,7 +564,7 @@ class RustSemanticSyntax(SemanticNodes):
 
     def call_result(self, call: Node, symbol: Symbol, results: ResultResolver) -> ResultKind:
         """Prove a result from the annotation, or from values resolved in this snapshot."""
-        if symbol.kind == "function" and symbol.annotation is not None:
+        if symbol.annotation is not None:
             return ResultKind.NONE if _unit_annotation(symbol.annotation) else ResultKind.VALUE
         if symbol.value is None or field(symbol.value, "body") is None:
             return ResultKind.UNRESOLVED
@@ -1212,6 +1215,14 @@ def _contract_member(node: Node) -> bool:
         owner is None
         or owner.type == "trait_item"
         or (owner.type == "impl_item" and field(owner, "trait") is not None)
+    )
+
+
+def _pattern_slot(node: Node) -> bool:
+    """Report a node written in the pattern slot of a binding owner."""
+    parent = node.parent
+    return (
+        parent is not None and parent.type in _BINDING_OWNERS and field(parent, "pattern") == node
     )
 
 

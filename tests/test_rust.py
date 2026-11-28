@@ -925,12 +925,21 @@ def test_rust_uninvoked_transmute_reference_is_not_an_assertion() -> None:
         "struct R { n: i32 }\nfn helper() -> R { R { n: 1 } }\n"
         "mod tests { use super::*; pub fn t() -> R { helper() } }\n"
         "pub fn main() { let value = tests::t(); let _n = value.n; }\n",
-        "mod inner { pub struct R { pub n: i32 } fn helper() -> R { R { n: 1 } } }\n"
+        "mod inner { pub struct R { pub n: i32 } pub(super) fn helper() -> R { R { n: 1 } } }\n"
         "pub fn main() { let value = inner::helper(); let _n = value.n; }\n",
     ],
 )
 def test_rust_in_file_module_paths_resolve(content: str) -> None:
     assert _check(content) == ()
+
+
+def test_rust_parent_module_call_keeps_the_inline_module_result() -> None:
+    """A parent module call reaches the inline module function and keeps its result evidence."""
+    module = "mod inner { pub(super) fn helper() -> i32 { 1 } }\n"
+    resolved = module + "pub fn main() { inner::helper(); }\n"
+    assert [(f.rule, f.line, f.column) for f in _check(resolved)] == [("unused.return", 2, 17)]
+    unresolved = module + "pub fn main() { inner::missing(); }\n"
+    assert _check(unresolved) == ()
 
 
 def test_rust_private_function_without_any_module_path_is_reported() -> None:

@@ -7,8 +7,8 @@ from pluvy.languages.rust.patterns import _pattern_names
 from pluvy.parsing.treesitter import field, node_text
 
 _FUNCTIONS = frozenset({"function_item", "closure_expression"})
-_PATTERN_SCOPES = frozenset({"for_expression", "match_arm", "let_condition"})
-_VALUE_SCOPES = frozenset({"for_expression", "let_condition"})
+_PATTERN_SCOPES = frozenset({"for_expression", "match_arm"})
+_VALUE_SCOPES = frozenset({"for_expression"})
 _GUARDED = frozenset({"if_expression", "while_expression"})
 _DECLARATIONS = frozenset({"let_declaration"})
 _HOISTED = frozenset(
