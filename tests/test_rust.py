@@ -468,7 +468,7 @@ _ENCODING_POLICY = Policy.model_validate_json(
 _ENCODING_PREAMBLE = (
     "struct User; struct Envelope { body: String } struct Obj { path: String }\n"
     "fn send(_value: String) {}\n"
-    "pub fn run(user: &User, path: &str, raw: &str) -> Result<(), String> { "
+    "pub fn run(user: &User, path: &str, encoded: &str) -> Result<(), String> { "
 )
 
 
@@ -489,7 +489,7 @@ def _encoding(body: str) -> list[Finding]:
         "let bytes = serde_json::to_vec(&user)?; std::fs::write(/* audit sink */ path, &bytes)?;",
         "let payload = serde_json::to_string(&user)?; vendor::publish!(header, payload);",
         "let payload = serde_json::to_string(&user)?; vendor::publish!(obj.path, payload);",
-        "let value = serde_json::from_str::<User>(&raw)?; let _ = value;",
+        "let value = serde_json::from_str::<User>(&encoded)?; let _ = value;",
     ],
 )
 def test_rust_encoding_reaching_outputs_is_clean(body: str) -> None:
