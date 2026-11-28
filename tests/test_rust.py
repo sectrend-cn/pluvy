@@ -1402,14 +1402,13 @@ def test_rust_control_statements_count_in_blocks() -> None:
     assert "is 2;" in findings[0].message
 
 
-def test_rust_import_evidence_is_expanded_once_and_not_retained(
+def test_rust_import_evidence_is_expanded_once_per_session(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import gc
-    import weakref
-
+    """Each session expands a snapshot once and owns the evidence itself."""
     from tree_sitter import Node
 
+    from pluvy.analysis.session import AnalysisSession, SemanticBinding
     from pluvy.languages.rust import imports as rust_imports
     from pluvy.languages.rust.plugin import RustLanguage
     from pluvy.languages.rust.semantic_syntax import RustSemanticSyntax
@@ -1423,23 +1422,33 @@ def test_rust_import_evidence_is_expanded_once_and_not_retained(
 
     monkeypatch.setattr(rust_imports, "_expand_use", counted)
     use_list = ", ".join(f"name{index}" for index in range(20))
-    content = (
+    body = (
         "use serde_json::{" + use_list + "};\n"
         "pub fn run(" + ", ".join(f"v{index}: serde_json::Value" for index in range(40)) + ") {}\n"
     )
-    findings = _check(content)
-    assert findings
+    assert _check(body)
     assert len(calls) == 1
-    context = RustLanguage().parser.parse(
-        Source("Example.rs", content.encode(), Language.RUST), Policy()
+
+    parser = RustLanguage().parser
+    composed = RustSemanticSyntax()
+    binding = SemanticBinding(parser, composed)
+    sources = tuple(Source(f"module{index}.rs", body.encode(), Language.RUST) for index in range(2))
+    first = AnalysisSession(Policy())
+    first.prepare(sources, {Language.RUST: binding})
+    assert len(calls) == 3
+    first_context = first.context(sources[0], parser)
+    first_syntax = first_context.require_index().syntax
+    assert isinstance(first_syntax, RustSemanticSyntax)
+    assert first_syntax is not composed
+    assert first_syntax.import_evidence(first_context) is first_syntax.import_evidence(
+        first_context
     )
-    syntax = RustSemanticSyntax()
-    evidence = syntax.import_evidence(context)
-    assert syntax.import_evidence(context) is evidence
-    reference = weakref.ref(context)
-    del context
-    gc.collect()
-    assert reference() is None
+    second = AnalysisSession(Policy())
+    second.prepare(sources, {Language.RUST: binding})
+    assert len(calls) == 5
+    second_syntax = second.context(sources[0], parser).require_index().syntax
+    assert second_syntax is not first_syntax
+    assert not composed._imports
 
 
 def test_rust_extern_crate_bindings_keep_their_identity() -> None:

@@ -2,7 +2,7 @@
 
 import posixpath
 from abc import ABC, abstractmethod
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Self
 
 if TYPE_CHECKING:
     from pluvy.semantics.index import SemanticIndex
@@ -487,3 +487,7 @@ class SemanticNodes(ABC):
             module = posixpath.normpath(posixpath.join(directory, module))
             module = posixpath.splitext(module)[0]
         return module
+
+    def for_session(self) -> Self:
+        """Stateless grammar interpretation is shared by every analysis session."""
+        return self

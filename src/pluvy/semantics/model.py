@@ -172,6 +172,8 @@ class SemanticSyntax(BindingSyntax, UsageSyntax, BoundarySyntax, Protocol):
 
     def import_target(self, entry: ImportedName, context: TreeContext) -> str: ...
 
+    def for_session(self) -> "SemanticSyntax": ...
+
 
 @dataclass(frozen=True)
 class UsageEvidence:

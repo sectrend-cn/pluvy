@@ -1,7 +1,6 @@
 """Rust grammar interpretation for shared lexical and project usage evidence."""
 
 import posixpath
-import weakref
 from dataclasses import dataclass
 
 from tree_sitter import Node
@@ -226,25 +225,29 @@ class RustSemanticSyntax(SemanticNodes):
     block_scopes = _BLOCK_SCOPES
 
     def __init__(self) -> None:
-        self._module_evidence: dict[int, tuple[weakref.ref[TreeContext], ModuleUses]] = {}
-        self._imports_cache: dict[int, tuple[weakref.ref[TreeContext], ImportEvidence]] = {}
+        self._module_evidence: dict[int, ModuleUses] = {}
+        self._imports: dict[int, ImportEvidence] = {}
+
+    def for_session(self) -> "RustSemanticSyntax":
+        """Give each analysis session its own per-snapshot evidence."""
+        return RustSemanticSyntax()
 
     def module_uses(self, context: TreeContext) -> ModuleUses:
         """Reuse each snapshot's resolved module paths instead of rescanning per declaration."""
-        cached = self._module_evidence.get(id(context))
-        if cached is not None and cached[0]() is context:
-            return cached[1]
-        uses = _module_uses(context.root)
-        self._module_evidence[id(context)] = _weak_entry(context, uses, self._module_evidence)
+        key = context.root.id
+        uses = self._module_evidence.get(key)
+        if uses is None:
+            uses = _module_uses(context.root)
+            self._module_evidence[key] = uses
         return uses
 
     def import_evidence(self, context: TreeContext) -> ImportEvidence:
         """Expand each snapshot's use tree once and reuse it for bindings and identities."""
-        cached = self._imports_cache.get(id(context))
-        if cached is not None and cached[0]() is context:
-            return cached[1]
-        evidence = _import_evidence(context)
-        self._imports_cache[id(context)] = _weak_entry(context, evidence, self._imports_cache)
+        key = context.root.id
+        evidence = self._imports.get(key)
+        if evidence is None:
+            evidence = _import_evidence(context)
+            self._imports[key] = evidence
         return evidence
 
     def consumed_fields(self, index: SemanticIndex) -> frozenset[int]:
@@ -437,12 +440,7 @@ class RustSemanticSyntax(SemanticNodes):
 
     def _evidence_for(self, node: Node) -> ImportEvidence | None:
         """Reuse the expanded use evidence of the snapshot that owns one node."""
-        root = _tree_root(node)
-        for reference, evidence in self._imports_cache.values():
-            context = reference()
-            if context is not None and context.root.id == root.id:
-                return evidence
-        return None
+        return self._imports.get(_tree_root(node).id)
 
     def iteration(self, node: Node) -> tuple[tuple[Node, ...], Node | None]:
         if node.type != "for_expression":
@@ -735,22 +733,6 @@ def _root_absolute(node: Node) -> bool:
         and field(parent, "path") is None
         and any(child.type == "::" for child in parent.children)
     )
-
-
-def _weak_entry[Evidence](
-    context: TreeContext,
-    value: Evidence,
-    store: dict[int, tuple[weakref.ref[TreeContext], Evidence]],
-) -> tuple[weakref.ref[TreeContext], Evidence]:
-    """Keep one weak snapshot entry and drop it when the snapshot is released."""
-    key = id(context)
-
-    def discard(reference: weakref.ref[TreeContext]) -> None:
-        entry = store.get(key)
-        if entry is not None and entry[0] is reference:
-            store.pop(key, None)
-
-    return weakref.ref(context, discard), value
 
 
 def _tree_root(node: Node) -> Node:
