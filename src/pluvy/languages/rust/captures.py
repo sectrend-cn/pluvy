@@ -15,6 +15,7 @@ _FUNCTIONS = frozenset({"function_item", "closure_expression"})
 _BINDING_OWNERS = frozenset(
     {"let_declaration", "for_expression", "let_condition", "match_arm", "parameter"}
 )
+_SCOPE_CONTAINERS = frozenset({"source_file", "declaration_list", "block"})
 
 
 def _token_groups(container: Node) -> tuple[tuple[Node, ...], ...]:
@@ -88,8 +89,53 @@ def _captures_name(invocation: Node, name: str) -> bool:
 
 def _format_macro(invocation: Node) -> bool:
     """Report a standard format macro, since only it reads ``name = value`` labels."""
-    name = _macro_name(invocation)
-    return name in FORMAT_MACROS and not _redefined(_tree_root(invocation), name)
+    return _standard_macro(invocation, FORMAT_MACROS)
+
+
+def _standard_macro(invocation: Node, names: frozenset[str]) -> bool:
+    """Report a standard macro identity from the path this call site spells.
+
+    A qualified path reaches only the standard library macro, while a bare name is the
+    standard macro unless a ``macro_rules`` item written ahead of this call replaces it.
+    """
+    segments = _macro_segments(invocation)
+    if not segments or segments[-1] not in names:
+        return False
+    if len(segments) > 1:
+        return tuple(segment for segment in segments if segment) == ("std", segments[-1])
+    return not _shadowed(invocation, segments[-1])
+
+
+def _macro_name(invocation: Node) -> str:
+    macro = field(invocation, "macro")
+    return node_text(macro) if macro is not None else ""
+
+
+def _macro_segments(invocation: Node) -> tuple[str, ...]:
+    """Split the macro path this invocation names into its segments."""
+    macro = field(invocation, "macro")
+    return tuple(node_text(macro).split("::")) if macro is not None else ()
+
+
+def _shadowed(invocation: Node, name: str) -> bool:
+    """Report a ``macro_rules`` item that replaces the bare macro at this point.
+
+    Textual scope runs from the definition to the end of the module or block that
+    declares it, and a macro declared in an inner module never reaches the module
+    around it, so only the containers around the call can shadow it.
+    """
+    point = invocation.start_byte
+    current = invocation.parent
+    while current is not None:
+        if current.type in _SCOPE_CONTAINERS and any(
+            child.type == "macro_definition"
+            and _defined_name(child) == name
+            and child.start_byte < point
+            for child in current.named_children
+        ):
+            return True
+        current = current.parent
+    return False
 
 
 def _redefined(root: Node, name: str) -> bool:
@@ -139,13 +185,15 @@ def _argument_name_token(node: Node) -> bool:
     tree = node.parent
     if tree is None or tree.type != "token_tree" or tree.parent is None:
         return False
-    if tree.parent.type != "macro_invocation" or not _format_macro(tree.parent):
+    if tree.parent.type != "macro_invocation":
         return False
-    return any(
+    if not any(
         name is not None and name.id == node.id
         for group in _token_groups(tree)
         for name, _ in (_named_argument(group),)
-    )
+    ):
+        return False
+    return _format_macro(tree.parent)
 
 
 def _capture_names(literal: str) -> frozenset[str]:
@@ -183,11 +231,6 @@ def _format_fields(literal: str) -> tuple[str, ...]:
         fields.append(literal[index + 1 : end].split(":", 1)[0].split(".", 1)[0].strip())
         index = end + 1
     return tuple(fields)
-
-
-def _macro_name(invocation: Node) -> str:
-    macro = field(invocation, "macro")
-    return node_text(macro) if macro is not None else ""
 
 
 def _internal_capture(owner: Node, name: str, values: ImportValues) -> bool:

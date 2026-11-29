@@ -1472,3 +1472,158 @@ def test_use_namespace_neighbours_keep_their_targets(
 ) -> None:
     """Value targets, globs, constructors and pure type aliases stay as they were."""
     assert _diagnostics(source) == expected
+
+
+def _macro_rules(name: str) -> str:
+    """Spell the macro_rules item the probe corpus uses to replace a standard macro."""
+    return f"macro_rules! {name} {{ ($v:ident = $e:expr) => {{ drop(&$v) }}; }}\n"
+
+
+_LABEL_CALL = 'println!("{p}", p = 1);'
+
+_MACRO_CALL_SITE_IDENTITY = [
+    (
+        'pub fn f(p: i32) { std::println!("{p}", p = 1); }',
+        [("unused.parameter", 1, 10)],
+    ),
+    (
+        'pub fn f(p: i32) { ::std::println!("{p}", p = 1); }',
+        [("unused.parameter", 1, 10)],
+    ),
+    (
+        'pub fn f(p: i32) { let _ = std::format!("{p}", p = 1); }',
+        [("unused.parameter", 1, 10)],
+    ),
+    (
+        'pub fn f(p: i32) { let _ = std::format_args!("{p}", p = 1); }',
+        [("unused.parameter", 1, 10)],
+    ),
+    (
+        'pub fn f(p: i32) { let _ = ::std::format!("{p}", p = 1); }',
+        [("unused.parameter", 1, 10)],
+    ),
+    (
+        'pub fn f(p: i32) { std::print!("{p}", p = 1); }',
+        [("unused.parameter", 1, 10)],
+    ),
+    (
+        'pub fn f(p: i32) { std::eprintln!("{p}", p = 1); }',
+        [("unused.parameter", 1, 10)],
+    ),
+    (
+        'pub fn f(p: i32) { std::eprint!("{p}", p = 1); }',
+        [("unused.parameter", 1, 10)],
+    ),
+    (
+        'pub fn f(p: i32) { let _ = ::std::format_args!("{p}", p = 1); }',
+        [("unused.parameter", 1, 10)],
+    ),
+    (
+        "pub fn f(p: i32) { " + _LABEL_CALL + " }\n" + _macro_rules("println"),
+        [("unused.parameter", 1, 10)],
+    ),
+    (
+        'mod m { pub fn f(p: i32) { println!("{p}", p = 1); } }\n'
+        + "mod n { "
+        + _macro_rules("println")
+        + " }",
+        [("unused.parameter", 1, 18)],
+    ),
+    (
+        "pub fn f(p: i32) { " + _LABEL_CALL + _macro_rules("println") + " }",
+        [("unused.parameter", 1, 10)],
+    ),
+    (
+        "mod inner { " + _macro_rules("println") + " }\npub fn f(p: i32) { " + _LABEL_CALL + " }",
+        [("unused.parameter", 3, 10)],
+    ),
+    (
+        'mod m { pub fn f(p: i32) { println!("{p}", p = 1); } ' + _macro_rules("println") + " }",
+        [("unused.parameter", 1, 18)],
+    ),
+    (
+        _macro_rules("format") + 'pub fn f(p: i32, q: i32) { let _ = format!("{p}", p = 1); '
+        'let _ = std::format!("{q}", q = 1); }',
+        [("unused.parameter", 2, 18)],
+    ),
+    (
+        _macro_rules("println") + 'pub fn f(p: i32) { std::println!("{p}", p = 1); }',
+        [("unused.parameter", 2, 10)],
+    ),
+    (
+        "pub fn f(p: i32) { { " + _LABEL_CALL + " } { " + _macro_rules("println") + " } }",
+        [("unused.parameter", 1, 10)],
+    ),
+    (
+        "pub fn f(p: i32) { { " + _macro_rules("println") + " } { " + _LABEL_CALL + " } }",
+        [("unused.parameter", 1, 10)],
+    ),
+    (
+        "mod m { mod inner { " + _macro_rules("println") + " } "
+        'pub fn f(p: i32) { println!("{p}", p = 1); } }',
+        [("unused.parameter", 2, 13)],
+    ),
+]
+
+
+@pytest.mark.parametrize(("source", "expected"), _MACRO_CALL_SITE_IDENTITY)
+def test_standard_macro_identity_follows_the_call_site(
+    source: str, expected: list[Diagnostic]
+) -> None:
+    """A qualified path always reaches std, and a later or inner macro never shadows it."""
+    assert _diagnostics(source) == expected
+
+
+_MACRO_CALL_SITE_NEIGHBOURS = [
+    (_macro_rules("println") + "pub fn f(p: i32) { " + _LABEL_CALL + " }", []),
+    ("pub fn f(p: i32) { " + _macro_rules("println") + _LABEL_CALL + " }", []),
+    (
+        _macro_rules("println")
+        + 'pub fn f(p: i32) { fn g(p: i32) { println!("{p}", p = 1); } g(p); }',
+        [],
+    ),
+    (
+        _macro_rules("println") + 'mod inner { pub fn f(p: i32) { println!("{p}", p = 1); } }',
+        [],
+    ),
+    (
+        "mod m { " + _macro_rules("println") + ' pub fn f(p: i32) { println!("{p}", p = 1); } }',
+        [],
+    ),
+    (
+        _macro_rules("my_print") + "pub fn f(p: i32) { " + _LABEL_CALL + " }",
+        [("unused.parameter", 2, 10)],
+    ),
+    (
+        'pub fn f(p: i32) { let _ = p; std::println!("{p}", p = 1); }',
+        [],
+    ),
+    (_macro_rules("println") + 'pub fn f(p: i32) { println!("{}", p); }', []),
+    (
+        "mod m { " + _macro_rules("println") + " mod inner { pub fn f(p: i32) { "
+        'println!("{p}", p = 1); } } }',
+        [],
+    ),
+    (
+        'pub fn go() { let p = serde_json::to_string(&1); std::println!("{p}"); }',
+        [("type.broad", 1, 23)],
+    ),
+    (
+        'pub fn go() { let p = serde_json::to_string(&1); println!("{p}"); }\n'
+        + _macro_rules("println"),
+        [("type.broad", 1, 23)],
+    ),
+    (
+        _macro_rules("println")
+        + 'pub fn go() { let p = serde_json::to_string(&1); println!("{}", msg=p.unwrap()); }',
+        [("type.broad", 2, 23)],
+    ),
+]
+
+
+@pytest.mark.parametrize(("source", "expected"), _MACRO_CALL_SITE_NEIGHBOURS)
+def test_macro_call_site_neighbours_keep_their_identity(
+    source: str, expected: list[Diagnostic]
+) -> None:
+    """Textual scope, unrelated macro names and output recognition stay as they were."""
+    assert _diagnostics(source) == expected
