@@ -293,14 +293,15 @@ class RustSemanticSyntax(SemanticNodes):
     def sequential_scope(self, node: Node) -> bool:
         """A `let` binds only for the code evaluated after its own value.
 
-        A match guard's let conditions keep their bindings in the arm's own region
-        instead, because they stay visible to the following operands and the arm body.
+        A match arm whose guard has a let condition is one sequence: the arm pattern
+        binds first, each guard operand sees the bindings written ahead of it, and the
+        arm body inherits the guard's final bindings.
         """
         parent = node.parent
         if parent is None:
             return False
-        if _guard_binding_scope(node):
-            return False
+        if node.type == "match_pattern":
+            return _first_let(field(node, "condition")) is not None
         return (node.type == "let_declaration" and parent.type == "block") or node.type in {
             "let_chain",
             "let_condition",
@@ -317,8 +318,6 @@ class RustSemanticSyntax(SemanticNodes):
             return (value,) if value is not None else ()
         if node.type in {"if_expression", "while_expression"}:
             return _guarded_exterior(node)
-        if node.type == "match_arm":
-            return _arm_exterior(node)
         name = field(node, "name")
         if name is None or node.type not in _CLASSES | {"function_item"}:
             return ()
@@ -1313,36 +1312,6 @@ def _guarded_exterior(node: Node) -> tuple[Node, ...]:
     value = field(condition, "value") if condition is not None else None
     alternative = field(node, "alternative")
     return tuple(part for part in (value, alternative) if part is not None)
-
-
-def _arm_exterior(node: Node) -> tuple[Node, ...]:
-    """Place one match arm's guard value outside the arm's own bindings."""
-    condition = _first_let(_arm_guard(node))
-    value = field(condition, "value") if condition is not None else None
-    return (value,) if value is not None else ()
-
-
-def _arm_guard(node: Node) -> Node | None:
-    """Return the guard expression one match arm writes after its pattern."""
-    pattern = field(node, "pattern")
-    return field(pattern, "condition") if pattern is not None else None
-
-
-def _guard_binding_scope(node: Node) -> bool:
-    """Report a let condition whose bindings stay in its match arm's own region."""
-    return node.type in {"let_chain", "let_condition"} and _guard_condition(node)
-
-
-def _guard_condition(node: Node) -> bool:
-    """Report a let condition written in a match guard rather than a guarded clause."""
-    current = node.parent
-    while current is not None and current.type in {
-        "let_chain",
-        "let_condition",
-        "parenthesized_expression",
-    }:
-        current = current.parent
-    return current is not None and current.type == "match_pattern"
 
 
 def _first_let(condition: Node | None) -> Node | None:

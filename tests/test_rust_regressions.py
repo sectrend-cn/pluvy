@@ -1088,3 +1088,227 @@ def test_chain_operand_sees_only_the_earlier_condition_binding(
 ) -> None:
     """A later chain operand keeps the pattern binding while its own value does not."""
     assert _diagnostics(_ALIAS_HEADER + f"pub fn go() {{ {guard} }}") == expected
+
+
+_GUARD_FREE_K = "fn k() -> i32 { 1 }\n"
+
+_GUARD_ARM_SEQUENCE = [
+    (
+        "pub fn f(t: Option<i32>, x: Option<Option<i32>>) -> i32 { "
+        "match x { Some(t) if let Some(k) = t => k, _ => 0 } }",
+        [("unused.parameter", 1, 10)],
+    ),
+    (
+        "pub fn f(t: Option<i32>, x: Option<Option<i32>>) -> i32 { "
+        "match x { Some(t) if true && let Some(k) = t => k, _ => 0 } }",
+        [("unused.parameter", 1, 10)],
+    ),
+    (
+        _GUARD_FREE_K + "pub fn f(x: Option<Option<i32>>) -> i32 { "
+        "match x { Some(k) if let Some(j) = k => j, _ => 0 } }",
+        [("unused.function", 1, 4)],
+    ),
+    (
+        _GUARD_FREE_K + "pub fn f(x: Option<Option<fn() -> Option<i32>>>) -> i32 { "
+        "match x { Some(k) if let Some(j) = k() => j, _ => 0 } }",
+        [("unused.function", 1, 4)],
+    ),
+    (
+        "pub fn f(k: bool, x: Option<bool>) { match x { Some(k) if let true = k => {} _ => {} } }",
+        [("unused.parameter", 1, 10)],
+    ),
+    (
+        "pub fn f(t: Option<fn() -> i32>, x: Option<Option<fn() -> i32>>) -> i32 { "
+        "match x { Some(t) if let Some(k) = "
+        "(match t { Some(v) => Some(v), None => None }) => k(), _ => 0 } }",
+        [("unused.parameter", 1, 10)],
+    ),
+    (
+        "pub fn f(t: i32, x: Option<i32>) -> i32 { "
+        "match x { Some(t) if let k = t.max(1) => k, _ => 0 } }",
+        [("unused.parameter", 1, 10)],
+    ),
+    (
+        "pub fn f(t: Option<fn() -> i32>, x: Option<Option<fn() -> i32>>) -> i32 { "
+        "match x { Some(t) if t.is_some() && let Some(k) = t => k(), _ => 0 } }",
+        [("unused.parameter", 1, 10)],
+    ),
+    (
+        "pub fn f(t: Option<fn() -> i32>, x: Option<Option<fn() -> i32>>) -> i32 { "
+        "match x { Some(t @ Some(_)) if let Some(k) = t => k(), _ => 0 } }",
+        [("unused.parameter", 1, 10)],
+    ),
+    (
+        "pub fn f(t: fn() -> i32, x: Option<fn() -> i32>) -> i32 { "
+        "match x { Some(t) if let Some(k) = Some(t) => k(), _ => 0 } }",
+        [("unused.parameter", 1, 10)],
+    ),
+    (
+        _GUARD_FREE_K + "pub fn f(x: Option<Option<fn()>>) -> i32 { "
+        "match x { Some(t) => match t { Some(k) if let Some(j) = k => j(), None => 0 } "
+        "_ => 0 } }",
+        [("unused.function", 1, 4)],
+    ),
+    (
+        _GUARD_FREE_K + "pub fn f(x: Option<Option<fn()>>) -> i32 { "
+        "match x { Some(t) if let Some(a) = t && { k(); true } && let Some(k) = a "
+        "=> { k(); 0 } _ => 0 } }",
+        [("unused.return", 2, 86)],
+    ),
+    (
+        _GUARD_FREE_K + "pub fn f(x: Option<Option<fn()>>) { "
+        "match x { Some(t) if { k(); true } && let Some(k) = t => {} _ => {} } }",
+        [("unused.return", 2, 60)],
+    ),
+    (
+        _GUARD_FREE_K + "pub fn f(x: Option<Option<fn()>>) -> i32 { "
+        "match x { Some(t) if { k(); true } && let Some(k) = t && { k(); true } "
+        "=> { k(); 0 } _ => 0 } }",
+        [("unused.return", 2, 67)],
+    ),
+    (
+        _GUARD_FREE_K + "pub fn f(x: Option<Option<Option<i32>>>) -> i32 { "
+        "match x { Some(t) if let Some(a) = t && let Some(k) = k().then_some(a) => k, "
+        "_ => 0 } }",
+        [],
+    ),
+    (
+        "pub fn f(k: i32, x: Option<Option<Option<i32>>>) -> i32 { "
+        "match x { Some(t) if let Some(a) = t && let Some(k) = Some(k) => k, _ => 0 } }",
+        [],
+    ),
+    (
+        "pub fn f(k: i32, x: Option<Option<Option<i32>>>) -> i32 { "
+        "match x { Some(t) if let Some(a) = t && { let _ = k; true } "
+        "&& let Some(k) = Some(k) => k, _ => 0 } }",
+        [],
+    ),
+    (
+        _GUARD_FREE_K + "pub fn f(x: Option<Option<Option<i32>>>) -> i32 { "
+        "match x { Some(t) if let Some(a) = t && let Some(k) = k().then_some(a) => k, "
+        "_ => 0 } }",
+        [],
+    ),
+    (
+        "pub fn f(k: Option<i32>, x: Option<Option<i32>>) -> i32 { "
+        "match x { Some(k) if let Some(k) = k => k, _ => 0 } }",
+        [("unused.parameter", 1, 10)],
+    ),
+    (
+        "pub fn f(t: Option<fn() -> i32>, x: Option<Option<fn() -> i32>>) -> i32 { "
+        "match x { Some(t) if let Some(k) = t.clone() => k(), _ => 0 } }",
+        [("unused.parameter", 1, 10)],
+    ),
+    (
+        "pub fn f(t: Option<i32>, x: Option<Option<i32>>) -> i32 { "
+        "match x { Some(t) if let Some(k) = { t } => k, _ => 0 } }",
+        [("unused.parameter", 1, 10)],
+    ),
+    (
+        "pub fn f(t: i32, x: Option<i32>) { "
+        "match x { Some(t) if let k = t => { let _ = k; } _ => {} } }",
+        [("unused.parameter", 1, 10)],
+    ),
+    (
+        "pub fn f(t: Option<i32>, x: Option<Option<i32>>) -> i32 { "
+        "match x { Some(ref t) if let Some(k) = t.as_ref() => *k, _ => 0 } }",
+        [("unused.parameter", 1, 10)],
+    ),
+]
+
+
+@pytest.mark.parametrize(("source", "expected"), _GUARD_ARM_SEQUENCE)
+def test_match_arm_guard_sequence_binds_pattern_then_operands(
+    source: str, expected: list[Diagnostic]
+) -> None:
+    """An arm pattern binds before its guard, and each operand sees the lets ahead of it."""
+    assert _diagnostics(source) == expected
+
+
+_GUARD_ARM_NEIGHBOURS = [
+    (
+        "pub fn f(t: Option<i32>, x: Option<Option<i32>>) -> i32 { "
+        "match x { Some(t) if t.is_some() => 1, _ => 0 } }",
+        [("unused.parameter", 1, 10)],
+    ),
+    (
+        _GUARD_FREE_K + "struct S { t: Option<fn() -> i32> }\npub fn f(s: S) -> i32 { "
+        "match s { S { t } if let Some(k) = t => k(), _ => 0 } }",
+        [("unused.function", 1, 4)],
+    ),
+    (
+        _GUARD_FREE_K + "pub fn f(x: Option<(Option<fn() -> i32>, i32)>) -> i32 { "
+        "match x { Some((t, _)) if let Some(k) = t => k(), _ => 0 } }",
+        [("unused.function", 1, 4)],
+    ),
+    (
+        _GUARD_FREE_K + "pub fn f(x: Option<Option<fn()>>) { "
+        "match x { Some(t) if let Some(k) = t => { { k(); } } _ => {} } }",
+        [("unused.function", 1, 4)],
+    ),
+    (
+        "pub fn f(x: Option<Option<i32>>) -> i32 { "
+        "match x { Some(_) | None if let Some(k) = None::<i32> => k, _ => 0 } }",
+        [],
+    ),
+    (
+        "pub fn f(k: bool, x: bool) { "
+        "match x { _ if k && let Some(k) = None::<bool> => { let _ = k; } _ => {} } }",
+        [],
+    ),
+    (
+        _GUARD_FREE_K + "pub fn f(x: Option<Option<fn()>>) -> i32 { "
+        "match x { Some(t) if let Some(a) = t && { k(); true } && { k(); true } "
+        "=> { a(); 0 } _ => 0 } }",
+        [("unused.return", 2, 86), ("unused.return", 2, 103)],
+    ),
+    (
+        "pub fn f(x: Option<Option<Option<fn()>>>) { "
+        "match x { Some(t) if let Some(a) = t && let Some(k) = a => { k(); } _ => {} } }",
+        [],
+    ),
+    (
+        _GUARD_FREE_K + "pub fn f(a: i32, x: Option<Option<Option<fn()>>>) { "
+        "match x { Some(t) if let Some(a) = t && let Some(k) = a => { k(); } _ => {} } }",
+        [("unused.function", 1, 4), ("unused.parameter", 2, 10)],
+    ),
+    (
+        "pub fn f(t: bool, x: Option<bool>) { "
+        "match x { Some(t) if t && let Some(t) = Some(true) => { let _ = t; } _ => {} } }",
+        [("unused.parameter", 1, 10)],
+    ),
+    (
+        _GUARD_FREE_K + "pub fn f(x: Option<Option<fn()>>) { "
+        "match x { Some(t) if let Some(k) = t && { k(); true } => {} _ => {} } }",
+        [("unused.function", 1, 4)],
+    ),
+    (
+        _GUARD_FREE_K + "pub fn f(x: Option<Option<fn()>>) { "
+        "match x { Some(t) if let Some(k) = t && { let _ = || k(); true } => {} _ => {} } }",
+        [("unused.function", 1, 4)],
+    ),
+    (
+        _GUARD_FREE_K + "pub fn f(x: Option<Option<fn()>>) { "
+        "match x { Some(t) if let Some(k) = t && { k(); true } => { let _ = || k(); } "
+        "_ => {} } }",
+        [("unused.function", 1, 4)],
+    ),
+    (
+        "pub fn f(t: Option<i32>, x: Option<Option<i32>>) -> i32 { "
+        "match x { Some(t) => match Some(1) { _ if let Some(k) = t => k, _ => 0 } _ => 0 } }",
+        [("unused.parameter", 1, 10)],
+    ),
+    (
+        _GUARD_FREE_K + "pub fn f(t: Option<fn()>, x: bool) { "
+        "if let Some(k) = None::<fn()> && x { k(); } }",
+        [("unused.function", 1, 4), ("unused.parameter", 2, 10)],
+    ),
+]
+
+
+@pytest.mark.parametrize(("source", "expected"), _GUARD_ARM_NEIGHBOURS)
+def test_match_arm_guard_neighbours_keep_their_own_regions(
+    source: str, expected: list[Diagnostic]
+) -> None:
+    """Operands before a let, plain blocks and if-let chains stay outside the new region."""
+    assert _diagnostics(source) == expected
