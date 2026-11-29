@@ -6,6 +6,7 @@ from pathlib import Path
 from types import ModuleType
 
 import pytest
+from tree_sitter import Node
 
 from pluvy.cli import main
 from pluvy.diagnostics import Finding, Report
@@ -2465,56 +2466,43 @@ def test_rust_snapshots_cache_import_expansion_and_release_it(
     assert all(reference() is None for reference in references)
 
 
-def _use_expansion_holders() -> tuple[ModuleType, ...]:
-    import importlib
-    import pkgutil
+def _counted_expansions(
+    counter: list[int], original: Callable[[Node], UseExpansion]
+) -> Callable[[Node], UseExpansion]:
+    """Wrap one model-level expansion so a test can count every call."""
 
-    import pluvy.languages.rust as rust_package
+    def record(argument: Node) -> UseExpansion:
+        counter.append(argument.id)
+        return original(argument)
 
-    modules = (
-        importlib.import_module(f"{rust_package.__name__}.{info.name}")
-        for info in pkgutil.iter_modules(list(rust_package.__path__))
-    )
-    return tuple(module for module in modules if hasattr(module, "_expand_use"))
+    return record
 
 
+@pytest.mark.parametrize("calls", [1, 10, 100])
 def test_rust_alias_lookup_reuses_one_expansion_per_snapshot(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, calls: int
 ) -> None:
-    from tree_sitter import Node
-
+    """Each session expands a snapshot's use tree once for every reader of it."""
+    from pluvy.languages.rust import consumed_fields as rust_consumed
+    from pluvy.languages.rust import imports as rust_imports
     from pluvy.languages.rust import semantic_syntax as rust_semantic
+    from pluvy.languages.rust import syntax as rust_syntax
+    from pluvy.languages.rust.imports import _expand_use as expand_use
 
     assert not hasattr(rust_semantic, "_expand_use")
-    holders = _use_expansion_holders()
-    assert holders
-
-    def counted(
-        counter: list[int], original: Callable[[Node], UseExpansion]
-    ) -> Callable[[Node], UseExpansion]:
-        def record(argument: Node) -> UseExpansion:
-            counter.append(argument.id)
-            return original(argument)
-
-        return record
-
+    holders: tuple[ModuleType, ...] = (rust_imports, rust_consumed, rust_syntax)
     counters: list[list[int]] = [[] for _ in holders]
     for counter, module in zip(counters, holders, strict=True):
-        monkeypatch.setattr(module, "_expand_use", counted(counter, module._expand_use))
-    for calls in (1, 10, 100):
-        for counter in counters:
-            counter.clear()
-        head = "use crate::h as alias;\npub fn h() -> i32 { 1 }\n"
-        tail = "pub fn run() { " + "alias();" * calls + " let _v = h(); }\n"
-        sources = tuple(
-            Source(f"module{index}.rs", (head + tail).encode(), Language.RUST) for index in range(3)
-        )
-        findings = builtin_registry().analyze_sources(sources, Policy())
-        counts = [len(counter) for counter in counters]
-        assert counts == [3] * len(holders), tuple(
-            (module.__name__, count) for module, count in zip(holders, counts, strict=True)
-        )
-        assert not [finding for finding in findings if finding.rule == "unused.function"]
+        monkeypatch.setattr(module, "_expand_use", _counted_expansions(counter, expand_use))
+    head = "use crate::h as alias;\npub fn h() -> i32 { 1 }\n"
+    tail = "pub fn run() { " + "alias();" * calls + " }\n"
+    sources = tuple(
+        Source(f"module{index}.rs", (head + tail).encode(), Language.RUST) for index in range(3)
+    )
+    findings = builtin_registry().analyze_sources(sources, Policy())
+    returns = [finding for finding in findings if finding.rule == "unused.return"]
+    assert len(returns) == 3 * calls
+    assert [len(counter) for counter in counters] == [3] * len(holders)
 
 
 _LOCAL_SERDE = "mod serde_json { pub fn to_string<T>(_value: &T) -> String { String::new() } }\n"

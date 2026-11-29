@@ -1336,6 +1336,8 @@ def _annotation_base(annotation: Node | None) -> Node | None:
         return None
     if outer.type == "generic_type":
         return field(outer, "type")
+    if outer.type == "scoped_type_identifier":
+        return field(outer, "name")
     return outer if outer.type == "type_identifier" else None
 
 

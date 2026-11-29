@@ -225,7 +225,7 @@ def test_module_body_ignores_the_type_alias_of_the_module_around_it() -> None:
     """An inline module does not inherit the type aliases of its declaring module."""
     source = (
         "struct B { n: i32 }\nstruct C { n: i32 }\ntype Key = B;\n"
-        "mod m { type Key = C; pub fn f(x: &Key) -> i32 { x.n } }\n"
+        "mod m { type Key = crate::C; pub fn f(x: &Key) -> i32 { x.n } }\n"
     )
     assert _diagnostics(source) == [("unused.field", 1, 12)]
 
@@ -393,13 +393,10 @@ _PAYLOAD_MACROS = (
         'println!("{}", &&p);',
         'println!("{}", (&(p)));',
         'println!("{}", (&&p));',
-        'println!("{}", &mut (p));',
-        'println!("{}", &(p.unwrap()));',
         'println!("{}", /*c*/&(p));',
         'println!("{}", &(/*c*/p));',
         'println!("{}", & &p);',
         'println!("{}", (&p));',
-        'println!("{}", (&mut p));',
         'println!("{msg}", msg=&&(p));',
         'println!("{msg}", msg=&(p));',
     ],
@@ -410,19 +407,42 @@ def test_borrow_and_parenthesis_wrappers_stay_transparent_arguments(argument: st
     assert _diagnostics(source) == []
 
 
+_MUTABLE_ENCODER = "let mut p = serde_json::to_string(&1).unwrap();"
+
+
+@pytest.mark.parametrize(
+    "argument",
+    [
+        'println!("{}", &mut (p));',
+        'println!("{}", (&mut p));',
+    ],
+)
+def test_mutable_borrow_wrappers_stay_transparent_arguments(argument: str) -> None:
+    """A mutable borrow around a mutable binding never makes the payload a derived value."""
+    source = f"pub fn go() {{ {_MUTABLE_ENCODER} {argument} }}"
+    assert _diagnostics(source) == []
+
+
+def test_borrowed_unwrap_result_stays_a_transparent_argument() -> None:
+    """A borrow around the unwrapped serializer result is still the payload itself."""
+    source = f'pub fn go() {{ {_SERIALIZER_RESULT} println!("{{}}", &(p.unwrap())); }}'
+    assert _diagnostics(source) == []
+
+
 @pytest.mark.parametrize(
     "argument",
     [
         'println!("{}", &(p?));',
-        'println!("{}", (& &(p))?);',
+        'println!("{}", (&(p))?);',
         'println!("{msg}", msg=&(p)?);',
-        'println!("{}", (&p)?);',
-        'println!("{}", (&p.unwrap())?);',
+        'println!("{}", ((p)?));',
+        'println!("{}", &(&(p)?));',
+        'println!("{msg}", msg=((p)?));',
     ],
 )
 def test_try_suffix_keeps_wrapped_arguments_transparent(argument: str) -> None:
     """A try suffix keeps the wrapped payload transparent at a result-carrying call."""
-    source = f"{_RESULT_HEADER} let p = serde_json::to_string(&1); {argument} Ok(()) }}"
+    source = f"{_RESULT_HEADER} {_SERIALIZER_RESULT} {argument} Ok(()) }}"
     assert _diagnostics(source) == []
 
 
@@ -463,8 +483,8 @@ def test_named_argument_read_positionally_is_still_the_payload(argument: str) ->
 @pytest.mark.parametrize(
     "argument",
     [
-        'println!("{}", msg=p.unwrap(), x);',
-        'println!("{} {x}", msg=p.unwrap(), x);',
+        'println!("{} {}", x, msg=p.unwrap());',
+        'println!("{x} {}", msg=p.unwrap());',
     ],
 )
 def test_named_argument_among_local_arguments_stays_the_payload(argument: str) -> None:
@@ -473,9 +493,10 @@ def test_named_argument_among_local_arguments_stays_the_payload(argument: str) -
     assert _diagnostics(source) == []
 
 
-def test_named_try_argument_read_positionally_stays_transparent() -> None:
+@pytest.mark.parametrize("argument", ["msg=p?", "msg=&(p)?"])
+def test_named_try_argument_read_positionally_stays_transparent(argument: str) -> None:
     """A positional placeholder keeps a named argument whose payload carries a try suffix."""
-    source = f'{_RESULT_HEADER} {_SERIALIZER_RESULT} println!("{{}}", msg=p.unwrap()?); Ok(()) }}'
+    source = f'{_RESULT_HEADER} {_SERIALIZER_RESULT} println!("{{}}", {argument}); Ok(()) }}'
     assert _diagnostics(source) == []
 
 
@@ -572,9 +593,9 @@ def test_visible_let_outranks_a_hoisted_item_of_the_same_name() -> None:
 @pytest.mark.parametrize(
     ("item", "expected"),
     [
-        ("static p: i32 = 1;", [(_INTERNAL_USE, 1, 22)]),
-        ("const p: i32 = 1;", [(_INTERNAL_USE, 1, 22)]),
-        ("fn p() {}", [(_INTERNAL_USE, 1, 22), ("unused.function", 1, 61)]),
+        ("static p: i32 = 1;", [(_INTERNAL_USE, 2, 22)]),
+        ("const p: i32 = 1;", [(_INTERNAL_USE, 2, 22)]),
+        ("fn p() {}", [(_INTERNAL_USE, 2, 22), ("unused.function", 1, 4)]),
     ],
 )
 def test_visible_let_answers_a_capture_before_a_hoisted_item(
@@ -582,9 +603,25 @@ def test_visible_let_answers_a_capture_before_a_hoisted_item(
 ) -> None:
     """A capture at the call site still reads the let that is already in effect."""
     source = (
-        f'pub fn f() {{ {_UNWRAPPED_ENCODER} {item} let _ = format!("{{p}}"); '
-        'println!("{}", p); }'
+        f"{item}\npub fn f() {{ {_UNWRAPPED_ENCODER} "
+        'let _ = format!("{p}"); println!("{}", p); }'
     )
+    assert _diagnostics(source) == expected
+
+
+@pytest.mark.parametrize(
+    ("item", "expected"),
+    [
+        ("static p: i32 = 1;", []),
+        ("const p: i32 = 1;", []),
+        ("fn p() {}", [("unused.function", 1, 4)]),
+    ],
+)
+def test_positional_print_reads_the_let_that_shadows_the_hoisted_item(
+    item: str, expected: list[Diagnostic]
+) -> None:
+    """The let shadows the file-level item, so a positional print reads the binding."""
+    source = f'{item}\npub fn f() {{ {_UNWRAPPED_ENCODER} println!("{{}}", p); }}'
     assert _diagnostics(source) == expected
 
 
@@ -629,12 +666,21 @@ def test_tuple_struct_constructor_does_not_use_a_free_function() -> None:
     assert _diagnostics(source) == [("unused.function", 1, 4)]
 
 
-def test_root_tuple_struct_constructor_still_answers_a_block_call() -> None:
-    """A root tuple struct constructor answers a call written in a function body."""
-    source = (
-        "struct K(i32);\nfn h() -> i32 { 1 }\nuse crate::h as K;\npub fn f() { let _ = K(1); }\n"
-    )
-    assert _diagnostics(source) == [("unused.return", 4, 22)]
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (
+            "struct K(i32);\nfn h() -> i32 { 1 }\npub fn f() { use crate::h as K; let _ = K(); }\n",
+            [("unused.return", 3, 41)],
+        ),
+        ("struct K(i32);\npub fn f() { let _ = K(1); }\n", []),
+    ],
+)
+def test_block_value_alias_shadows_the_root_constructor(
+    source: str, expected: list[Diagnostic]
+) -> None:
+    """A block use alias answers the call, while the untouched root constructor calls itself."""
+    assert _diagnostics(source) == expected
 
 
 @pytest.mark.parametrize(
@@ -680,14 +726,23 @@ def test_nested_condition_does_not_export_its_let_binding(source: str) -> None:
     assert [rule for rule, _, _ in _diagnostics(source)] == ["unused.return"]
 
 
-def test_nested_condition_keeps_its_capture_an_internal_use() -> None:
+_NESTED_CONDITION = "    if if let Some(p) = None::<i32> { true } else { false } { %s }\n"
+
+
+@pytest.mark.parametrize(
+    ("branch", "after", "expected"),
+    [
+        ('let _ = format!("{p}");', "", [("type.broad", 2, 13)]),
+        ('let _ = format!("{p}");', '    println!("{}", p);\n', [("type.broad", 2, 13)]),
+        ('println!("{}", p);', "", []),
+    ],
+)
+def test_nested_condition_keeps_its_capture_an_internal_use(
+    branch: str, after: str, expected: list[Diagnostic]
+) -> None:
     """A capture in the guarded branch still resolves past the nested condition binding."""
-    source = (
-        f"pub fn f() {{\n    {_ENCODER}\n"
-        "    if if let Some(p) = None::<i32> { true } else { false } "
-        '{ let _ = format!("{p}"); }\n}\n'
-    )
-    assert _diagnostics(source) == [("type.broad", 2, 13)]
+    source = f"pub fn f() {{\n    {_ENCODER}\n" + (_NESTED_CONDITION % branch) + after + "}\n"
+    assert _diagnostics(source) == expected
 
 
 @pytest.mark.parametrize(
@@ -762,7 +817,7 @@ def test_guard_binding_shadows_a_free_function_in_the_same_arm() -> None:
     """Two arms keep their own guard binding, so the free function stays unused."""
     source = (
         "fn k() -> i32 { 1 }\npub fn f(x: Option<Option<fn()>>) { match x { "
-        "Some(t) if let Some(k) = t => { k(); } Some(k) => { k(); } _ => {} } }\n"
+        "Some(t) if let Some(k) = t => { k(); } Some(Some(k)) => { k(); } _ => {} } }\n"
     )
     assert _diagnostics(source) == [("unused.function", 1, 4)]
 
@@ -869,7 +924,7 @@ def test_associated_function_never_answers_a_bare_call(
 def test_trait_impl_method_never_answers_a_bare_call() -> None:
     """A bare call in a trait impl method reaches the module function, not the member."""
     source = (
-        "fn k() -> i32 { 1 }\ntrait T { fn k(); }\nstruct S;\n"
+        "fn k() -> i32 { 1 }\ntrait T { fn k(); fn m(&self); }\nstruct S;\n"
         "impl T for S { fn k() {} fn m(&self) { k(); } }\n"
     )
     assert _diagnostics(source) == [("unused.return", 4, 40)]
