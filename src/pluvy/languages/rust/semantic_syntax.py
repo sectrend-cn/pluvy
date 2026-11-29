@@ -36,7 +36,12 @@ from pluvy.languages.rust.modules import (
     _path_target,
     _target,
 )
-from pluvy.languages.rust.paths import RustPathNames, _qualified_path, _transparent_call
+from pluvy.languages.rust.paths import (
+    RustPathNames,
+    _path_root,
+    _qualified_path,
+    _transparent_call,
+)
 from pluvy.languages.rust.patterns import _pattern_names
 from pluvy.languages.semantic_nodes import SemanticNodes
 from pluvy.parsing.treesitter import field, node_text, walk
@@ -278,6 +283,8 @@ class RustSemanticSyntax(SemanticNodes):
         """
         if node.type in _FUNCTIONS:
             return not _member_declaration(node)
+        if node.parent is not None and node.parent.type == "extern_crate_declaration":
+            return False
         evidence = self._evidence_for(node)
         return evidence is None or node.id not in evidence.type_only
 
@@ -554,6 +561,9 @@ class RustSemanticSyntax(SemanticNodes):
         return _pattern_names(pattern) or (pattern,), field(node, "value")
 
     def in_annotation(self, node: Node) -> bool:
+        """Report a type position, including a keyword path root that names a module."""
+        if node.type == "identifier" and _path_root(node):
+            return True
         current = node
         while current is not None:
             parent = current.parent

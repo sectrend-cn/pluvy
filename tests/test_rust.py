@@ -1580,13 +1580,37 @@ def test_rust_import_evidence_is_expanded_once_per_session(
     assert not composed._imports
 
 
-def test_rust_extern_crate_bindings_keep_their_identity() -> None:
+def test_rust_extern_crate_alias_keeps_only_its_module_symbol() -> None:
+    """The index keeps the crate symbol, while a value lookup skips it."""
+    from pluvy.analysis.session import AnalysisSession, SemanticBinding
+    from pluvy.languages.rust.plugin import RustLanguage
+    from pluvy.languages.rust.semantic_syntax import RustSemanticSyntax
+    from pluvy.parsing.treesitter import walk
+
     content = (
-        "extern crate serde_json as sj;\n"
-        "pub fn run() -> Result<(), String> { let _ = sj::to_string(&1)?; Ok(()) }\n"
+        "fn k() -> i32 { 1 }\n"
+        "pub fn run() { extern crate core as k; k::ptr::null::<i32>(); k(); }\n"
     )
-    findings = _rules(content, Policy(), "type.broad")
-    assert [(f.line, f.column) for f in findings] == [(2, 46)]
+    parser = RustLanguage().parser
+    source = Source("Example.rs", content.encode(), Language.RUST)
+    session = AnalysisSession(Policy())
+    session.prepare((source,), {Language.RUST: SemanticBinding(parser, RustSemanticSyntax())})
+    index = session.context(source, parser).require_index()
+    declaration = next(
+        node for node in walk(index.context.root) if node.type == "extern_crate_declaration"
+    )
+    scope = index.locations[declaration.id]
+    module = index.lookup("k", scope)
+    assert module is not None and module.kind == "import" and not module.binds_value
+    value = index.lookup("k", scope, value=True)
+    assert value is not None and value.kind == "function"
+
+
+def test_rust_extern_crate_alias_is_not_a_value_reference() -> None:
+    """A bare value reference skips the crate alias and reaches the same-named function."""
+    content = "fn k() -> i32 { 17 }\npub fn f() { extern crate core as k; k(); }\n"
+    findings = _check(content)
+    assert [(f.rule, f.line, f.column) for f in findings] == [("unused.return", 2, 38)]
 
 
 def test_rust_turbofish_calls_resolve_without_losing_boundary_evidence() -> None:

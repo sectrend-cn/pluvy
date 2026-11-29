@@ -20,7 +20,7 @@ _HOISTED = frozenset(
         "use_declaration",
     }
 )
-_TYPE_ONLY = frozenset({"trait_item", "type_item", "union_item", "mod_item"})
+_TYPE_ONLY = frozenset({"enum_item", "trait_item", "type_item", "union_item", "mod_item"})
 _MEMBER_OWNERS = frozenset({"impl_item", "trait_item"})
 
 

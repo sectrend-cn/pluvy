@@ -238,7 +238,7 @@ class RustEncodingSyntax(GrammarEncoding):
 
     def _captures_binding(self, index: SemanticIndex, node: Node, symbol: Symbol) -> bool:
         """Require the captured name to resolve to this binding at the capture point."""
-        resolved = index.lookup(symbol.name, index.locations.get(node.id, 0))
+        resolved = index.lookup(symbol.name, index.locations.get(node.id, 0), value=True)
         return resolved is not None and resolved.node.id == symbol.node.id
 
     def _captured_symbol(self, node: Node, index: SemanticIndex) -> Symbol | None:

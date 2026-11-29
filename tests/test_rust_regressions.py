@@ -1627,3 +1627,174 @@ def test_macro_call_site_neighbours_keep_their_identity(
 ) -> None:
     """Textual scope, unrelated macro names and output recognition stay as they were."""
     assert _diagnostics(source) == expected
+
+
+_ENUM_TY = "pub enum Ty { A }\n"
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (
+            _ENUM_TY + "fn k() -> i32 { 17 }\npub fn f() { use crate::Ty as k; k(); }",
+            [("unused.return", 3, 34)],
+        ),
+        (
+            _ENUM_TY + "use crate::Ty as k;\nfn k() -> i32 { 17 }\n"
+            "pub fn f() { use crate::Ty as k; k(); }",
+            [("unused.return", 4, 34)],
+        ),
+        (
+            "mod m { pub enum Ty { A } }\npub trait Ty {}\nfn k() -> i32 { 17 }\n"
+            "pub fn f() { use crate::m::Ty as k; k(); }",
+            [("unused.return", 4, 37)],
+        ),
+    ],
+)
+def test_enumeration_name_stays_in_the_type_namespace(
+    source: str, expected: list[Diagnostic]
+) -> None:
+    """An imported enumeration names a type, so a same-named function stays the value."""
+    assert _diagnostics(source) == expected
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (
+            _ENUM_TY
+            + "fn k() -> i32 { 17 }\npub fn f() { use crate::Ty as k; let _x: k = Ty::A; }",
+            [("unused.function", 2, 4)],
+        ),
+        (
+            _ENUM_TY + "pub fn f() { use crate::Ty::A as k; let _x = k; }",
+            [],
+        ),
+    ],
+)
+def test_enumeration_neighbours_keep_their_namespace(
+    source: str, expected: list[Diagnostic]
+) -> None:
+    """Type-only enumeration imports and value enumeration variants keep their namespace."""
+    assert _diagnostics(source) == expected
+
+
+_CAPTURE_ENCODER = "let p = serde_json::to_string(&1).unwrap();"
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (
+            "trait Ty {}\npub fn f() { "
+            + _CAPTURE_ENCODER
+            + ' { use crate::Ty as p; let _ = println!("{p}"); } }',
+            [],
+        ),
+        (
+            "trait Ty {}\npub fn f() { "
+            + _CAPTURE_ENCODER
+            + ' { use crate::Ty as p; let _ = println!("{p}"); } println!("{}", p); }',
+            [],
+        ),
+        (
+            "trait Ty {}\nuse crate::Ty as p;\npub fn f() { "
+            + _CAPTURE_ENCODER
+            + ' let _ = println!("{p}"); }',
+            [],
+        ),
+    ],
+)
+def test_capture_lookup_asks_the_value_namespace(source: str, expected: list[Diagnostic]) -> None:
+    """A capture skips a same-named type-only import, so the encoded value reaches output."""
+    assert _diagnostics(source) == expected
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (
+            "trait Ty {}\npub fn f() { "
+            + _CAPTURE_ENCODER
+            + ' { use crate::Ty as p; let _ = format!("{p}"); } }',
+            [("type.broad", 2, 22)],
+        ),
+        (
+            "trait Ty {}\npub fn f() { "
+            + _CAPTURE_ENCODER
+            + ' { use crate::Ty as p; let _ = println!("{p}", p = 1); } }',
+            [("type.broad", 2, 22)],
+        ),
+    ],
+)
+def test_capture_namespace_neighbours_keep_their_internal_use(
+    source: str, expected: list[Diagnostic]
+) -> None:
+    """A format macro and a label still keep the capture an internal use."""
+    assert _diagnostics(source) == expected
+
+
+_EXTERN_OUTER_K = "fn k() -> i32 { 17 }\n"
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (
+            _EXTERN_OUTER_K + "pub fn f() { extern crate core as k; k(); }",
+            [("unused.return", 2, 38)],
+        ),
+        (
+            _EXTERN_OUTER_K + "pub fn f() { extern crate core as k; let _ = k; }",
+            [],
+        ),
+        (
+            _EXTERN_OUTER_K + "pub fn f() { extern crate core as k; { k(); } }",
+            [("unused.return", 2, 40)],
+        ),
+        (
+            _EXTERN_OUTER_K + "pub fn f() { extern crate core as k; let _ = || k(); }",
+            [],
+        ),
+    ],
+)
+def test_extern_crate_module_name_never_binds_a_value(
+    source: str, expected: list[Diagnostic]
+) -> None:
+    """A crate alias names a module, so a bare value reference reaches the outer function."""
+    assert _diagnostics(source) == expected
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (
+            "fn h() -> i32 { 1 }\nuse crate::h as k;\npub fn f() { extern crate core as k; k(); }",
+            [("unused.return", 3, 38)],
+        ),
+        (
+            _EXTERN_OUTER_K
+            + "pub fn f() { extern crate core as k; let _ = k::ptr::null::<i32>(); }",
+            [("unused.function", 1, 4)],
+        ),
+        (
+            "pub fn f() { extern crate serde_json as sj; let _ = sj::to_string(&1); }",
+            [("type.broad", 1, 53)],
+        ),
+        (
+            "extern crate h as k;\n" + _EXTERN_OUTER_K + "pub fn f() { k(); }",
+            [("unused.return", 3, 14)],
+        ),
+        (
+            "fn h() -> i32 { 1 }\n"
+            + _EXTERN_OUTER_K
+            + "pub fn f() { extern crate core as k; use crate::h as k; k(); }",
+            [("unused.function", 2, 4), ("unused.return", 3, 57)],
+        ),
+    ],
+)
+def test_extern_crate_neighbours_keep_their_path_root(
+    source: str, expected: list[Diagnostic]
+) -> None:
+    """A qualified path root still reaches the crate, and an inner alias still wins."""
+    assert _diagnostics(source) == expected
