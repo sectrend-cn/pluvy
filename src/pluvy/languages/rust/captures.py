@@ -225,13 +225,16 @@ def _capture_names(literal: str) -> frozenset[str]:
 def _positional_arguments(literal: str) -> frozenset[int]:
     """Collect the argument indices one format string reads by position.
 
-    A width or precision written ``*`` reads the next positional argument ahead of the
+    A precision written ``*`` reads the next positional argument ahead of the
     placeholder's own value, so the value that follows takes the position after it.
+    A width only accepts a count, which reads no positional argument.
     """
     used: set[int] = set()
     implied = 0
     for argument, spec in _format_fields(literal):
-        implied = _consume_spec_arguments(spec, implied, used)
+        if _star_precision(spec):
+            used.add(implied)
+            implied += 1
         if argument.isdigit():
             used.add(int(argument))
         elif not argument:
@@ -240,21 +243,10 @@ def _positional_arguments(literal: str) -> frozenset[int]:
     return frozenset(used)
 
 
-def _consume_spec_arguments(spec: str, implied: int, used: set[int]) -> int:
-    """Record the positional arguments a ``*`` width and precision read before the value."""
-    width, precision = _star_parameters(spec)
-    for star in (width, precision):
-        if star:
-            used.add(implied)
-            implied += 1
-    return implied
-
-
-def _star_parameters(spec: str) -> tuple[bool, bool]:
-    """Report whether one format spec writes its width and its precision with ``*``."""
-    rest = _spec_body(spec)
-    width, dot, precision = rest.partition(".")
-    return width.endswith("*"), dot == "." and precision.startswith("*")
+def _star_precision(spec: str) -> bool:
+    """Report whether one format spec reads its precision from the next positional argument."""
+    _, dot, precision = _spec_body(spec).partition(".")
+    return dot == "." and precision.startswith("*")
 
 
 def _spec_body(spec: str) -> str:

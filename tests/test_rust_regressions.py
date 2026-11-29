@@ -1493,13 +1493,13 @@ _USE_NAMESPACE_NEIGHBOURS = [
         [("unused.function", 2, 4)],
     ),
     (
-        "mod a { pub struct Pair { f: i32 } pub fn Pair() {} }\n"
+        "mod a { pub struct Pair { pub f: i32 } pub fn Pair() {} }\n"
         + _USE_OUTER_K
         + "use crate::a::Pair as m;\npub fn g(x: &m) -> i32 { x.f }\npub fn h() { m(); }",
         [("unused.function", 2, 4)],
     ),
     (
-        "mod a { pub fn Pair() {} pub struct Pair { f: i32 } }\n"
+        "mod a { pub fn Pair() {} pub struct Pair { pub f: i32 } }\n"
         + _USE_OUTER_K
         + "use crate::a::Pair as m;\npub fn g(x: &m) -> i32 { x.f }\npub fn h() { m(); }",
         [("unused.function", 2, 4)],
@@ -1918,8 +1918,12 @@ def _print_go(arguments: str) -> str:
         (_print_go('"{:.*} {}", 2, "abc", msg=p.unwrap()'), []),
         (_print_go('"{:.*?}", 2, msg=p.unwrap()'), []),
         (_print_go('"{:0.*}", 2, msg=p.unwrap()'), []),
-        (_print_go('"{:.*}", 2, msg=p.unwrap(), 9'), []),
-        (_print_go('"{:*.*}", 3, 2, msg=p.unwrap()'), []),
+        (
+            "pub fn go() { " + _PRECISION_ENCODER + ' eprintln!("{:.*}", 2, msg=p.unwrap()); }',
+            [],
+        ),
+        (_print_go('"{:*>6.*}", 2, msg=p.unwrap()'), []),
+        (_print_go('"{:*<6}", msg=p.unwrap()'), []),
         (
             "pub fn go() { " + _PRECISION_ENCODER + ' { println!("{:.*}", 2, msg=p.unwrap()); } }',
             [],
@@ -1935,7 +1939,8 @@ def _print_go(arguments: str) -> str:
 def test_precision_and_width_star_consume_a_position(
     source: str, expected: list[Diagnostic]
 ) -> None:
-    """A ``.*`` or ``*`` field reads the next positional argument before the value."""
+    """A ``.*`` precision reads the next positional argument before the value; a width
+    only accepts a count, while a ``*`` fill needs its own alignment."""
     assert _diagnostics(source) == expected
 
 
@@ -1948,7 +1953,6 @@ def test_precision_and_width_star_consume_a_position(
         (_print_go('"{:width$}", msg=p.unwrap(), width = 2'), []),
         (_print_go('"{:.width$}", msg=p.unwrap(), width = 2'), []),
         (_print_go('"{1:.*}", 2, msg=p.unwrap()'), []),
-        (_print_go('"{:+.1$}", msg=p.unwrap(), 2'), []),
         (
             "pub fn go() { let msg_width = 2; "
             + _PRECISION_ENCODER
@@ -1962,7 +1966,7 @@ def test_precision_and_width_star_consume_a_position(
         ),
         (
             f"pub fn go() {{ {_PRECISION_ENCODER} let x = 1; "
-            'println!("{:.*}", 2, x, msg=p.unwrap()); }',
+            'println!("{:.*} {}", 2, x, msg=p.unwrap().len()); }',
             [("type.broad", 1, 23)],
         ),
     ],
@@ -1970,7 +1974,7 @@ def test_precision_and_width_star_consume_a_position(
 def test_fixed_precision_and_explicit_position_consume_nothing(
     source: str, expected: list[Diagnostic]
 ) -> None:
-    """Fixed widths, explicit ``N$`` positions and an unreferenced argument stay as they were."""
+    """Fixed widths, explicit ``N$`` positions and a derived payload stay internal uses."""
     assert _diagnostics(source) == expected
 
 
