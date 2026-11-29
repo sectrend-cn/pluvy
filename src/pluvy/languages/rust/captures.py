@@ -16,6 +16,7 @@ _BINDING_OWNERS = frozenset(
     {"let_declaration", "for_expression", "let_condition", "match_arm", "parameter"}
 )
 _SCOPE_CONTAINERS = frozenset({"source_file", "declaration_list", "block"})
+_ALIGNMENTS = frozenset({"<", ">", "^"})
 
 
 def _token_groups(container: Node) -> tuple[tuple[Node, ...], ...]:
@@ -198,14 +199,19 @@ def _argument_name_token(node: Node) -> bool:
 
 def _capture_names(literal: str) -> frozenset[str]:
     """Parse exact inline captures out of one format string, honouring escapes."""
-    return frozenset(argument for argument in _format_fields(literal) if argument.isidentifier())
+    return frozenset(argument for argument, _ in _format_fields(literal) if argument.isidentifier())
 
 
 def _positional_arguments(literal: str) -> frozenset[int]:
-    """Collect the argument indices one format string reads by position."""
+    """Collect the argument indices one format string reads by position.
+
+    A width or precision written ``*`` reads the next positional argument ahead of the
+    placeholder's own value, so the value that follows takes the position after it.
+    """
     used: set[int] = set()
     implied = 0
-    for argument in _format_fields(literal):
+    for argument, spec in _format_fields(literal):
+        implied = _consume_spec_arguments(spec, implied, used)
         if argument.isdigit():
             used.add(int(argument))
         elif not argument:
@@ -214,9 +220,36 @@ def _positional_arguments(literal: str) -> frozenset[int]:
     return frozenset(used)
 
 
-def _format_fields(literal: str) -> tuple[str, ...]:
-    """Read the argument field of every placeholder, honouring escaped braces."""
-    fields: list[str] = []
+def _consume_spec_arguments(spec: str, implied: int, used: set[int]) -> int:
+    """Record the positional arguments a ``*`` width and precision read before the value."""
+    width, precision = _star_parameters(spec)
+    for star in (width, precision):
+        if star:
+            used.add(implied)
+            implied += 1
+    return implied
+
+
+def _star_parameters(spec: str) -> tuple[bool, bool]:
+    """Report whether one format spec writes its width and its precision with ``*``."""
+    rest = _spec_body(spec)
+    width, dot, precision = rest.partition(".")
+    return width.endswith("*"), dot == "." and precision.startswith("*")
+
+
+def _spec_body(spec: str) -> str:
+    """Drop the fill, alignment, sign, alternate and zero-pad markers of one format spec."""
+    body = spec
+    if len(body) > 1 and body[1] in _ALIGNMENTS:
+        body = body[2:]
+    elif body[:1] in _ALIGNMENTS:
+        body = body[1:]
+    return body.lstrip("+-#0")
+
+
+def _format_fields(literal: str) -> tuple[tuple[str, str], ...]:
+    """Read the argument field and format spec of every placeholder, honouring escapes."""
+    fields: list[tuple[str, str]] = []
     index = 0
     while index < len(literal):
         if literal.startswith("{{", index) or literal.startswith("}}", index):
@@ -228,7 +261,8 @@ def _format_fields(literal: str) -> tuple[str, ...]:
         end = literal.find("}", index + 1)
         if end < 0:
             break
-        fields.append(literal[index + 1 : end].split(":", 1)[0].split(".", 1)[0].strip())
+        argument, _, spec = literal[index + 1 : end].partition(":")
+        fields.append((argument.strip(), spec))
         index = end + 1
     return tuple(fields)
 

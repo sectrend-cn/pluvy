@@ -1798,3 +1798,74 @@ def test_extern_crate_neighbours_keep_their_path_root(
 ) -> None:
     """A qualified path root still reaches the crate, and an inner alias still wins."""
     assert _diagnostics(source) == expected
+
+
+_PRECISION_ENCODER = "let p = serde_json::to_string(&1);"
+
+
+def _print_go(arguments: str) -> str:
+    """Spell the encoder fixture whose print macro reads one argument list."""
+    return f"pub fn go() {{ {_PRECISION_ENCODER} println!({arguments}); }}"
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (_print_go('"{:.*}", 2, msg=p.unwrap()'), []),
+        (_print_go('"{:.*} {}", 2, "abc", msg=p.unwrap()'), []),
+        (_print_go('"{:.*?}", 2, msg=p.unwrap()'), []),
+        (_print_go('"{:0.*}", 2, msg=p.unwrap()'), []),
+        (_print_go('"{:.*}", 2, msg=p.unwrap(), 9'), []),
+        (_print_go('"{:*.*}", 3, 2, msg=p.unwrap()'), []),
+        (
+            "pub fn go() { " + _PRECISION_ENCODER + ' { println!("{:.*}", 2, msg=p.unwrap()); } }',
+            [],
+        ),
+        (
+            "pub fn go() { let msg_width: usize = 2; "
+            + _PRECISION_ENCODER
+            + ' println!("{:.*}", msg_width, msg=p.unwrap()); }',
+            [],
+        ),
+    ],
+)
+def test_precision_and_width_star_consume_a_position(
+    source: str, expected: list[Diagnostic]
+) -> None:
+    """A ``.*`` or ``*`` field reads the next positional argument before the value."""
+    assert _diagnostics(source) == expected
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (_print_go('"{:.*}", 2, p.unwrap()'), []),
+        (_print_go('"{0:.1$}", p.unwrap(), 2'), []),
+        (_print_go('"{:.1}", msg=p.unwrap()'), []),
+        (_print_go('"{:width$}", msg=p.unwrap(), width = 2'), []),
+        (_print_go('"{:.width$}", msg=p.unwrap(), width = 2'), []),
+        (_print_go('"{1:.*}", 2, msg=p.unwrap()'), []),
+        (_print_go('"{:+.1$}", msg=p.unwrap(), 2'), []),
+        (
+            "pub fn go() { let msg_width = 2; "
+            + _PRECISION_ENCODER
+            + ' println!("{:.*}", msg_width, p.unwrap()); }',
+            [],
+        ),
+        (
+            f"pub fn go() {{ {_PRECISION_ENCODER} let x = 1; "
+            'println!("{} {:.1}", x, msg=p.unwrap()); }',
+            [],
+        ),
+        (
+            f"pub fn go() {{ {_PRECISION_ENCODER} let x = 1; "
+            'println!("{:.*}", 2, x, msg=p.unwrap()); }',
+            [("type.broad", 1, 23)],
+        ),
+    ],
+)
+def test_fixed_precision_and_explicit_position_consume_nothing(
+    source: str, expected: list[Diagnostic]
+) -> None:
+    """Fixed widths, explicit ``N$`` positions and an unreferenced argument stay as they were."""
+    assert _diagnostics(source) == expected
