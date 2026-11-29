@@ -1312,3 +1312,163 @@ def test_match_arm_guard_neighbours_keep_their_own_regions(
 ) -> None:
     """Operands before a let, plain blocks and if-let chains stay outside the new region."""
     assert _diagnostics(source) == expected
+
+
+_USE_OUTER_K = "fn k() -> i32 { 17 }\n"
+
+_USE_NAMESPACE_TARGETS = [
+    (
+        "mod a { pub type Both = u16; pub fn Both() {} }\n"
+        + _USE_OUTER_K
+        + "pub fn f() { use crate::a::Both as k; k(); }",
+        [("unused.function", 2, 4)],
+    ),
+    (
+        "mod a { pub trait Both {} pub fn Both() {} }\n"
+        + _USE_OUTER_K
+        + "pub fn f() { use crate::a::Both as k; k(); }",
+        [("unused.function", 2, 4)],
+    ),
+    (
+        "mod a { pub mod Both {} pub fn Both() {} }\n"
+        + _USE_OUTER_K
+        + "pub fn f() { use crate::a::Both as k; k(); }",
+        [("unused.function", 2, 4)],
+    ),
+    (
+        "mod a { pub struct Both { f: u16 } pub fn Both() {} }\n"
+        + _USE_OUTER_K
+        + "pub fn f() { use crate::a::Both as k; k(); }",
+        [("unused.field", 1, 27), ("unused.function", 2, 4)],
+    ),
+    (
+        "mod a { pub union Both { a: u16 } pub fn Both() {} }\n"
+        + _USE_OUTER_K
+        + "pub fn f() { use crate::a::Both as k; k(); }",
+        [("unused.field", 1, 26), ("unused.function", 2, 4)],
+    ),
+    (
+        "mod a { pub type Both = fn(); pub fn Both() {} }\n"
+        + _USE_OUTER_K
+        + "pub fn f() { use crate::a::Both as k; k(); }",
+        [("unused.function", 2, 4)],
+    ),
+    (
+        "mod a { pub type Both = u16; pub const C: u8 = 1; pub fn Both() {} }\n"
+        + _USE_OUTER_K
+        + "pub fn f() { use crate::a::Both as k; k(); }",
+        [("unused.function", 2, 4)],
+    ),
+    (
+        "mod a { pub type Both = u16; pub fn Both() {} }\n"
+        + _USE_OUTER_K
+        + "pub fn f() { use crate::a::Both as k; let _w: k = 5; k(); }",
+        [("unused.function", 2, 4)],
+    ),
+    (
+        "mod a { pub mod b { pub type Both = u16; pub fn Both() {} } }\n"
+        + _USE_OUTER_K
+        + "pub fn f() { use crate::a::b::Both as k; k(); }",
+        [("unused.function", 2, 4)],
+    ),
+    (
+        "mod a { pub type Both = u16; pub fn Both() {} pub struct C; }\n"
+        + _USE_OUTER_K
+        + "pub fn g() { use crate::a::{Both as k, C}; k(); }",
+        [("unused.function", 2, 4)],
+    ),
+    (
+        "mod a { pub type Both = u16; pub fn Both() {} pub fn f() { "
+        "use self::Both as k; k(); } }\n" + _USE_OUTER_K,
+        [("unused.function", 2, 4)],
+    ),
+]
+
+
+@pytest.mark.parametrize(("source", "expected"), _USE_NAMESPACE_TARGETS)
+def test_use_value_target_is_chosen_by_namespace(source: str, expected: list[Diagnostic]) -> None:
+    """An imported name binds a value whenever one same-named target does."""
+    assert _diagnostics(source) == expected
+
+
+_USE_NAMESPACE_NEIGHBOURS = [
+    (
+        "mod a { pub fn Both() {} pub type Both = u16; }\n"
+        + _USE_OUTER_K
+        + "pub fn f() { use crate::a::Both as k; k(); }",
+        [("unused.function", 2, 4)],
+    ),
+    (
+        "mod a { pub enum Both { A } pub fn Both() {} }\n"
+        + _USE_OUTER_K
+        + "pub fn f() { use crate::a::Both as k; k(); }",
+        [("unused.function", 2, 4)],
+    ),
+    (
+        "mod a { pub type Both = u16; pub fn Both() {} }\n"
+        + _USE_OUTER_K
+        + "pub fn f() { use crate::a::*; Both(); }",
+        [("unused.function", 2, 4)],
+    ),
+    (
+        "mod a { pub struct Both(u16); }\n"
+        + _USE_OUTER_K
+        + "pub fn f() { use crate::a::Both as k; k(); }",
+        [("unused.function", 2, 4)],
+    ),
+    (
+        "mod a { pub type Only = u16; }\n"
+        + _USE_OUTER_K
+        + "pub fn f() { use crate::a::Only as k; k(); }",
+        [("unused.return", 3, 39)],
+    ),
+    (
+        "mod a { pub fn Both() {} pub const C: u8 = 1; pub type Both = u16; }\n"
+        + _USE_OUTER_K
+        + "pub fn f() { use crate::a::Both as k; k(); }",
+        [("unused.function", 2, 4)],
+    ),
+    (
+        "mod a { pub type Both = u16; pub fn Both() {} }\n"
+        + _USE_OUTER_K
+        + "pub fn f() { use crate::a::Both as k; let _w: k = 5; }",
+        [("unused.function", 2, 4)],
+    ),
+    (
+        "mod a { pub struct Pair { f: i32 } pub fn Pair() {} }\n"
+        + _USE_OUTER_K
+        + "use crate::a::Pair as m;\npub fn g(x: &m) -> i32 { x.f }\npub fn h() { m(); }",
+        [("unused.function", 2, 4)],
+    ),
+    (
+        "mod a { pub fn Pair() {} pub struct Pair { f: i32 } }\n"
+        + _USE_OUTER_K
+        + "use crate::a::Pair as m;\npub fn g(x: &m) -> i32 { x.f }\npub fn h() { m(); }",
+        [("unused.function", 2, 4)],
+    ),
+    (
+        "mod a { pub type Both = u16; pub fn Both() {} }\n"
+        + _USE_OUTER_K
+        + "use crate::a::Both as m;\npub fn f() { m(); }",
+        [("unused.function", 2, 4)],
+    ),
+    (
+        "mod a { pub const V: fn() = || {}; }\n"
+        + _USE_OUTER_K
+        + "pub fn f() { use crate::a::V as k; k(); }",
+        [("unused.function", 2, 4)],
+    ),
+    (
+        "mod a { pub enum Both { A } pub fn Both() {} pub fn f() { use self::Both as k; k(); } }\n"
+        + _USE_OUTER_K,
+        [("unused.function", 2, 4)],
+    ),
+]
+
+
+@pytest.mark.parametrize(("source", "expected"), _USE_NAMESPACE_NEIGHBOURS)
+def test_use_namespace_neighbours_keep_their_targets(
+    source: str, expected: list[Diagnostic]
+) -> None:
+    """Value targets, globs, constructors and pure type aliases stay as they were."""
+    assert _diagnostics(source) == expected

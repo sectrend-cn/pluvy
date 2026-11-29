@@ -3,7 +3,7 @@
 from tree_sitter import Node
 
 from pluvy.languages.rust.imports import MODULES, ImportValues, UseEntry
-from pluvy.languages.rust.modules import _target
+from pluvy.languages.rust.modules import _targets
 from pluvy.languages.rust.patterns import _pattern_names
 from pluvy.parsing.treesitter import field, node_text
 
@@ -186,14 +186,18 @@ def _imports_name(declaration: Node, name: str, values: ImportValues) -> bool:
 
 
 def _value_entry(declaration: Node, entry: UseEntry) -> bool:
-    """Report an imported entry whose in-file target also binds a value."""
+    """Report an imported entry whose in-file target also binds a value.
+
+    A scope may declare one name in both namespaces, so the imported name binds a
+    value as soon as any same-named declaration in its target scope does.
+    """
     segments = tuple(entry.module.split("::"))
     if not segments or segments[0] not in MODULES:
         return True
-    target = _target(declaration, segments)
-    if target is None or target.parent is None:
+    targets = _targets(declaration, segments)
+    if not targets:
         return True
-    return not _type_only(target.parent)
+    return any(target.parent is None or not _type_only(target.parent) for target in targets)
 
 
 def _member_list(scope: Node) -> bool:

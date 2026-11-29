@@ -88,15 +88,38 @@ def _path_target(node: Node) -> Node | None:
 
 
 def _target(node: Node, segments: tuple[str, ...]) -> Node | None:
+    """Resolve a keyword-rooted path to the name node of the declaration it reaches."""
+    targets = _targets(node, segments)
+    return targets[0] if targets else None
+
+
+def _targets(node: Node, segments: tuple[str, ...]) -> tuple[Node, ...]:
+    """Resolve every declaration one keyword-rooted path reaches by its last name.
+
+    The type and the value namespace keep separate declarations, so one final segment
+    can name two items in the same container.
+    """
+    container = _path_container(node, segments)
+    if container is None:
+        return ()
+    return tuple(
+        name
+        for item in _items(container, segments[-1])
+        for name in (field(item, "name"),)
+        if name is not None
+    )
+
+
+def _path_container(node: Node, segments: tuple[str, ...]) -> Node | None:
+    """Resolve the container a keyword-rooted path reaches before its final segment."""
     container = _start_container(node, segments[0])
     if container is None:
         return None
     for name in segments[1:-1]:
         container = _descend(container, name)
-    if container is None:
-        return None
-    item = _item(container, segments[-1])
-    return field(item, "name") if item is not None else None
+        if container is None:
+            return None
+    return container
 
 
 def _descend(container: Node | None, name: str) -> Node | None:
@@ -139,9 +162,15 @@ def _segments(node: Node) -> tuple[str, ...]:
 
 
 def _item(container: Node, name: str) -> Node | None:
+    items = _items(container, name)
+    return items[0] if items else None
+
+
+def _items(container: Node, name: str) -> tuple[Node, ...]:
+    """Collect every item one container declares under a name, in source order."""
     body = field(container, "body") if container.type == "mod_item" else None
     members = (body or container).named_children
-    return next((child for child in members if child.type in _ITEMS and _named(child, name)), None)
+    return tuple(child for child in members if child.type in _ITEMS and _named(child, name))
 
 
 def _named(item: Node, name: str) -> bool:
