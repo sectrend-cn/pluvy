@@ -68,7 +68,11 @@ locally declared outer struct keeps that outer type as owner—both outer-type
 and alias-target same-file checks inspect declarations across the file—and
 `type` aliases start from the annotation's enclosing scope, stop at the
 innermost inline `mod` boundary (an inline `mod` neither exports its aliases to
-outer annotations nor inherits parent-module names), and follow alias chains by
+outer annotations nor inherits parent-module names), also include in-file `use`
+names whose target resolves to a type declaration in the same file (so a
+block-scoped `use crate::C as Key;` shadows an outer `type Key = B;` and
+attributes field reads to `C`; annotations also resolve qualified paths such as
+`crate::T` by their final segment), and follow alias chains by
 resolving each hop's right-hand name in the scope that declares that alias—with
 any type-namespace item (`struct`, `enum`, `trait`, `union`, `type`, `mod`) in
 a scope deciding that name (following an alias or stopping at a non-alias item)
@@ -83,19 +87,22 @@ through outer `type Y = X; type X = S;`, and associated types inside
 `impl`/`trait` bodies stay with their owner rather than joining module-level
 bare type names), binds pattern introducers (`let`, `for`, `while`, `loop`,
 `if let`, `match` arms, closures) as lexical declarations (same-scope `let`,
-`if let`, `while let`, `let`-`else` and `let` chains with binding leaves open
-sequential scope
+`if let`, `while let`, `let`-`else`, `let` chains with binding leaves, and
+`match` arms whose guard contains a `let` condition open sequential scope
 regions visible only to subsequent siblings through the shared
 `sequential_scope` hook—`let_chain` is a sequential node whose bindings nest in
 evaluation order across later conditions and operands of the chain as well as
 the guarded branch or loop body and stay hidden from
-`else`, and `captured_pattern` bindings such as
+`else`, a `match_pattern` with a `let` guard sequences the arm pattern first,
+then each guard operand seeing only earlier completed `let` bindings in that
+guard, and finally the arm body inheriting the guard's final bindings, and
+`captured_pattern` bindings such as
 `let y @ Some(x) = d else { return; };` enter the same region; plain `let`
 initializers stay in the enclosing scope through the sequential mechanism
 itself, `scope_exterior` places `for` iterables, the first `let` value of an
 `if let`/`while let` chain, `if` `else` branches and item name nodes
 (`fn`, `struct`, `enum`, `trait`, `union`, `mod`) in the enclosing scope before
-the node's own bindings so
+the node's own bindings (no longer including `match` arms) so
 `crate::h` and aliases resolve to the function symbol rather than a same-named
 parameter, and `hoisted` keeps inner items visible across the block; see
 [`unused.parameter`](../.agents/skills/pluvy/references/checkers/unused.parameter.md)),
@@ -104,7 +111,19 @@ treats `const_item`/`static_item` in any scope as non-fields, and treats fields 
 non-wildcard struct pattern bindings as read. Macro bodies stay untyped token trees:
 a member token written after `.` or `::` inside `println!`-style invocations is
 recorded as an unresolved member read so same-named members are not reported, but
-encoder calls written inside macros are not recognized. `package()` returns the file
+encoder calls written inside macros are not recognized. Standard format and print
+macro identity is resolved at each call site and shared across format-label
+recognition, named-argument capture override and print-output classification
+(replacing the earlier whole-file scan on the output side): two-segment
+`std::`, `core::` or `alloc::` paths (including leading `::` and ignoring
+whitespace between segments) always keep standard macro identity, while a bare
+`println!`/`print!`/`eprintln!`/`eprint!`/`format!`/`format_args!` is treated
+as a custom macro only when a same-named `macro_rules!` is in textual scope at
+the call site (from its definition to the end of its enclosing module or block,
+including later inline submodules, or exported from a preceding
+`#[macro_use] mod` recursively; definitions written after the call do not shadow
+it, and macro path imports such as `use crate::custom as println;` or a local
+`mod std` shadowing `std::` paths are not modeled). `package()` returns the file
 path (following Python's precedent rather than Go's), and `module_names` uses the
 extension-stripped file path, so paths do not link across separate snapshots. Within
 a single file, inline `mod` blocks are owned scopes (so an unresolved same-named
@@ -113,28 +132,52 @@ member read defers members inside them, as in types), and `crate::`, file-root
 `mod_item.body` lookups) and `use super::name`/`use crate::name` bindings (including
 groups and aliases such as `use super::h as alias` and `use crate::m::k as mk`)
 resolve by target declaration identity directly into call resolution—so same-named
-shadowing inside an inline `mod` does not hijack `crate::h()`; in lexical
+shadowing inside an inline `mod` does not hijack `crate::h()`; `use` resolution
+inspects all same-named items in the target module by namespace—when a target
+module declares both a type and a value under one name (such as
+`pub type Both = u16; pub fn Both() {}`), value classification treats the import
+as binding a value and type-alias lookup selects the type item regardless of
+declaration order (same-scope `struct`/`enum`/`trait`/`union`/`mod` + `fn`
+collisions in the shared index remain subject to the single-slot limit below),
+`use path::{self as k}` (and `use path::{self}`) imports only the parent item in
+the type/module namespace without binding a value, and intermediate path segments
+descend only through `mod` items (so a preceding same-named `fn` does not block
+resolution); in lexical
 binding lookup (`_visible_binding`), value bindings compete innermost scope
 first and stop at the innermost `mod` boundary (non-alias bare calls still
 resolve across `mod` through the shared index), with any `let` visible at the
 query point taking precedence over same-scope hoisted items (`fn`, `const`,
 `static`, tuple/unit `struct` constructors) and `use` aliases regardless of
-source order; `extern crate core as k;` binds only a module name and is not a
-value binding (the shared index keeps its crate symbol so qualified paths such
-as `sj::to_string(&1)` still resolve); tuple and unit `struct` constructors
+source order; `extern crate` declarations (with or without an `as` alias, such
+as `extern crate core as k;` or `extern crate serde_json;`) do not bind values
+(`binds_value` returns `False`), so bare value references (`k()`, `let _ = k`)
+skip them while the shared index retains their crate symbol and `in_annotation`
+treats path roots as non-value lookups so qualified paths such as
+`k::ptr::null::<u8>()` and `sj::to_string(&1)` resolve to them; tuple and unit
+`struct` constructors
 (`struct K(i32);`, `struct K;`) live in the value namespace, whereas only
 braced `struct` declarations (`struct K { x: i32 }`) alongside `type`, `enum`,
 `trait`, `union` and `mod` stay in the type namespace and do not shadow value
 names; a `use` alias whose in-file target resolves to a type-only item does not
-participate in value resolution; associated functions inside `impl` or `trait`
-bodies are reachable only through `Self::`/`Type::` and do not participate in
-bare-name lookup; guarded-condition (`if let`/`while let`) bindings stay
+participate in value resolution, and format-capture lookup uses value-namespace
+lookup (`value=True`) so an inner type-only import (`use crate::Ty as p;`) does
+not intercept `println!("{p}")` from an outer encoded binding; in lexical
+binding competition (`_visible_binding`), type member lists (`impl` and `trait`
+bodies uniformly) contribute no bare names, and in the shared index associated
+`fn` (via `binds_value=False`) and associated `type` are reachable only through
+`Self::`/`Type::` rather than by bare name—so bare `k()` inside an `impl` or
+`trait` default method reaches a module-level `fn k` or `use` alias (for
+associated `const` in the shared index, see
+[Rust name-resolution known limits](#rust-name-resolution-known-limits));
+guarded-condition (`if let`/`while let`) bindings stay
 visible in the guarded branch and in later conditions and operands of the same
 `let` chain (not in `else` branches or a condition's own initializer), while a
 nested `if` expression used as a condition does not export its bindings to the
-outer `if`, and `match` guard `let` bindings stay visible to later guard
-operands and the arm body while `let` bindings inside a plain block within a
-guard stay confined to that block; and downstream checks such as
+outer `if`, and a `match` arm with a `let` guard sequences the arm pattern
+first, then each guard operand seeing only earlier completed `let` bindings in
+that guard, and finally the arm body inheriting the guard's final bindings
+while `let` bindings inside a plain block within a guard stay confined to that
+block; and downstream checks such as
 `unused.return` match bare and turbofish calls. Paths whose `super::` steps past the file
 root (such as root-level `super::name` or `super::super::name` inside a one-level
 module) stay unresolved and apply a conservative whole-file final-segment exemption
@@ -147,15 +190,17 @@ function bodies. Session-scoped adapter instances are created through `for_sessi
 instance by object identity (holding the composed instance so dataclass-derived
 adapters work without custom equality handling), calling `for_session()` once
 per composed adapter per session. `RustSemanticSyntax.for_session()` returns a
-fresh instance per `AnalysisSession` whose `ImportEvidence`, `ModuleUses` and
-`RustTypeAliases` caches are plain dictionaries keyed by snapshot root
-(`context.root.id`) and released with the session, while the composition-time
-instance holds no per-snapshot evidence.
-Semantic alias target lookup reuses `ImportEvidence.aliases`, and lexical
-binding competition (`bindings._visible_binding`) receives the session's
-`ImportEvidence.values` instead of re-expanding `use` declarations directly;
-`_expand_use` is held only by `RustImports`, `RustConsumedFields` and
-`imports` (expanded once per snapshot per declaration). `exported` keeps
+fresh instance per `AnalysisSession` whose `ImportEvidence`, `ModuleUses`,
+`RustTypeAliases` and expanded `use`/declaration (`_expanded`) caches are plain
+dictionaries keyed by snapshot root (`context.root.id`) and released with the
+session, while the composition-time instance holds no per-snapshot evidence.
+Both `import_evidence` and alias evidence (`_scoped_aliases`) share that
+per-snapshot expanded table, semantic alias target lookup reuses
+`ImportEvidence.aliases`, and lexical binding competition
+(`bindings._visible_binding`) receives the session's `ImportEvidence.values`
+instead of re-expanding `use` declarations directly; `_expand_use` is held only
+by `RustImports`, `RustConsumedFields` and `imports` (expanded once per snapshot
+per declaration). `exported` keeps
 `pub`/`pub(crate)` items, attributed items, trait impl methods and root `fn main`
 outside `lib.rs`, while `implicit_use()` exempts `_`-prefixed names, matching
 rustc's own dead-code conventions. Rust registers no failure-flow rule because it
@@ -164,21 +209,24 @@ has no exception handlers.
 Shared semantic analysis exposes six narrow adapter hooks with safe defaults on
 `SemanticNodes` so existing languages retain unchanged behavior:
 `BindingSyntax.sequential_scope(node)` defaults to `False` (when `True`, a
-declaration or `let` condition/chain with binding leaves opens a new scope
+declaration, `let` condition/chain with binding leaves, or `match_pattern`
+whose guard contains a `let` condition opens a new scope
 region so its targets
 become visible only to subsequent siblings and guarded branches);
 `BindingSyntax.scope_exterior(node)` defaults to `()` (subtrees inside a
 scope-owning node placed in the enclosing scope before the node's own bindings,
 including in Rust `for`
 iterables, the first `let` value of an `if let`/`while let` chain, `if` `else`
-branches, match-guard first `let` values and item name nodes);
+branches and item name nodes);
 `BindingSyntax.hoisted(node)` defaults to `False` (items declared in the
 enclosing block scope across sequential regions);
 `BindingSyntax.binds_value(node)` defaults to `True` (a declared name is
 visible to bare value references; Rust returns `False` for associated functions
-inside `impl`/`trait` bodies and for `use` imports whose in-file target is
+inside `impl`/`trait` bodies, for `extern crate` declarations—with or without
+an alias—and for `use` imports whose in-file target is
 type-only, so `SemanticIndex.lookup(name, scope, value=True)` skips them for
-value references while type references inside annotations still resolve, with
+value references while type references and path roots via `in_annotation` still
+resolve, with
 `tests/test_value_binding_names.py` guarding unchanged behavior across all six
 languages);
 `SemanticSyntax.configured_import(entry, context)` defaults to exact module
@@ -189,6 +237,40 @@ sub-items; and `SemanticSyntax.for_session()` defaults to returning `self` for
 stateless adapters while letting stateful adapters keep per-snapshot caches
 inside the active `AnalysisSession`, cached by composed adapter instance
 identity.
+
+### Rust name-resolution known limits
+
+Three known Rust name-resolution limits share the same underlying index
+constraints (each is documented as a user-visible limit on the affected checker
+pages):
+
+1. **Raw identifiers**: the shared `SemanticIndex` keys declarations and
+   references by source spelling without stripping `r#`, so `r#p` and `p` do
+   not match across value reads, format captures or parameter checks (producing
+   both false positives and false negatives; raw-identifier format labels
+   `r#name = ...` are already normalized to `name`).
+2. **Same-scope value and type collisions**: each `Scope.symbols` maps one name
+   to a single symbol slot regardless of namespace, so when a function coexists
+   in the same scope with a type-only `use` alias, `mod`, braced `struct`,
+   `enum`, `trait`, `union` or `extern crate` of the same name, bare-call
+   attribution depends on declaration order (the later declaration overwrites
+   the slot). Likewise, path roots use non-value (`in_annotation`) lookup so
+   they can reach `binds_value=False` entries such as `extern crate` without
+   counting as value reads, but non-value lookup returns the innermost symbol
+   of that name rather than skipping value-only symbols, so a same-named value
+   in an inner scope or declared after `extern crate` in the same scope can
+   still shadow the path root.
+3. **Block-local type-namespace items and associated `const`**: `enum`,
+   `trait`, braced `struct`, `union` and `mod` declarations directly inside a
+   block, as well as associated `const` items inside `impl` or `trait` bodies,
+   remain bound with `binds_value=True` in the shared index and still
+   participate in bare value lookups (including bare `fn` calls and format
+   captures).
+
+Addressing these limits cleanly requires narrow adapter hooks (normalizing raw
+identifiers and returning `binds_value=False` for block-local type-only items
+and associated `const`) and splitting `Scope.symbols` by value/type namespace
+for same-scope collisions and path-root resolution.
 
 ## Shared alias and output analysis
 

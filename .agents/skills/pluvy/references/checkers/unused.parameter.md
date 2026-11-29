@@ -45,7 +45,14 @@ closure parameter is reported like any other. Receiver forms `self`, `&self`,
 `&mut self` and `self: Box<Self>` are excluded. Names bound by `for`, `while`,
 `loop` and `match`-arm patterns are local variables that shadow an outer
 parameter of the same name, so an outer parameter that is shadowed without being
-read itself is still reported. Same-scope `let`, `if let`, `while let`,
+read itself is still reported; a `match` arm with a `let` guard forms one
+binding sequence where the arm pattern binds first, each guard operand sees
+only earlier completed `let` bindings in that guard, and the arm body inherits
+the guard's final bindings (so
+`match x { Some(()) if let Some(p) = p => p, _ => 0 }` reads the outer
+parameter `p` in the guard initializer, while
+`match x { Some(y) if let Some(z) = Some(y) => z, _ => 0 }` reports an unread
+outer parameter `z`). Same-scope `let`, `if let`, `while let`,
 `let`-`else` and `let`-chain bindings open sequential scope regions visible only
 to subsequent statements and guarded branches while their initializer
 expressions evaluate in the enclosing scope: shadowing a parameter before any
@@ -68,11 +75,17 @@ parameter-read evidence across `impl` blocks: each `impl` is checked
 independently, matching rustc's `unused_variables` behavior. Explicit argument
 reads inside macro bodies (`println!("{}", value)`) count, whereas a parameter
 referenced only through an inline format capture (`println!("{value}")`) or as
-an explicit label in a standard format macro (`println!("{msg}", msg = 1)` when
-not shadowed by a local `macro_rules!`) may still be reported as unused (in
+an explicit label in a standard format macro (`println!("{msg}", msg = 1)` for
+bare names not shadowed by a same-named `macro_rules!` in textual scope at the
+call site—including definitions from a preceding `#[macro_use] mod`, but not
+definitions written after the call—and always for two-segment `std::`, `core::`
+or `alloc::` paths such as `std::println!`) may still be reported as unused (in
 custom macros, `take!(p = 1)` is an ordinary read rather than a format label); a method called only inside a macro (`p.len()` in
 `println!`) leaves the receiver read resolved but records the member as
-uncertain rather than resolved.
+uncertain rather than resolved. Known limits: declarations and references match
+by source spelling, so raw identifiers such as `r#p` do not match `p` (for
+example, `pub fn go(r#p: String) { println!("{}", p); }` reports
+`unused.parameter` on `r#p`).
 
 ## Configuration
 

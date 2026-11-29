@@ -57,17 +57,24 @@ value items (`fn`, `const`, `static`, tuple/unit `struct` constructors) plus
 `use` aliases hoisted across their block—with any `let` visible at the query
 point taking precedence over same-scope hoisted items and `use` aliases
 regardless of source order (so `let k = || (); use crate::h as k; k();`
-resolves to the `let` binding), while `extern crate core as k;` binds only a
-module name and is not a value binding—so a module-level alias shadowed at the
+resolves to the `let` binding), while `extern crate` declarations (with or
+without an alias, such as `extern crate core as k;` or
+`extern crate serde_json;`) do not bind values—bare value references (`k()`,
+`let _ = k`) skip them, while qualified path roots (`k::ptr::null::<u8>()`,
+`sj::to_string(&1)`) resolve to them in module/type position—so a module-level
+alias shadowed at the
 call site by a local closure
 (`let k = || {}; k();`), a parameter (`fn go(k: fn()) { k(); }`), a local item
 anywhere in the block (`fn k() {} k();`, hoisted `k(); fn k() {}`, or tuple/unit
 `struct K(i32);` / `struct K;`) or a
 pattern binding inside the guarded branch, in a later condition or operand of
 the same `let` chain (such as
-`if let Some(k) = None::<fn()> && { k(); true } {}`), or in a `match` guard
-`let` binding visible to later guard operands and the arm body (such as
-`match x { Some(t) if let Some(k) = t => { k(); } _ => {} }`) resolves to that
+`if let Some(k) = None::<fn()> && { k(); true } {}`), or in a `match` arm with
+a `let` guard (which forms one binding sequence: the arm pattern binds first,
+each guard operand sees only earlier completed `let` bindings in that guard,
+and the arm body inherits the guard's final bindings, such as
+`match x { Some(t) if let Some(k) = t && { k(); true } => { k(); } _ => {} }`)
+resolves to that
 lexical binding rather than the shadowed function (and therefore does not emit
 `unused.return`), whereas a `let` inside a plain block within a `match` guard
 (`match x { Some(_) if { let k = || (); k(); true } => { k(); } _ => {} }`)
@@ -77,15 +84,23 @@ and a nested `if` expression used as a condition
 export its bindings to the outer `if`;
 a block-scoped `use crate::h as k; k();` outranks a module-level `fn k() {}`
 (leaving the module-level `fn k` unused and reporting `unused.return` when `h`
-returns a value), only braced `struct` declarations (`struct K { _x: i32 }`)
+returns a value), when an in-file `use` target module declares both a type and
+a value under one name (such as `pub type Both = u16; pub fn Both() -> i32 { 1 }`),
+value lookup selects the value item regardless of declaration order,
+`use path::{self as k}` (and `use path::{self}`) imports only the parent item
+in the type/module namespace without binding a value, intermediate path
+segments descend only through `mod` items (so a preceding same-named `fn` does
+not interrupt path resolution), only braced `struct` declarations (`struct K { _x: i32 }`)
 alongside `type`, `enum`, `trait`, `union` and `mod` stay in the type namespace
 and do not shadow value names (so `type k = i32; k();` and braced
 `struct K { _x: i32 } K();` still resolve to `use crate::h as k;` / `K`), a
 `use` alias whose in-file target is type-only (`use crate::Ty as k;` for
-`trait Ty`) does not participate in value resolution, associated functions
-inside `impl` or `trait` bodies are reachable only through `Self::`/`Type::`
-rather than by bare name (so bare `k()` inside a method still resolves to a
-module-level `fn k` or `use` alias), in
+`trait Ty` or `enum Ty`) does not participate in value resolution, associated
+functions and associated types inside `impl` or `trait` bodies are reachable
+only through `Self::`/`Type::` rather than by bare name (so bare `k()` inside
+an `impl` method or `trait` default method still resolves to a module-level
+`fn k` or `use` alias, and an associated `const` likewise does not shadow a
+module-level `use` alias), in
 `if let Some(k) = opt { k(); } else { k(); }` only the `else` call reaches the
 alias (emitting `unused.return` when `h` returns a value), and alias resolution
 stops at the innermost `mod` boundary so an inline `mod` does not inherit an
@@ -103,6 +118,22 @@ private functions and methods declared directly at file level or inside inline
 function bodies remain candidates; cross-file `use crate::...` or `super::...`
 references do not link across separate snapshots. Methods whose only call sites
 appear inside macro bodies are recorded as uncertain rather than resolved.
+Known limits: when a function shares the same scope and name with a type-only
+`use` alias, `mod`, braced `struct`, `enum`, `trait`, `union` or `extern crate`,
+bare-call attribution depends on declaration order (for example,
+`trait Ty {} fn k() -> i32 { 1 } use crate::Ty as k; pub fn f() { k(); }`
+reports nothing instead of `unused.return`, whereas placing `use` before `fn`
+reports `unused.return`; likewise, a same-named value declared after
+`extern crate` in the same scope or in an inner scope still shadows a qualified
+path root); an `enum`, `trait`, braced `struct`, `union` or `mod` declared
+directly inside a block, or an associated `const` inside an `impl` or `trait`
+body, still participates in bare value lookup against a module-level `fn` (so
+`fn k() -> i32 { 1 } pub fn f() { enum k { A } k(); }` reports
+`unused.function` on `k` instead of `unused.return` at the call, and
+`fn h() -> i32 { 1 } struct S; impl S { const h: i32 = 1; fn m(&self) { let _ = h; } } pub fn f() { S.m(); }`
+reports `unused.function` on `h`); and re-exports chained through an inline
+`mod` (`mod b { pub use crate::a::Both as k; }` followed by
+`use crate::b::k as m; m();`) are not followed.
 
 ## Configuration
 

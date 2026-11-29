@@ -84,8 +84,10 @@ carrier (use `serde_json::to_vec` with `stdout().write_all(&bytes)` rather than
 `{name}`, `{name:?}`, `{name:spec}` and explicit named arguments such as
 `println!("{p}", p = payload)` when the first argument is a literal format
 string—a non-literal first argument such as `concat!(...)` does not parse
-captures; both internal captures and print captures resolve to the binding
-visible at the capture site—so an inner block
+captures; both internal captures and print captures resolve in the value
+namespace to the binding visible at the capture site—so an inner type-only
+import (`use crate::Ty as p;`) does not intercept `println!("{p}")` from an
+outer encoded binding, an inner block
 `{ let payload = 1; println!("{payload}"); }` does not exempt an outer encoding,
 rebinding before an internal capture in the same scope
 (`let p = 0; let p = serde_json::to_string(&1)?; let _s = format!("{p}");`)
@@ -108,8 +110,11 @@ resolves to the enclosing binding and reports `type.broad`, while captures still
 require single assignment so a reassigned binding stays reported and share the
 all-reads-to-output rule so `format!("{payload}"); println!("{}", payload);`
 still reports; an explicit named argument in a standard format macro (`println!`, `print!`,
-`eprintln!`, `eprint!`, `format!` or `format_args!` not shadowed by a local
-`macro_rules!`) overrides a same-named inline placeholder (with raw-identifier
+`eprintln!`, `eprint!`, `format!` or `format_args!`, or a two-segment `std::`,
+`core::` or `alloc::` path to one of them—including leading `::` and ignoring
+whitespace between segments—when a bare name is not shadowed by a same-named
+`macro_rules!` in textual scope at the call site) overrides a same-named inline
+placeholder (with raw-identifier
 labels `r#name` compared as `name`) so
 `format!("{p}", p = 1); println!("{}", p);`,
 `format!("{p}", r#p = 1); println!("{}", p);` and
@@ -123,16 +128,21 @@ markers, complete parentheses without a top-level comma and borrow wrappers
 and approved zero-argument `.unwrap()` or single-argument `.expect(...)` calls
 transparent (such as `println!("{}", &(p))`, `println!("{}", &&p)`,
 `println!("{}", (&(p)))`, `println!("{}", &mut (p))`,
-`println!("{}", &(p.unwrap()))`, `println!("{}", (& &(p))?)`,
+`println!("{}", &(p.unwrap()))`, `println!("{}", &((p)?))`,
 `println!("{msg}", msg = &&(p))`, `println!("{msg}", msg = &(p)?)`,
 `println!("{msg}", msg = p.unwrap())`,
 `println!("{msg}", msg = p.expect("reason"))` and
-`println!("{msg}", msg = p.unwrap()?)`)—and a named argument referenced by a
+`println!("{msg}", msg = p?)`)—and a named argument referenced by a
 positional placeholder (`{}` or `{N}`, such as
 `println!("{}", msg = p.unwrap())`, `println!("{0}", msg = p.unwrap())` or
-`println!("{} {}", x, msg = p.unwrap())`) is also accepted, with only empty
-`{}` placeholders advancing the implicit position counter while `{name}`
-captures do not (so `println!("{x} {}", msg = p.unwrap())` uses `msg` at
+`println!("{} {}", x, msg = p.unwrap())`) is also accepted, with empty `{}`
+placeholders and `.*` precision specs advancing the implicit position
+counter—`{:.*}` reads the next positional argument for precision and the
+following positional argument for its value (so `println!("{:.*}", 2, msg = p)`
+uses `msg` at position `1`), whereas width accepts only a count (integer, `N$`
+or `name$`, never a bare `*`, so `*` outside `.*` is only a fill character and
+`println!("{:*<5}", 2, msg = p)` leaves `msg` unused) and `{name}` captures do
+not advance the counter (so `println!("{x} {}", msg = p.unwrap())` uses `msg` at
 position `0`, and direct payload `println!("{}", msg = p)` behaves identically
 to positional `println!("{}", p)`), whereas further derived access
 (`println!("{}", p.unwrap()?.as_str())`, `println!("{:?}", &(p.n))`),
@@ -143,8 +153,13 @@ unapproved calls (`println!("{msg}", msg = p.unwrap(1))`,
 (kept distinct from parenthesized values by their top-level comma, including
 `println!("{msg:?}", msg = (p,))` and `println!("{:?}", &(p,).0)`) and arrays
 `[p]` are opaque and report `type.broad`, printing only a derived value does
-not exempt the carrier, and a local `macro_rules!` of the same name shadows the
-macro in the file), `std::io::stdout()`/`stderr()` (optionally `.lock()`,
+not exempt the carrier, and a bare standard macro is shadowed only when a
+same-named `macro_rules!` is in textual scope at the call site—from its
+definition to the end of its enclosing module or block, including later inline
+submodules, or exported from a preceding `#[macro_use] mod` (recursively for
+nested `#[macro_use]` modules), whereas a `macro_rules!` written after the call
+does not shadow it and a two-segment `std::`/`core::`/`alloc::` path (including
+leading `::`) always keeps standard macro identity), `std::io::stdout()`/`stderr()` (optionally `.lock()`,
 parenthesized/borrowed as `(&mut std::io::stdout()).write_all(...)`, or held in
 a single-assignment local) `write_all`/`write` payload `0`,
 `std::io::Write::write_all`/`write` when argument `0` (after unwrapping
@@ -177,8 +192,23 @@ value such as `payload.len()`, `&payload[..1]` or `payload[0]`). Known limits:
 method names alone never prove a terminal output (local trait methods such as
 `write_all` cannot be distinguished without receiver proof);
 `OpenOptions::new()...open(...)` and async runtime file APIs such as
-`tokio::fs::write(...).await` are not recognized built-in outputs; and nested
-`#[cfg_attr(..., cfg_attr(...))]` attributes are not expanded recursively.
+`tokio::fs::write(...).await` are not recognized built-in outputs; nested
+`#[cfg_attr(..., cfg_attr(...))]` attributes are not expanded recursively;
+declarations and references match by source spelling, so raw identifiers such as
+`r#p` do not match `p` (for example,
+`let p = serde_json::to_string(&1); println!("{}", msg = r#p.unwrap());` reports
+`type.broad`, while
+`let p = serde_json::to_string(&1).unwrap(); drop(&r#p); println!("{}", p);`
+misses the internal use, even though raw-identifier format labels `r#name = ...`
+are normalized to `name`); a `struct`, `enum`, `trait`, `union` or `mod`
+declared directly inside a block still shadows an outer encoded binding for
+format captures (so `{ struct p { _x: u8 } println!("{p}"); }` reports
+`type.broad`); an inline format capture inside a closure is not attributed to an
+outer encoded binding (so
+`let p = serde_json::to_string(&1).unwrap(); let _ = || println!("{p}");`
+reports `type.broad`); and macro path imports (`use crate::custom as println;`)
+and a local `mod std` shadowing `std::println!` are not modeled and are still
+treated as standard print or format macros.
 
 ## Configuration
 

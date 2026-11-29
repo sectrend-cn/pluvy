@@ -48,7 +48,13 @@ declared outer `struct` retains that outer type as owner instead of mapping
 `Self` to the `impl` type, and `type` aliases start from the annotation's
 enclosing scope, stop at the innermost inline `mod` boundary (an inline `mod`
 neither exports its aliases to outer annotations nor inherits parent-module
-names), and follow alias chains by resolving each hop's right-hand name in the
+names), also include in-file `use` names whose target resolves to a type
+declaration in the same file (picking the type declaration regardless of
+declaration order when the target module declares both a type and a value under
+one name, so a block-scoped `use crate::C as Key;` shadows an outer
+`type Key = B;` and attributes `Key` field reads to `C`, leaving `B`'s fields
+unread; annotations also resolve qualified paths such as `crate::T` by their
+final segment), and follow alias chains by resolving each hop's right-hand name in the
 scope that declares that alias—with any type-namespace item (`struct`, `enum`,
 `trait`, `union`, `type`, `mod`) in a scope deciding that name (following a
 `type` alias or stopping at a non-alias item) and cycle detection tracking
