@@ -5,7 +5,6 @@ from collections.abc import Sequence
 from tree_sitter import Node
 
 from pluvy.languages.encoding_syntax import GrammarEncoding
-from pluvy.languages.rust.captures import PRINT_MACROS as _MACROS
 from pluvy.languages.rust.captures import (
     _capture_names,
     _enclosing_function,
@@ -13,6 +12,7 @@ from pluvy.languages.rust.captures import (
     _named_argument,
     _positional_arguments,
     _scope_nodes,
+    _standard_print,
     _token_groups,
 )
 from pluvy.languages.rust.captures import (
@@ -20,9 +20,6 @@ from pluvy.languages.rust.captures import (
 )
 from pluvy.languages.rust.captures import (
     _format_name as _argument_name,
-)
-from pluvy.languages.rust.captures import (
-    _redefined as _macro_redefined,
 )
 from pluvy.languages.rust.imports import COMMENTS
 from pluvy.languages.rust.paths import (
@@ -103,14 +100,12 @@ class RustEncodingSyntax(GrammarEncoding):
     def terminal(self, callee: Node, value: Node, names: QualifiedNames) -> bool:
         parent = callee.parent
         if parent is not None and parent.type == "macro_invocation":
-            return self._macro_terminal(parent, callee, value, names)
+            return self._macro_terminal(parent, value, names)
         return self._api_terminal(callee, value, names)
 
-    def _macro_terminal(
-        self, invocation: Node, callee: Node, value: Node, names: QualifiedNames
-    ) -> bool:
+    def _macro_terminal(self, invocation: Node, value: Node, names: QualifiedNames) -> bool:
         """Accept a print macro that carries the value itself or captures it inline."""
-        if not self._print_macro(node_text(callee), names.index):
+        if not _standard_print(invocation):
             return False
         return self._print_argument(invocation, value) or self._captured_value(value, names.index)
 
@@ -208,7 +203,7 @@ class RustEncodingSyntax(GrammarEncoding):
         if symbol is None:
             return ()
         captures = self._captures(index, symbol)
-        if not captures or not all(self._print_macro(name, index) for name, _ in captures):
+        if not captures or not all(self._print_macro(macro) for _, macro in captures):
             return ()
         return captures if all(self._print_read(read, index) for read in symbol.reads) else ()
 
@@ -219,9 +214,7 @@ class RustEncodingSyntax(GrammarEncoding):
             return False
         if consumer.parent.type != "macro_invocation":
             return False
-        return self._print_macro(node_text(consumer), index) and self._print_argument(
-            consumer.parent, read
-        )
+        return self._print_macro(consumer) and self._print_argument(consumer.parent, read)
 
     def _captures(self, index: SemanticIndex, symbol: Symbol) -> tuple[tuple[str, Node], ...]:
         """Return the macro and callee behind every capture of one binding in its function."""
@@ -252,9 +245,14 @@ class RustEncodingSyntax(GrammarEncoding):
             return None
         return symbol
 
-    def _print_macro(self, name: str, index: SemanticIndex) -> bool:
-        """Require an unshadowed print macro, since a local macro_rules item replaces it."""
-        return name in _MACROS and not _macro_redefined(index.context.root, name)
+    def _print_macro(self, macro: Node) -> bool:
+        """Require the standard print macro identity of one invocation's macro name."""
+        invocation = macro.parent
+        return (
+            invocation is not None
+            and invocation.type == "macro_invocation"
+            and _standard_print(invocation)
+        )
 
     def _tree(self, invocation: Node | None) -> Node | None:
         if invocation is None or invocation.type != "macro_invocation":
@@ -288,8 +286,7 @@ class RustEncodingSyntax(GrammarEncoding):
     def _format_arguments(self, invocation: Node, tree: Node) -> tuple[tuple[Node, ...], ...]:
         """Drop the leading format string a macro accepts ahead of its payloads."""
         groups = self._groups(tree)
-        macro = field(invocation, "macro")
-        print_macro = macro is not None and node_text(macro) in _MACROS
+        print_macro = _standard_print(invocation)
         if groups and _format_group(groups[0], print_macro):
             return groups[1:]
         return groups

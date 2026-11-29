@@ -9,6 +9,7 @@ from pluvy.parsing.treesitter import field, node_text
 
 _FUNCTIONS = frozenset({"function_item", "closure_expression"})
 _PATTERN_SCOPES = frozenset({"for_expression", "match_arm"})
+_MEMBER_OWNERS = frozenset({"impl_item", "trait_item"})
 _VALUE_SCOPES = frozenset({"for_expression"})
 _GUARDED = frozenset({"if_expression", "while_expression"})
 _DECLARATIONS = frozenset({"let_declaration"})
@@ -151,11 +152,10 @@ def _item_binding(scope: Node, point: Node, name: str, values: ImportValues) -> 
 def _bindable_items(scope: Node) -> tuple[Node, ...]:
     """Collect the item-list children that can bind a value name.
 
-    An impl body's member list contributes no bare names, because an associated item is
-    reachable only through its own type. A trait body keeps the declarations its own
-    provided methods were already read against.
+    A type's member list contributes no bare names, because an associated item is
+    reachable only through its own type in both an impl and a trait body.
     """
-    if _impl_member_list(scope):
+    if _member_list(scope):
         return ()
     return tuple(scope.named_children)
 
@@ -189,8 +189,11 @@ def _value_entry(declaration: Node, entry: UseEntry) -> bool:
     """Report an imported entry whose in-file target also binds a value.
 
     A scope may declare one name in both namespaces, so the imported name binds a
-    value as soon as any same-named declaration in its target scope does.
+    value as soon as any same-named declaration in its target scope does. A ``self``
+    import names the parent item itself, which stays in the type namespace.
     """
+    if entry.self_import:
+        return False
     segments = tuple(entry.module.split("::"))
     if not segments or segments[0] not in MODULES:
         return True
@@ -200,10 +203,10 @@ def _value_entry(declaration: Node, entry: UseEntry) -> bool:
     return any(target.parent is None or not _type_only(target.parent) for target in targets)
 
 
-def _impl_member_list(scope: Node) -> bool:
-    """Report an impl body's member list, whose items only its own type can reach by name."""
+def _member_list(scope: Node) -> bool:
+    """Report a type's member list, whose items only its own type can reach by name."""
     owner = scope.parent
-    return scope.type == "declaration_list" and owner is not None and owner.type == "impl_item"
+    return scope.type == "declaration_list" and owner is not None and owner.type in _MEMBER_OWNERS
 
 
 def _constructor(node: Node) -> bool:

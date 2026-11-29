@@ -2,10 +2,11 @@
 
 from tree_sitter import Node
 
+from pluvy.languages.rust.attributes import _attribute_paths
 from pluvy.languages.rust.bindings import _visible_binding
-from pluvy.languages.rust.imports import COMMENTS, ImportValues
+from pluvy.languages.rust.imports import COMMENTS, PATHS, ImportValues, _path_text
 from pluvy.languages.rust.patterns import _CONTAINERS as _PATTERN_CONTAINERS
-from pluvy.parsing.treesitter import field, node_text, walk
+from pluvy.parsing.treesitter import field, node_text
 
 FORMATS = frozenset({"string_literal", "raw_string_literal"})
 PRINT_MACROS = frozenset({"println", "print", "eprintln", "eprint"})
@@ -16,6 +17,8 @@ _BINDING_OWNERS = frozenset(
     {"let_declaration", "for_expression", "let_condition", "match_arm", "parameter"}
 )
 _SCOPE_CONTAINERS = frozenset({"source_file", "declaration_list", "block"})
+_STANDARD_ROOTS = frozenset({"std", "core", "alloc"})
+_MACRO_USE = "macro_use"
 _ALIGNMENTS = frozenset({"<", ">", "^"})
 
 
@@ -93,29 +96,33 @@ def _format_macro(invocation: Node) -> bool:
     return _standard_macro(invocation, FORMAT_MACROS)
 
 
+def _standard_print(invocation: Node) -> bool:
+    """Report a standard print macro at this call site."""
+    return _standard_macro(invocation, PRINT_MACROS)
+
+
 def _standard_macro(invocation: Node, names: frozenset[str]) -> bool:
     """Report a standard macro identity from the path this call site spells.
 
-    A qualified path reaches only the standard library macro, while a bare name is the
-    standard macro unless a ``macro_rules`` item written ahead of this call replaces it.
+    A qualified path reaches a standard library macro through one of its roots, while a
+    bare name is standard unless a ``macro_rules`` item ahead of this call replaces it.
     """
     segments = _macro_segments(invocation)
     if not segments or segments[-1] not in names:
         return False
     if len(segments) > 1:
-        return tuple(segment for segment in segments if segment) == ("std", segments[-1])
+        return len(segments) == 2 and segments[0] in _STANDARD_ROOTS
     return not _shadowed(invocation, segments[-1])
 
 
-def _macro_name(invocation: Node) -> str:
-    macro = field(invocation, "macro")
-    return node_text(macro) if macro is not None else ""
-
-
 def _macro_segments(invocation: Node) -> tuple[str, ...]:
-    """Split the macro path this invocation names into its segments."""
+    """Spell the macro path this invocation names segment by segment from its syntax."""
     macro = field(invocation, "macro")
-    return tuple(node_text(macro).split("::")) if macro is not None else ()
+    if macro is None:
+        return ()
+    if macro.type in PATHS:
+        return tuple(_path_text(macro).split("::"))
+    return (node_text(macro),) if macro.type == "identifier" else ()
 
 
 def _shadowed(invocation: Node, name: str) -> bool:
@@ -123,15 +130,18 @@ def _shadowed(invocation: Node, name: str) -> bool:
 
     Textual scope runs from the definition to the end of the module or block that
     declares it, and a macro declared in an inner module never reaches the module
-    around it, so only the containers around the call can shadow it.
+    around it, so only the containers around the call can shadow it. A ``macro_use``
+    module exports the macros it declares from its own item onward instead.
     """
     point = invocation.start_byte
     current = invocation.parent
     while current is not None:
         if current.type in _SCOPE_CONTAINERS and any(
-            child.type == "macro_definition"
-            and _defined_name(child) == name
-            and child.start_byte < point
+            child.start_byte < point
+            and (
+                (child.type == "macro_definition" and _defined_name(child) == name)
+                or (child.type == "mod_item" and _exports_macro(child, name))
+            )
             for child in current.named_children
         ):
             return True
@@ -139,11 +149,21 @@ def _shadowed(invocation: Node, name: str) -> bool:
     return False
 
 
-def _redefined(root: Node, name: str) -> bool:
-    """Report a local macro_rules item that replaces a standard format macro."""
-    return any(
-        node.type == "macro_definition" and _defined_name(node) == name for node in walk(root)
-    )
+def _exports_macro(node: Node, name: str) -> bool:
+    """Report a ``macro_use`` module that puts one macro into the enclosing text scope."""
+    if _MACRO_USE not in _attribute_paths(node):
+        return False
+    body = field(node, "body")
+    if body is None:
+        return False
+    return any(_defines_macro(child, name) for child in body.named_children)
+
+
+def _defines_macro(node: Node, name: str) -> bool:
+    """Report a macro declaration the enclosing module exports, following ``macro_use``."""
+    if node.type == "macro_definition":
+        return _defined_name(node) == name
+    return node.type == "mod_item" and _exports_macro(node, name)
 
 
 def _defined_name(node: Node) -> str:
@@ -273,7 +293,7 @@ def _internal_capture(owner: Node, name: str, values: ImportValues) -> bool:
     scope = _enclosing_function(owner) or _tree_root(owner)
     return any(
         node.type == "macro_invocation"
-        and _macro_name(node) not in PRINT_MACROS
+        and not _standard_print(node)
         and _captures_name(node, name)
         and _declared_at(node, name, declaration, values)
         for node in _scope_nodes(scope)

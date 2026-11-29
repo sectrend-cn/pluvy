@@ -22,6 +22,7 @@ class UseEntry:
     node: Node
     original: str = ""
     wildcard: bool = False
+    self_import: bool = False
 
 
 def _expand_use(argument: Node) -> tuple[UseEntry, ...]:
@@ -203,7 +204,7 @@ def _expand_wildcard(node: Node, prefix: str) -> tuple[UseEntry, ...]:
 def _expand_self(node: Node, prefix: str) -> tuple[UseEntry, ...]:
     if not prefix:
         return ()
-    return (UseEntry(prefix, prefix.rsplit("::", 1)[-1], node),)
+    return (UseEntry(prefix, prefix.rsplit("::", 1)[-1], node, self_import=True),)
 
 
 def _expand_path(node: Node, prefix: str) -> tuple[UseEntry, ...]:
@@ -227,9 +228,14 @@ def _expand_alias(node: Node, prefix: str) -> tuple[UseEntry, ...]:
     alias, path = field(node, "alias"), field(node, "path")
     if alias is None or path is None:
         return ()
-    module = prefix if path.type == "self" else _join(prefix, _path_text(path))
-    original = "" if path.type == "self" else _path_text(path).rsplit("::", 1)[-1]
-    return (UseEntry(module, node_text(alias), alias, original),) if module else ()
+    self_import = path.type == "self"
+    module = prefix if self_import else _join(prefix, _path_text(path))
+    original = "" if self_import else _path_text(path).rsplit("::", 1)[-1]
+    return (
+        (UseEntry(module, node_text(alias), alias, original, self_import=self_import),)
+        if module
+        else ()
+    )
 
 
 def _join(prefix: str, path: str) -> str:

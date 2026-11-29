@@ -123,12 +123,12 @@ def _path_container(node: Node, segments: tuple[str, ...]) -> Node | None:
 
 
 def _descend(container: Node | None, name: str) -> Node | None:
+    """Descend one path segment, which only a module can continue a path through."""
     if container is None:
         return None
     if name == "super":
         return _parent_container(container)
-    item = _item(container, name)
-    return item if item is not None and item.type == "mod_item" else None
+    return next((item for item in _items(container, name) if item.type == "mod_item"), None)
 
 
 def _start_container(node: Node, keyword: str) -> Node | None:
@@ -159,11 +159,6 @@ def _segments(node: Node) -> tuple[str, ...]:
     if path is not None and path.type not in PATHS:
         prefix = (node_text(path),)
     return (*prefix, node_text(name))
-
-
-def _item(container: Node, name: str) -> Node | None:
-    items = _items(container, name)
-    return items[0] if items else None
 
 
 def _items(container: Node, name: str) -> tuple[Node, ...]:
