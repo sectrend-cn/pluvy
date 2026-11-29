@@ -1869,3 +1869,55 @@ def test_fixed_precision_and_explicit_position_consume_nothing(
 ) -> None:
     """Fixed widths, explicit ``N$`` positions and an unreferenced argument stay as they were."""
     assert _diagnostics(source) == expected
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (
+            "struct B { n: i32 }\nstruct C { n: i32 }\ntype Key = B;\n"
+            "pub fn f() { use crate::C as Key; fn g(x: &Key) -> i32 { x.n } "
+            "let _ = g(&C { n: 1 }); }",
+            [("unused.field", 1, 12), ("unused.return", 4, 72)],
+        ),
+        (
+            "struct B { n: i32 }\nstruct C { n: i32 }\ntype Key = B;\n"
+            "pub fn f() { type Key = C; fn g(x: &Key) -> i32 { x.n } "
+            "let _ = g(&C { n: 1 }); }",
+            [("unused.field", 1, 12), ("unused.return", 4, 65)],
+        ),
+    ],
+)
+def test_imported_type_name_shadows_the_outer_alias(
+    source: str, expected: list[Diagnostic]
+) -> None:
+    """A use alias names its target type, so the annotation reads that type's fields."""
+    assert _diagnostics(source) == expected
+
+
+_INHERENT_ALIAS = "fn h() -> i32 { 1 }\nuse crate::h as k;\nstruct S;\n"
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (
+            _INHERENT_ALIAS + "impl S { const k: i32 = 1; fn m(&self) { k(); } }",
+            [("unused.function", 4, 31), ("unused.return", 4, 42)],
+        ),
+        (
+            _INHERENT_ALIAS + "impl S { type k = i32; fn m(&self) { k(); } }",
+            [("unused.function", 4, 27), ("unused.return", 4, 38)],
+        ),
+        (
+            _INHERENT_ALIAS + "trait T { const k: i32; fn m(&self) { k(); } }\n"
+            "impl T for S { const k: i32 = 1; }",
+            [],
+        ),
+    ],
+)
+def test_associated_item_never_answers_a_bare_value_name(
+    source: str, expected: list[Diagnostic]
+) -> None:
+    """An impl's associated items are reached through their type, not by their bare name."""
+    assert _diagnostics(source) == expected

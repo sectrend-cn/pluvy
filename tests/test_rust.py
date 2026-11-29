@@ -2391,9 +2391,11 @@ def test_rust_type_alias_evidence_is_collected_once_per_snapshot(
     calls: list[int] = []
     original = rust_semantic._scoped_aliases
 
-    def counted(root: Node) -> rust_semantic.RustTypeAliases:
+    def counted(
+        root: Node, entries: tuple[tuple[Node, tuple[UseEntry, ...]], ...]
+    ) -> rust_semantic.RustTypeAliases:
         calls.append(root.id)
-        return original(root)
+        return original(root, entries)
 
     monkeypatch.setattr(rust_semantic, "_scoped_aliases", counted)
     declarations = "".join(

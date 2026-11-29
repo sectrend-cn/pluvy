@@ -21,7 +21,6 @@ _HOISTED = frozenset(
     }
 )
 _TYPE_ONLY = frozenset({"enum_item", "trait_item", "type_item", "union_item", "mod_item"})
-_MEMBER_OWNERS = frozenset({"impl_item", "trait_item"})
 
 
 def _visible_binding(node: Node, name: str, values: ImportValues) -> Node | None:
@@ -152,12 +151,13 @@ def _item_binding(scope: Node, point: Node, name: str, values: ImportValues) -> 
 def _bindable_items(scope: Node) -> tuple[Node, ...]:
     """Collect the item-list children that can bind a value name.
 
-    A type's member list contributes no bare names, because an associated function is
-    reachable only through its own type.
+    An impl body's member list contributes no bare names, because an associated item is
+    reachable only through its own type. A trait body keeps the declarations its own
+    provided methods were already read against.
     """
-    if not _member_list(scope):
-        return tuple(scope.named_children)
-    return tuple(child for child in scope.named_children if child.type != "function_item")
+    if _impl_member_list(scope):
+        return ()
+    return tuple(scope.named_children)
 
 
 def _visible_local(child: Node, point: Node, name: str) -> Node | None:
@@ -200,10 +200,10 @@ def _value_entry(declaration: Node, entry: UseEntry) -> bool:
     return any(target.parent is None or not _type_only(target.parent) for target in targets)
 
 
-def _member_list(scope: Node) -> bool:
-    """Report a type's member list, whose functions only its own type can reach by name."""
+def _impl_member_list(scope: Node) -> bool:
+    """Report an impl body's member list, whose items only its own type can reach by name."""
     owner = scope.parent
-    return scope.type == "declaration_list" and owner is not None and owner.type in _MEMBER_OWNERS
+    return scope.type == "declaration_list" and owner is not None and owner.type == "impl_item"
 
 
 def _constructor(node: Node) -> bool:

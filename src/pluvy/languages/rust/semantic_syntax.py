@@ -7,7 +7,7 @@ from tree_sitter import Node
 
 from pluvy.analysis.context import TreeContext
 from pluvy.languages.rust.attributes import _attribute_paths
-from pluvy.languages.rust.bindings import _value_entry, _visible_binding
+from pluvy.languages.rust.bindings import _type_only, _value_entry, _visible_binding
 from pluvy.languages.rust.captures import _argument_name_token, _internal_capture
 from pluvy.languages.rust.consumed_fields import RustConsumedFields
 from pluvy.languages.rust.imports import (
@@ -35,6 +35,7 @@ from pluvy.languages.rust.modules import (
     _module_uses,
     _path_target,
     _target,
+    _targets,
 )
 from pluvy.languages.rust.paths import (
     RustPathNames,
@@ -248,6 +249,7 @@ class RustSemanticSyntax(SemanticNodes):
         self._module_evidence: dict[int, ModuleUses] = {}
         self._imports: dict[int, ImportEvidence] = {}
         self._aliases: dict[int, RustTypeAliases] = {}
+        self._expanded: dict[int, tuple[tuple[Node, tuple[UseEntry, ...]], ...]] = {}
 
     def for_session(self) -> "RustSemanticSyntax":
         """Give each analysis session its own per-snapshot evidence."""
@@ -267,9 +269,18 @@ class RustSemanticSyntax(SemanticNodes):
         key = context.root.id
         evidence = self._imports.get(key)
         if evidence is None:
-            evidence = _import_evidence(context)
+            evidence = _import_evidence(context, self._expanded_entries(context.root))
             self._imports[key] = evidence
         return evidence
+
+    def _expanded_entries(self, root: Node) -> tuple[tuple[Node, tuple[UseEntry, ...]], ...]:
+        """Expand one snapshot's binding declarations once for every reader of them."""
+        key = root.id
+        expanded = self._expanded.get(key)
+        if expanded is None:
+            expanded = _declaration_entries(root)
+            self._expanded[key] = expanded
+        return expanded
 
     def consumed_fields(self, index: SemanticIndex) -> frozenset[int]:
         return RustConsumedFields(index).used_declarations()
@@ -394,7 +405,7 @@ class RustSemanticSyntax(SemanticNodes):
         root = _tree_root(node)
         aliases = self._aliases.get(root.id)
         if aliases is None:
-            aliases = _scoped_aliases(root)
+            aliases = _scoped_aliases(root, self._expanded_entries(root))
             self._aliases[root.id] = aliases
         scopes = _module_scopes(node)
         seen: set[int] = set()
@@ -791,7 +802,9 @@ class RustSemanticSyntax(SemanticNodes):
         return posixpath.splitext(context.source.path)[0]
 
 
-def _import_evidence(context: TreeContext) -> ImportEvidence:
+def _import_evidence(
+    context: TreeContext, declarations: tuple[tuple[Node, tuple[UseEntry, ...]], ...]
+) -> ImportEvidence:
     """Expand every use declaration once and resolve the identities its bindings carry."""
     own = posixpath.splitext(context.source.path)[0]
     entries: list[ImportedName] = []
@@ -800,7 +813,7 @@ def _import_evidence(context: TreeContext) -> ImportEvidence:
     external: set[int] = set()
     values: dict[int, frozenset[str]] = {}
     type_only: set[int] = set()
-    for declaration, expanded in _declaration_entries(context.root):
+    for declaration, expanded in declarations:
         value_names, type_nodes = _import_namespaces(declaration, expanded)
         values[declaration.id] = value_names
         type_only.update(type_nodes)
@@ -1221,7 +1234,9 @@ def _declared_type(root: Node, name: str) -> bool:
     return any(child.type in owners and _named_item(child, declared) for child in walk(root))
 
 
-def _scoped_aliases(root: Node) -> RustTypeAliases:
+def _scoped_aliases(
+    root: Node, entries: tuple[tuple[Node, tuple[UseEntry, ...]], ...]
+) -> RustTypeAliases:
     """Collect each scope's type-namespace names and the aliases among them.
 
     An associated type declared in an ``impl`` or ``trait`` body belongs to that body, so
@@ -1237,7 +1252,49 @@ def _scoped_aliases(root: Node) -> RustTypeAliases:
         target = field(node, "type") if node.type == "type_item" else None
         if target is not None:
             scopes.setdefault(scope.id, {})[node_text(declared)] = target
+    for name, scope, target in _imported_types(entries):
+        names.setdefault(scope.id, set()).add(name)
+        scopes.setdefault(scope.id, {})[name] = target
     return RustTypeAliases(scopes, {key: frozenset(value) for key, value in names.items()})
+
+
+def _imported_types(
+    entries: tuple[tuple[Node, tuple[UseEntry, ...]], ...],
+) -> tuple[tuple[str, Node, Node], ...]:
+    """Collect each imported name whose in-file target declares a type.
+
+    A use alias shadows an outer type alias of the same name exactly as a local type
+    declaration does, so the annotation around it must follow the imported type.
+    """
+    imported: list[tuple[str, Node, Node]] = []
+    for declaration, expanded in entries:
+        if declaration.type != "use_declaration":
+            continue
+        scope = next(iter(_module_scopes(declaration)), None)
+        if scope is None:
+            continue
+        for entry in expanded:
+            target = _imported_type(declaration, entry)
+            if target is not None:
+                imported.append((entry.name, scope, target))
+    return tuple(imported)
+
+
+def _imported_type(declaration: Node, entry: UseEntry) -> Node | None:
+    """Resolve one imported path to the name of an in-file type declaration it reaches."""
+    if entry.wildcard:
+        return None
+    segments = tuple(entry.module.split("::"))
+    if not segments or segments[0] not in _MODULES:
+        return None
+    return next(
+        (
+            name
+            for name in _targets(declaration, segments)
+            if name.parent is not None and _type_only(name.parent)
+        ),
+        None,
+    )
 
 
 def _type_declarations(root: Node) -> tuple[tuple[Node, Node], ...]:
