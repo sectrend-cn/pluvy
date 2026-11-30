@@ -87,8 +87,22 @@ const base = basePath();
     text-decoration: none;
   }
 
-  .site-footer__links a:hover {
-    text-decoration: underline;
+  @media (hover: hover) {
+    .site-footer__links a:hover {
+      text-decoration: underline;
+    }
+  }
+
+  @media (pointer: coarse) {
+    .site-footer__links {
+      gap: 0 2.5rem;
+    }
+
+    .site-footer__links a {
+      display: inline-flex;
+      align-items: center;
+      min-height: 44px;
+    }
   }
 
   @media (max-width: 650px) {

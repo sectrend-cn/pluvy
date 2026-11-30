@@ -37,7 +37,7 @@ const base = basePath();
           <div class="hero__command">
             <span class="hero__prompt" aria-hidden="true">$</span>
             <code data-install-command>uv tool install pluvy</code>
-            <button type="button" class="hero__copy" data-copy-install data-copied={content.copied} hidden>{content.copy}</button>
+            <button type="button" class="hero__copy" data-copy-install data-copied={content.copied} aria-live="polite" hidden>{content.copy}</button>
           </div>
         </div>
       </div>
@@ -50,8 +50,10 @@ const base = basePath();
     const command = button.parentElement?.querySelector('[data-install-command]');
     if (!command || !navigator.clipboard) continue;
     const label = button.textContent ?? '';
+    let resetTimer = 0;
     button.hidden = false;
     button.addEventListener('click', async () => {
+      window.clearTimeout(resetTimer);
       try {
         await navigator.clipboard.writeText(command.textContent ?? '');
         button.textContent = button.dataset.copied ?? label;
@@ -61,7 +63,7 @@ const base = basePath();
         window.getSelection()?.removeAllRanges();
         window.getSelection()?.addRange(range);
       }
-      window.setTimeout(() => { button.textContent = label; }, 1600);
+      resetTimer = window.setTimeout(() => { button.textContent = label; }, 1600);
     });
   }
 </script>
@@ -204,6 +206,9 @@ const base = basePath();
     min-width: 0;
     padding-block: 8px;
     overflow-x: auto;
+    overscroll-behavior-x: contain;
+    scrollbar-width: thin;
+    scrollbar-color: #68725e transparent;
     color: inherit;
     font-size: clamp(13px, 1vw, 16px);
     white-space: nowrap;
@@ -223,8 +228,14 @@ const base = basePath();
     transition: background-color 160ms ease;
   }
 
-  .hero__copy:hover {
-    background: #48583c;
+  @media (hover: hover) {
+    .hero__copy:hover {
+      background: #48583c;
+    }
+  }
+
+  .hero__copy:active {
+    background: #2c3526;
   }
 
   .hero__copy:focus-visible {

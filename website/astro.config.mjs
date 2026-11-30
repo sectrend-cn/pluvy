@@ -51,6 +51,20 @@ export default defineConfig({
           `,
         },
       ],
+      expressiveCode: {
+        styleOverrides: {
+          borderRadius: '4px',
+          codeBackground: 'var(--sl-color-gray-6)',
+          textMarkers: {
+            delBackground: 'color-mix(in srgb, #d0574a 13%, transparent)',
+            delBorderColor: '#c0574f',
+            delDiffIndicatorColor: '#c0574f',
+            insBackground: 'color-mix(in srgb, #6f9a35 15%, transparent)',
+            insBorderColor: 'var(--sl-color-accent)',
+            insDiffIndicatorColor: 'var(--sl-color-accent)',
+          },
+        },
+      },
       customCss: ['./src/styles/starlight.css', './src/styles/typography.css', './src/styles/docs-layout.css'],
       components: {
         Head: './src/components/docs/TypographyHead.astro',
