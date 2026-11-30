@@ -603,6 +603,11 @@ def test_visible_let_outranks_a_hoisted_item_of_the_same_name() -> None:
             'use crate::h as p; let _ = format!("{p}"); }',
             [(_INTERNAL_USE, 2, 22)],
         ),
+        (
+            "fn h() -> i32 { 1 }\npub fn f() { " + _UNWRAPPED_ENCODER + " "
+            'use crate::h as p; let _ = format!("{p}"); println!("{}", p); }',
+            [(_INTERNAL_USE, 2, 22)],
+        ),
     ],
 )
 def test_visible_let_answers_a_capture_before_a_hoisted_item(
@@ -809,7 +814,9 @@ _GUARD_ARM = "match x {{ Some(t) if let Some(k) = t => {{ {body} }} _ => {{}} }}
             [("unused.function", 1, 4)],
         ),
         (
-            "pub fn f(x: Option<Option<fn()>>) { " + _GUARD_ARM.format(body="k(); t();") + " }\n",
+            "pub fn f(x: Option<Option<fn()>>) { "
+            + _GUARD_ARM.format(body="k(); let _ = t.is_some();")
+            + " }\n",
             [],
         ),
     ],
@@ -840,14 +847,27 @@ def test_guard_operand_sees_the_binding_written_ahead_of_it() -> None:
     assert _diagnostics(source) == []
 
 
-def test_guard_capture_is_the_binding_of_the_guard() -> None:
+_GUARD_CAPTURE = (
+    "pub fn f(x: Option<Option<i32>>) { "
+    + _ENCODER
+    + ' match x { Some(t) if let Some(p) = t => { let _ = format!("{p}"); } _ => {} }'
+)
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (_GUARD_CAPTURE + " }\n", [("type.broad", 1, 44)]),
+        (_GUARD_CAPTURE + ' println!("{}", p); }\n', []),
+        (
+            _GUARD_CAPTURE + ' println!("{}", p); let _ = format!("{p}"); }\n',
+            [("type.broad", 1, 44)],
+        ),
+    ],
+)
+def test_guard_capture_is_the_binding_of_the_guard(source: str, expected: list[Diagnostic]) -> None:
     """A capture inside the arm reads the guard binding, not the encoder around it."""
-    source = (
-        "pub fn f(x: Option<Option<i32>>) { "
-        + _ENCODER
-        + ' match x { Some(t) if let Some(p) = t => { let _ = format!("{p}"); } _ => {} } }\n'
-    )
-    assert _diagnostics(source) == [("type.broad", 1, 44)]
+    assert _diagnostics(source) == expected
 
 
 @pytest.mark.parametrize(
@@ -1177,6 +1197,11 @@ _GUARD_ARM_SEQUENCE = [
         [("unused.function", 1, 4)],
     ),
     (
+        _GUARD_FREE_K + "pub fn f(x: Option<fn() -> Option<i32>>) -> i32 { "
+        "match x { Some(k) if let Some(j) = k() => j, _ => 0 } }",
+        [("unused.function", 1, 4)],
+    ),
+    (
         "pub fn f(k: bool, x: Option<bool>) { match x { Some(k) if let true = k => {} _ => {} } }",
         [("unused.parameter", 1, 10)],
     ),
@@ -1279,7 +1304,12 @@ _GUARD_ARM_SEQUENCE = [
 def test_match_arm_guard_sequence_binds_pattern_then_operands(
     source: str, expected: list[Diagnostic]
 ) -> None:
-    """An arm pattern binds before its guard, and each operand sees the lets ahead of it."""
+    """An arm pattern binds before its guard, and each operand sees the lets ahead of it.
+
+    Two rows pin the same shape: the first is a syntax-only reproduction whose call goes
+    through an unwrapped ``Option`` (no such Rust type), the second is its type-correct
+    counterpart, and both must report the shadowed free function.
+    """
     assert _diagnostics(source) == expected
 
 
@@ -1469,9 +1499,9 @@ _USE_NAMESPACE_NEIGHBOURS = [
         [("unused.function", 2, 4)],
     ),
     (
-        "mod a { pub struct Both(u16); }\n"
+        "mod a { pub struct Both(pub u16); }\n"
         + _USE_OUTER_K
-        + "pub fn f() { use crate::a::Both as k; k(); }",
+        + "pub fn f() { use crate::a::Both as k; let _both: k = k(1); }",
         [("unused.function", 2, 4)],
     ),
     (
@@ -1558,7 +1588,10 @@ _MACRO_CALL_SITE_IDENTITY = [
         'pub fn f(p: i32) { let _ = core::format_args!("{p}", p = 1); }',
         [("unused.parameter", 1, 10)],
     ),
-    ('pub fn f(p: i32) { let _ = alloc::format!("{p}", p = 1); }', [("unused.parameter", 1, 10)]),
+    (
+        'extern crate alloc; pub fn f(p: i32) { let _ = alloc::format!("{p}", p = 1); }',
+        [("unused.parameter", 1, 30)],
+    ),
     ('pub fn f(p: i32) { let _ = ::std::format!("{p}", p = 1); }', [("unused.parameter", 1, 10)]),
     ('pub fn f(p: i32) { std::print!("{p}", p = 1); }', [("unused.parameter", 1, 10)]),
     ('pub fn f(p: i32) { std::eprintln!("{p}", p = 1); }', [("unused.parameter", 1, 10)]),
@@ -1587,7 +1620,7 @@ _MACRO_CALL_SITE_IDENTITY = [
         [("unused.parameter", 1, 18)],
     ),
     (
-        _macro_rules("format") + 'pub fn f(p: i32, q: i32) { let _ = format!("{p}", p = 1); '
+        _macro_rules("format") + 'pub fn f(p: i32, q: i32) { format!("{p}", p = 1); '
         'let _ = std::format!("{q}", q = 1); }',
         [("unused.parameter", 2, 18)],
     ),
@@ -1654,6 +1687,11 @@ def test_macro_use_module_exports_its_macros(source: str, expected: list[Diagnos
 
 _STRING_ENCODER = "let p = serde_json::to_string(&1).unwrap();"
 
+_PAYLOAD_MACRO_RULES = (
+    "macro_rules! println { ($s:literal, $v:ident = $e:expr) => { let _ = &$e; }; "
+    "($($t:tt)*) => { let _ = 0; }; }\n"
+)
+
 _MACRO_CALL_SITE_NEIGHBOURS = [
     (_macro_rules("println") + _FN_LABEL, []),
     ("pub fn f(p: i32) { " + _macro_rules("println") + _LABEL_CALL + " }", []),
@@ -1717,7 +1755,7 @@ _MACRO_CALL_SITE_NEIGHBOURS = [
         [("type.broad", 2, 23)],
     ),
     (
-        _macro_rules("println")
+        _PAYLOAD_MACRO_RULES
         + 'pub fn go() { let p = serde_json::to_string(&1); println!("{}", msg=p.unwrap()); }',
         [("type.broad", 2, 23)],
     ),
@@ -1825,8 +1863,20 @@ def test_capture_lookup_asks_the_value_namespace(source: str, expected: list[Dia
         (
             "trait Ty {}\npub fn f() { "
             + _CAPTURE_ENCODER
+            + ' { use crate::Ty as p; let _ = format!("{p}"); } println!("{}", p); }',
+            [("type.broad", 2, 22)],
+        ),
+        (
+            "trait Ty {}\npub fn f() { "
+            + _CAPTURE_ENCODER
             + ' { use crate::Ty as p; let _ = println!("{p}", p = 1); } }',
             [("type.broad", 2, 22)],
+        ),
+        (
+            "trait Ty {}\npub fn f() { "
+            + _CAPTURE_ENCODER
+            + ' { use crate::Ty as p; let _ = println!("{p}", p = 1); } println!("{}", p); }',
+            [],
         ),
     ],
 )
