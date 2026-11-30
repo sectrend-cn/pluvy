@@ -21,6 +21,7 @@ _ITEMS = frozenset(
     }
 )
 _MODULE_OWNERS = frozenset({"mod_item", "impl_item", "trait_item"})
+_TYPE_ITEMS = frozenset({"struct_item", "enum_item", "union_item", "trait_item", "type_item"})
 
 
 @dataclass(frozen=True)
@@ -85,6 +86,43 @@ def _path_target(node: Node) -> Node | None:
     if len(segments) < 2 or segments[0] not in MODULES:
         return None
     return _target(node, segments)
+
+
+def _type_item_target(path: Node) -> Node | None:
+    """Resolve a type path to the type declaration the module it names declares."""
+    scope = _type_path_scope(path)
+    if scope is None:
+        return None
+    return next(
+        (item for item in _items(scope, _segments(path)[-1]) if item.type in _TYPE_ITEMS), None
+    )
+
+
+def _type_path_scope(path: Node) -> Node | None:
+    """Resolve the item list one type path names a declaration in.
+
+    ``crate`` starts at the file, ``super`` at the module around the path and ``self`` at
+    the module that contains it; any other first segment names a module that the current
+    module declares. A path outside those inline modules reaches no in-file declaration.
+    """
+    segments = _segments(path)
+    if len(segments) < 2:
+        return None
+    container = _type_container(path, segments)
+    if container is None:
+        return None
+    return field(container, "body") or container
+
+
+def _type_container(path: Node, segments: tuple[str, ...]) -> Node | None:
+    """Resolve the module one type path reaches before its final segment."""
+    container = _start_container(path, segments[0])
+    names = segments[1:-1] if segments[0] in MODULES else segments[:-1]
+    for name in names:
+        container = _descend(container, name)
+        if container is None:
+            return None
+    return container
 
 
 def _target(node: Node, segments: tuple[str, ...]) -> Node | None:

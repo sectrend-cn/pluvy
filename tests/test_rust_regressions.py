@@ -2129,3 +2129,129 @@ _TRAIT_MEMBER_ALIAS = "fn h() -> i32 { 1 }\nuse crate::h as k;\nstruct S;\n"
 def test_type_member_list_binds_no_bare_name(source: str, expected: list[Diagnostic]) -> None:
     """An associated item beside a provided trait method is reached through its type only."""
     assert _diagnostics(source) == expected
+
+
+_QUALIFIED_TYPES = "struct B { n: i32 }\nstruct C { n: i32 }\n"
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (
+            "struct B { n: i32 }\nstruct C { n: i32 }\n"
+            "mod m { type B = crate::C; pub fn f(x: &crate::B) -> i32 { x.n } }",
+            [("unused.field", 2, 12)],
+        ),
+        (
+            _QUALIFIED_TYPES + "pub fn f() { use crate::C as B; fn g(x: &crate::B) -> i32 { x.n } "
+            "let _ = g(&crate::B { n: 1 }); }",
+            [("unused.field", 2, 12), ("unused.return", 3, 75)],
+        ),
+        (
+            _QUALIFIED_TYPES + "pub fn f() { type B = crate::C; fn g(x: &crate::B) -> i32 { x.n } "
+            "let _ = g(&crate::B { n: 1 }); }",
+            [("unused.field", 2, 12), ("unused.return", 3, 75)],
+        ),
+        (
+            _QUALIFIED_TYPES + "mod m { use crate::C as B; pub fn f(x: &crate::B) -> i32 { x.n } }",
+            [("unused.field", 2, 12)],
+        ),
+        (
+            _QUALIFIED_TYPES + "mod m { type B = crate::C; pub fn f(x: &super::B) -> i32 { x.n } }",
+            [("unused.field", 2, 12)],
+        ),
+        (
+            _QUALIFIED_TYPES + "mod m { type B = crate::C; type A = crate::B; "
+            "pub fn f(x: &A) -> i32 { x.n } }",
+            [("unused.field", 2, 12)],
+        ),
+        (
+            _QUALIFIED_TYPES + "mod o { pub struct B { pub n: i32 } }\n"
+            "mod m { type B = crate::C; pub fn f(x: &crate::o::B) -> i32 { x.n } }",
+            [("unused.field", 1, 12), ("unused.field", 2, 12)],
+        ),
+        (
+            _QUALIFIED_TYPES + "mod a { pub mod b { type B = crate::C; "
+            "pub fn f(x: &super::super::B) -> i32 { x.n } } }",
+            [("unused.field", 2, 12)],
+        ),
+        (
+            _QUALIFIED_TYPES
+            + "mod m { use crate::C as B; pub fn f() { fn g(x: &super::B) -> i32 { x.n } "
+            "let _ = g(&super::B { n: 1 }); } }",
+            [("unused.field", 2, 12), ("unused.return", 3, 83)],
+        ),
+        (
+            _QUALIFIED_TYPES
+            + "mod m { use crate::C as B; pub fn f() { fn g(x: &crate::B) -> i32 { x.n } "
+            "let _ = g(&crate::B { n: 1 }); } }",
+            [("unused.field", 2, 12), ("unused.return", 3, 83)],
+        ),
+        (
+            _QUALIFIED_TYPES
+            + "mod m { type B = crate::C; pub mod inner { pub struct B { pub n: i32 } } "
+            "pub fn f(x: &inner::B) -> i32 { x.n } }",
+            [("unused.field", 1, 12), ("unused.field", 2, 12)],
+        ),
+        (
+            _QUALIFIED_TYPES
+            + "mod m { type B = crate::C; pub fn f(x: &crate::B) -> i32 { x.n } }\n"
+            "pub fn g() -> i32 { f(&crate::B { n: 1 }) }",
+            [("unused.field", 2, 12)],
+        ),
+        (
+            _QUALIFIED_TYPES + "mod m { pub type B = crate::C; }\n"
+            "mod n { use crate::m::B; pub fn f(x: &crate::B) -> i32 { x.n } }",
+            [("unused.field", 2, 12)],
+        ),
+    ],
+)
+def test_qualified_type_path_resolves_from_the_module_it_names(
+    source: str, expected: list[Diagnostic]
+) -> None:
+    """A qualified path resolves from its own module root, never from a same-named alias."""
+    assert _diagnostics(source) == expected
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (
+            _QUALIFIED_TYPES + "mod m { type B = crate::C; pub fn f(x: &self::B) -> i32 { x.n } }",
+            [("unused.field", 1, 12)],
+        ),
+        (
+            _QUALIFIED_TYPES + "mod m { use crate::C as B; pub fn f(x: &self::B) -> i32 { x.n } }",
+            [("unused.field", 1, 12)],
+        ),
+        (
+            _QUALIFIED_TYPES + "mod m { type B = crate::C; pub fn f(x: &crate::C) -> i32 { x.n } }",
+            [("unused.field", 1, 12)],
+        ),
+        (
+            _QUALIFIED_TYPES + "mod m { type B = crate::C; pub fn f(x: &B) -> i32 { x.n } }",
+            [("unused.field", 1, 12)],
+        ),
+        (
+            _QUALIFIED_TYPES
+            + "mod m { type B = crate::C; type A = self::B; pub fn f(x: &A) -> i32 { x.n } }",
+            [("unused.field", 1, 12)],
+        ),
+        (
+            _QUALIFIED_TYPES
+            + "mod m { type B = crate::C; pub fn f() -> crate::B { crate::B { n: 1 } } }\n"
+            "pub fn g() -> i32 { f().n }",
+            [],
+        ),
+        (
+            _QUALIFIED_TYPES
+            + "mod m { type B = crate::C; pub fn f(x: &Vec<crate::B>) -> usize { x.len() } }",
+            [("unused.field", 1, 12), ("unused.field", 2, 12)],
+        ),
+    ],
+)
+def test_qualified_type_path_keeps_self_bare_and_generic_ownership(
+    source: str, expected: list[Diagnostic]
+) -> None:
+    """A ``self`` path, a bare name, a generic argument and a call result keep their owner."""
+    assert _diagnostics(source) == expected

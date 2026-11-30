@@ -36,6 +36,8 @@ from pluvy.languages.rust.modules import (
     _path_target,
     _target,
     _targets,
+    _type_item_target,
+    _type_path_scope,
 )
 from pluvy.languages.rust.paths import (
     RustPathNames,
@@ -388,7 +390,7 @@ class RustSemanticSyntax(SemanticNodes):
         base = _annotation_base(annotation)
         if base is None:
             return annotation
-        target = self._visible_alias(node, node_text(base))
+        target = self._outer_type(node, annotation, node_text(base))
         if target is None:
             return annotation
         named = _annotation_base(target)
@@ -396,33 +398,78 @@ class RustSemanticSyntax(SemanticNodes):
             return annotation
         return target
 
-    def _visible_alias(self, node: Node, name: str) -> Node | None:
-        """Follow the type aliases visible around one node to the type they name.
+    def _outer_type(self, node: Node, annotation: Node | None, name: str) -> Node | None:
+        """Resolve an annotation's outer type to the type declaration it finally names.
+
+        A qualified path resolves from the module its own root names, so a same-named
+        alias in the lexical scope cannot answer for it; a bare name follows the type
+        aliases visible at the node.
+        """
+        if annotation is None:
+            return None
+        path = _annotation_path(annotation)
+        if path is not None:
+            return self._path_type(path)
+        return self._follow_alias(node, _module_scopes(node), name)
+
+    def _path_type(self, path: Node) -> Node | None:
+        """Follow a qualified type path to the declaration it names in its own module."""
+        seen: set[int] = set()
+        current = path
+        while True:
+            leaf = _annotation_base(current)
+            scope = _type_path_scope(current)
+            if leaf is None or scope is None:
+                return None
+            item = _type_item_target(current)
+            if item is None:
+                return self._follow_alias(current, (scope,), node_text(leaf))
+            if item.id in seen:
+                return None
+            seen.add(item.id)
+            if item.type != "type_item":
+                return field(item, "name")
+            value = field(item, "type")
+            alias = _annotation_base(value)
+            if value is None or alias is None:
+                return None
+            if _annotation_path(value) is not None:
+                current = value
+                continue
+            return self._follow_alias(value, _module_scopes(value), node_text(alias))
+
+    def _follow_alias(self, node: Node, scopes: tuple[Node, ...], name: str) -> Node | None:
+        """Follow the type aliases one scope chain sees to the type they name.
 
         Each hop resolves the alias' right-hand name in the scope that declares the alias,
         not in the scope of the annotation that started the chain.
         """
-        root = _tree_root(node)
-        aliases = self._aliases.get(root.id)
-        if aliases is None:
-            aliases = _scoped_aliases(root, self._expanded_entries(root))
-            self._aliases[root.id] = aliases
-        scopes = _module_scopes(node)
+        aliases = self._alias_scopes(node)
         seen: set[int] = set()
         target: Node | None = None
         current = name
         while True:
             declared, decided = _alias_in_scope(aliases, scopes, current)
             if not decided or declared is None or declared.id in seen:
-                break
+                return target
             seen.add(declared.id)
+            if _annotation_path(declared) is not None:
+                return self._path_type(declared)
             target = declared
             base = _annotation_base(declared)
             if base is None:
-                break
+                return target
             current = node_text(base)
             scopes = _module_scopes(declared)
-        return target
+
+    def _alias_scopes(self, node: Node) -> RustTypeAliases:
+        """Collect one snapshot's scoped type aliases once for every annotation."""
+        root = _tree_root(node)
+        aliases = self._aliases.get(root.id)
+        if aliases is None:
+            aliases = _scoped_aliases(root, self._expanded_entries(root))
+            self._aliases[root.id] = aliases
+        return aliases
 
     def function_name(self, node: Node) -> Node | None:
         if node.type == "closure_expression":
@@ -1221,10 +1268,12 @@ def _contains_self(annotation: Node) -> bool:
 
 def _declared_outer(node: Node, annotation: Node) -> bool:
     """Report whether the annotation's outer type is declared in this file."""
-    outer: Node | None = annotation
-    while outer is not None and outer.type == "reference_type":
-        outer = field(outer, "type")
-    base = field(outer, "type") if outer is not None and outer.type == "generic_type" else None
+    outer = _annotation_outer(annotation)
+    if outer is None:
+        return False
+    if outer.type == "scoped_type_identifier":
+        return _type_item_target(outer) is not None
+    base = field(outer, "type") if outer.type == "generic_type" else None
     return base is not None and _declared_type(_tree_root(node), node_text(base))
 
 
@@ -1329,9 +1378,7 @@ def _alias_in_scope(
 
 def _annotation_base(annotation: Node | None) -> Node | None:
     """Return the outer type name of an annotation, looking through references."""
-    outer = annotation
-    while outer is not None and outer.type == "reference_type":
-        outer = field(outer, "type")
+    outer = _annotation_outer(annotation)
     if outer is None:
         return None
     if outer.type == "generic_type":
@@ -1339,6 +1386,20 @@ def _annotation_base(annotation: Node | None) -> Node | None:
     if outer.type == "scoped_type_identifier":
         return field(outer, "name")
     return outer if outer.type == "type_identifier" else None
+
+
+def _annotation_outer(annotation: Node | None) -> Node | None:
+    """Return the type node an annotation spells, looking through references."""
+    outer = annotation
+    while outer is not None and outer.type == "reference_type":
+        outer = field(outer, "type")
+    return outer
+
+
+def _annotation_path(annotation: Node | None) -> Node | None:
+    """Return the qualified type path an annotation spells, looking through references."""
+    outer = _annotation_outer(annotation)
+    return outer if outer is not None and outer.type == "scoped_type_identifier" else None
 
 
 def _named_item(item: Node, name: str) -> bool:
