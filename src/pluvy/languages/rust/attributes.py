@@ -10,6 +10,7 @@ _SKIPPED = frozenset({"attribute_item", "line_comment", "block_comment"})
 _ATTRIBUTE_PATHS = frozenset({"identifier", "scoped_identifier"})
 _COMMENTS = COMMENTS
 _CONDITIONAL = "cfg_attr"
+_EMPTY_ANY = "any"
 
 
 def _attribute_paths(node: Node) -> tuple[str, ...]:
@@ -17,36 +18,70 @@ def _attribute_paths(node: Node) -> tuple[str, ...]:
 
     Conditional attributes contribute the attributes they apply as well.
     """
-    sibling = node.prev_named_sibling
-    paths: list[str] = []
-    while sibling is not None and sibling.type in _SKIPPED:
-        if sibling.type == "attribute_item":
-            paths.extend(_expanded_paths(sibling))
-        sibling = sibling.prev_named_sibling
-    return tuple(paths)
+    return tuple(path for item in _attribute_items_ahead(node) for path in _expanded_paths(item))
 
 
 def _module_attribute_paths(node: Node) -> tuple[str, ...]:
     """Return the paths of every attribute that applies to one module.
 
-    A module carries the outer attributes written ahead of it and the inner attributes
-    its own item list starts with.
+    A module carries the outer attributes written ahead of it and the inner attributes its
+    own item list starts with. ``cfg(any())`` with no predicate is false, so the attributes
+    a ``cfg_attr(any(), ..)`` applies never take effect, while every other predicate keeps
+    the expansion the remaining attribute readers use.
     """
-    return _attribute_paths(node) + _inner_attribute_paths(node)
+    items = _attribute_items_ahead(node) + _inner_attribute_items(node)
+    return tuple(path for item in items for path in _applied_paths(item))
 
 
-def _inner_attribute_paths(node: Node) -> tuple[str, ...]:
-    """Return the paths of the inner attributes a module writes at the start of its list."""
+def _attribute_items_ahead(node: Node) -> tuple[Node, ...]:
+    """Collect the attribute items written ahead of an item, newest first."""
+    items: list[Node] = []
+    sibling = node.prev_named_sibling
+    while sibling is not None and sibling.type in _SKIPPED:
+        if sibling.type == "attribute_item":
+            items.append(sibling)
+        sibling = sibling.prev_named_sibling
+    return tuple(items)
+
+
+def _inner_attribute_items(node: Node) -> tuple[Node, ...]:
+    """Collect the inner attribute items a module writes at the start of its own list."""
     body = field(node, "body")
     if body is None:
         return ()
-    paths: list[str] = []
+    items: list[Node] = []
     for child in body.named_children:
         if child.type == "inner_attribute_item":
-            paths.extend(_expanded_paths(child))
+            items.append(child)
         elif child.type not in _COMMENTS:
             break
-    return tuple(paths)
+    return tuple(items)
+
+
+def _applied_paths(item: Node) -> tuple[str, ...]:
+    """Return the paths one attribute item applies, skipping a never-active ``cfg_attr``."""
+    if _attribute_path(item) == _CONDITIONAL and _never_active(_arguments(item)):
+        return ()
+    return _expanded_paths(item)
+
+
+def _never_active(arguments: Node | None) -> bool:
+    """Report a ``cfg_attr`` predicate that is false without evaluating any cfg.
+
+    ``any()`` with no predicate is the empty disjunction, which is false. Every other
+    predicate stays unevaluated, so the attributes it applies still count.
+    """
+    groups = _groups(arguments) if arguments is not None else ()
+    if not groups:
+        return False
+    head = groups[0]
+    return (
+        len(head) == 2
+        and head[0].type == "identifier"
+        and node_text(head[0]) == _EMPTY_ANY
+        and head[1].type == "token_tree"
+        and not any(child.type not in _COMMENTS for child in head[1].named_children)
+    )
 
 
 def _attribute_path(item: Node) -> str:

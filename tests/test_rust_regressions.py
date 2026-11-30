@@ -2613,3 +2613,72 @@ def test_tuple_struct_import_keeps_its_value_constructor() -> None:
         "pub fn f() { use crate::a::X as k; let x: k = k(1); let _ = x.0; }"
     )
     assert _diagnostics(source) == [("unused.function", 2, 4)]
+
+
+_CFG_ATTR_MODULE = (
+    "#[cfg_attr(any(), macro_use)]\nmod m { " + _MACRO_USE_PRINT + " }\npub fn f(p: i32) { "
+)
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (_CFG_ATTR_MODULE + _LABEL + " }\n", [("unused.parameter", 3, 10)]),
+        (_CFG_ATTR_MODULE + _LABEL + " }\n", [("unused.parameter", 3, 10)]),
+        (
+            "#[cfg(any())]\nmod m { "
+            + _MACRO_USE_PRINT
+            + " }\npub fn f(p: i32) { "
+            + _LABEL
+            + " }\n",
+            [("unused.parameter", 3, 10)],
+        ),
+        (
+            "#[cfg_attr(any(), allow(dead_code))]\nmod m { " + _MACRO_USE_PRINT + " }\n"
+            "pub fn f(p: i32) { " + _LABEL + " }\n",
+            [("type.suppression", 1, 1), ("unused.parameter", 3, 10)],
+        ),
+    ],
+    ids=["Z-D2", "Y-E01", "Y-E04", "Y-E03"],
+)
+def test_never_active_cfg_attr_keeps_the_module_from_exporting(
+    source: str, expected: list[Diagnostic]
+) -> None:
+    """``any()`` with no predicate is false, so its ``cfg_attr`` applies no attribute.
+
+    Z-D2 and Y-E01 spell the same fixture: both keep the ``macro_use`` inactive.
+    """
+    assert _diagnostics(source) == expected
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (
+            "#[cfg_attr(all(), macro_use)]\nmod m { " + _MACRO_USE_PRINT + " }\n"
+            "pub fn f(p: i32) { " + _LABEL + " }\n",
+            [],
+        ),
+        (
+            "#[allow(dead_code)]\nmod m { " + _MACRO_USE_PRINT + " }\n"
+            "pub fn f(p: i32) { " + _LABEL + " }\n",
+            [("type.suppression", 1, 1), ("unused.parameter", 3, 10)],
+        ),
+        (
+            "#[macro_use]\n#[cfg_attr(any(), macro_use)]\nmod m { " + _MACRO_USE_PRINT + " }\n"
+            "pub fn f(p: i32) { " + _LABEL + " }\n",
+            [],
+        ),
+        (
+            "mod m {\n#![cfg_attr(not(test), macro_use)]\n" + _MACRO_USE_PRINT + "\n}\n"
+            "pub fn f(p: i32) { " + _LABEL + " }\n",
+            [],
+        ),
+    ],
+    ids=["Y-E02", "Y-E05", "Y-E06", "W-B06"],
+)
+def test_cfg_attr_predicates_keep_the_attributes_they_apply(
+    source: str, expected: list[Diagnostic]
+) -> None:
+    """An unchanged predicate keeps today's reading, and a live neighbour still exports."""
+    assert _diagnostics(source) == expected
