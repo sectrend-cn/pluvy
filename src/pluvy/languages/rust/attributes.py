@@ -26,6 +26,29 @@ def _attribute_paths(node: Node) -> tuple[str, ...]:
     return tuple(paths)
 
 
+def _module_attribute_paths(node: Node) -> tuple[str, ...]:
+    """Return the paths of every attribute that applies to one module.
+
+    A module carries the outer attributes written ahead of it and the inner attributes
+    its own item list starts with.
+    """
+    return _attribute_paths(node) + _inner_attribute_paths(node)
+
+
+def _inner_attribute_paths(node: Node) -> tuple[str, ...]:
+    """Return the paths of the inner attributes a module writes at the start of its list."""
+    body = field(node, "body")
+    if body is None:
+        return ()
+    paths: list[str] = []
+    for child in body.named_children:
+        if child.type == "inner_attribute_item":
+            paths.extend(_expanded_paths(child))
+        elif child.type not in _COMMENTS:
+            break
+    return tuple(paths)
+
+
 def _attribute_path(item: Node) -> str:
     """Return the path naming one attribute, such as allow, derive or cfg_attr."""
     path = next((name for name in _path(item)), "")

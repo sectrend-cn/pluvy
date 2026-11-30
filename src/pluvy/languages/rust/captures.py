@@ -2,7 +2,7 @@
 
 from tree_sitter import Node
 
-from pluvy.languages.rust.attributes import _attribute_paths
+from pluvy.languages.rust.attributes import _module_attribute_paths
 from pluvy.languages.rust.bindings import _visible_binding
 from pluvy.languages.rust.imports import COMMENTS, PATHS, ImportValues, _path_text
 from pluvy.languages.rust.patterns import _CONTAINERS as _PATTERN_CONTAINERS
@@ -137,21 +137,28 @@ def _shadowed(invocation: Node, name: str) -> bool:
     current = invocation.parent
     while current is not None:
         if current.type in _SCOPE_CONTAINERS and any(
-            child.start_byte < point
-            and (
-                (child.type == "macro_definition" and _defined_name(child) == name)
-                or (child.type == "mod_item" and _exports_macro(child, name))
-            )
-            for child in current.named_children
+            _shadows(child, point, name) for child in current.named_children
         ):
             return True
         current = current.parent
     return False
 
 
+def _shadows(node: Node, point: int, name: str) -> bool:
+    """Report an item of this container that replaces the bare macro at the call point.
+
+    A ``macro_rules`` item reaches every later node of the container it is written in. A
+    ``macro_use`` module exports its macros once it ends, so a call inside it keeps the
+    order its own item list has.
+    """
+    if node.type == "macro_definition":
+        return node.start_byte < point and _defined_name(node) == name
+    return node.type == "mod_item" and node.end_byte <= point and _exports_macro(node, name)
+
+
 def _exports_macro(node: Node, name: str) -> bool:
     """Report a ``macro_use`` module that puts one macro into the enclosing text scope."""
-    if _MACRO_USE not in _attribute_paths(node):
+    if _MACRO_USE not in _module_attribute_paths(node):
         return False
     body = field(node, "body")
     if body is None:

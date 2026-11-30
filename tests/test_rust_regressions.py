@@ -2255,3 +2255,256 @@ def test_qualified_type_path_keeps_self_bare_and_generic_ownership(
 ) -> None:
     """A ``self`` path, a bare name, a generic argument and a call result keep their owner."""
     assert _diagnostics(source) == expected
+
+
+_MACRO_USE_PRINT = (
+    "macro_rules! println { ($s:literal, $v:ident = $e:expr) => {{ let _ = &$v; }}; "
+    "($($t:tt)*) => {{ let _ = 0; }}; }"
+)
+_ENCODED_PARAMETER = "let p = serde_json::to_string(&1).unwrap();"
+_LABEL = 'println!("{p}", p = 1);'
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (
+            "mod m {\n#![macro_use]\n" + _MACRO_USE_PRINT + "\n}\n"
+            "pub fn f(p: i32) { " + _LABEL + " }\n",
+            [],
+        ),
+        (
+            "mod m {\n#![macro_use]\n" + _MACRO_USE_PRINT + "\n}\n"
+            "pub fn f(p: i32) { { " + _LABEL + " } }\n",
+            [],
+        ),
+        (
+            "mod m {\n//! doc\n#![macro_use]\n" + _MACRO_USE_PRINT + "\n}\n"
+            "pub fn f(p: i32) { " + _LABEL + " }\n",
+            [],
+        ),
+        (
+            "mod m {\n#![macro_use]\n// comment\n" + _MACRO_USE_PRINT + "\n}\n"
+            "pub fn f(p: i32) { " + _LABEL + " }\n",
+            [],
+        ),
+        (
+            "mod m {\n#![macro_use]\n" + _MACRO_USE_PRINT + "\n}\n"
+            "pub fn f() { " + _ENCODED_PARAMETER + ' println!("{}", p); }\n',
+            [("type.broad", 5, 22)],
+        ),
+    ],
+)
+def test_inner_macro_use_attribute_exports_the_module(
+    source: str, expected: list[Diagnostic]
+) -> None:
+    """An inner ``#![macro_use]`` attribute exports a module exactly like the outer form."""
+    assert _diagnostics(source) == expected
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (
+            "mod m {\n#![allow(dead_code)]\n" + _MACRO_USE_PRINT + "\n}\n"
+            "pub fn f(p: i32) { " + _LABEL + " }\n",
+            [("type.suppression", 2, 1), ("unused.parameter", 5, 10)],
+        ),
+        (
+            "pub fn g() { mod m {\n#![macro_use]\n" + _MACRO_USE_PRINT + "\n} }\n"
+            "pub fn f(p: i32) { " + _LABEL + " }\n",
+            [("unused.parameter", 5, 10)],
+        ),
+        (
+            "pub fn f(p: i32) { " + _LABEL + " }\n"
+            "mod m {\n#![macro_use]\n" + _MACRO_USE_PRINT + "\n}\n",
+            [("unused.parameter", 1, 10)],
+        ),
+        (
+            "mod m {\n#![macro_use]\n" + _MACRO_USE_PRINT + "\n}\n"
+            'pub fn f(p: i32) { let _ = format!("{p}", p = 1); }\n',
+            [("unused.parameter", 5, 10)],
+        ),
+        (
+            "mod m {\n#![macro_use]\n" + _MACRO_USE_PRINT + "\n"
+            "pub fn f(p: i32) { " + _LABEL + " }\n}\n",
+            [],
+        ),
+    ],
+)
+def test_inner_macro_use_attribute_keeps_its_textual_boundary(
+    source: str, expected: list[Diagnostic]
+) -> None:
+    """Only an exporting module of the same text scope and macro name hides the call."""
+    assert _diagnostics(source) == expected
+
+
+_MACRO_USE_MODULE = (
+    "#[macro_use]\nmod m { pub fn f(p: i32) { " + _LABEL + " } " + _MACRO_USE_PRINT + " }\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (
+            "#[macro_use]\nmod m { pub fn f(p: i32) { "
+            + _LABEL
+            + " } "
+            + _MACRO_USE_PRINT
+            + " }\n",
+            [("unused.parameter", 2, 18)],
+        ),
+        (
+            "#[macro_use]\nmod m { pub fn f() { "
+            + _ENCODED_PARAMETER
+            + ' println!("{}", p); } '
+            + _MACRO_USE_PRINT
+            + " }\n",
+            [],
+        ),
+        (
+            _MACRO_USE_MODULE + "pub fn g(p: i32) { " + _LABEL + " }\n",
+            [("unused.parameter", 2, 18)],
+        ),
+        (
+            "#[macro_use]\nmod m { pub fn f(p: i32) { { "
+            + _LABEL
+            + " } } "
+            + _MACRO_USE_PRINT
+            + " }\n",
+            [("unused.parameter", 2, 18)],
+        ),
+        (
+            "#[macro_use]\nmod m { pub fn f(p: i32) { "
+            + _LABEL
+            + " } "
+            + _MACRO_USE_PRINT
+            + " pub fn g(p: i32) { "
+            + _LABEL
+            + " } }\n",
+            [("unused.parameter", 2, 18)],
+        ),
+        (
+            "#[macro_use]\nmod m { pub fn f() { "
+            + _ENCODED_PARAMETER
+            + ' println!("{}", p); } '
+            + _MACRO_USE_PRINT
+            + " }\n"
+            'pub fn g() { let q = serde_json::to_string(&1).unwrap(); println!("{}", q); }\n',
+            [("type.broad", 3, 22)],
+        ),
+        (
+            "#[macro_use]\nmod outer { mod m { pub fn f(p: i32) { "
+            + _LABEL
+            + " } } "
+            + _MACRO_USE_PRINT
+            + " }\n",
+            [("unused.parameter", 2, 30)],
+        ),
+        (
+            "#[macro_use]\nmod m { mod inner { pub fn f(p: i32) { "
+            + _LABEL
+            + " } } "
+            + _MACRO_USE_PRINT
+            + " }\n",
+            [("unused.parameter", 2, 30)],
+        ),
+    ],
+)
+def test_macro_use_module_exports_only_after_it_ends(
+    source: str, expected: list[Diagnostic]
+) -> None:
+    """A call inside an exporting module keeps the definition order of its own item list."""
+    assert _diagnostics(source) == expected
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (
+            "#[macro_use]\nmod m { "
+            + _MACRO_USE_PRINT
+            + " pub fn f(p: i32) { "
+            + _LABEL
+            + " } }\n",
+            [],
+        ),
+        (
+            "#[macro_use]\nmod m { pub fn f(p: i32) { " + _LABEL + " } "
+            "mod inner { " + _MACRO_USE_PRINT + " } }\n",
+            [("unused.parameter", 2, 18)],
+        ),
+        (
+            "mod n { pub fn f(p: i32) { "
+            + _LABEL
+            + " } }\n#[macro_use]\nmod m { "
+            + _MACRO_USE_PRINT
+            + " }\n",
+            [("unused.parameter", 1, 18)],
+        ),
+        (
+            "#[macro_use]\nmod m { " + _MACRO_USE_PRINT + " }\n"
+            "mod n { pub fn f(p: i32) { " + _LABEL + " } }\n",
+            [],
+        ),
+        (
+            "mod m { " + _MACRO_USE_PRINT + " pub fn f(p: i32) { " + _LABEL + " } }\n",
+            [],
+        ),
+        (
+            "mod m { pub fn f(p: i32) { " + _LABEL + " } " + _MACRO_USE_PRINT + " }\n",
+            [("unused.parameter", 1, 18)],
+        ),
+        (
+            "#[macro_use]\nmod m { "
+            + _MACRO_USE_PRINT
+            + " mod inner { pub fn f(p: i32) { "
+            + _LABEL
+            + " } } }\n",
+            [],
+        ),
+        (
+            _MACRO_USE_PRINT + "#[macro_use]\nmod m { pub fn f(p: i32) { " + _LABEL + " } }\n",
+            [],
+        ),
+        (
+            _MACRO_USE_MODULE + 'pub fn g(p: i32) { let _ = format!("{p}", p = 1); }\n',
+            [("unused.parameter", 2, 18), ("unused.parameter", 3, 10)],
+        ),
+        (
+            _MACRO_USE_MODULE + 'pub fn g(p: i32) { ::std::println!("{p}", p = 1); }\n',
+            [("unused.parameter", 2, 18), ("unused.parameter", 3, 10)],
+        ),
+    ],
+)
+def test_macro_use_export_keeps_sibling_order_and_macro_identity(
+    source: str, expected: list[Diagnostic]
+) -> None:
+    """A sibling module, a nested definition and a qualified call keep their own scope."""
+    assert _diagnostics(source) == expected
+
+
+def test_inner_macro_use_exports_into_its_own_module_only() -> None:
+    """The export of a nested ``#![macro_use]`` module stops at the plain module around it."""
+    source = (
+        "mod outer {\n    mod m {\n#![macro_use]\n"
+        + _MACRO_USE_PRINT
+        + "\n    }\n}\n"
+        + "pub fn f(p: i32) { "
+        + _LABEL
+        + " }\n"
+    )
+    assert _diagnostics(source) == [("unused.parameter", 7, 10)]
+
+
+def test_outer_and_inner_macro_use_attributes_together_still_shadow_the_call() -> None:
+    """An outer and an inner ``#![macro_use]`` attribute on one module export it once."""
+    source = (
+        "#[macro_use]\nmod m {\n#![macro_use]\n"
+        + _MACRO_USE_PRINT
+        + "\n}\npub fn f(p: i32) { "
+        + _LABEL
+        + " }\n"
+    )
+    assert _diagnostics(source) == []
