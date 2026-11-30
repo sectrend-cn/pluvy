@@ -224,16 +224,18 @@ def _use_module(declaration: Node, name: str) -> Node | None:
         segments = tuple(entry.module.split("::"))
         if not segments or segments[0] not in MODULES:
             continue
-        module = next(
-            (
-                target.parent
-                for target in _targets(declaration, segments)
-                if target.parent is not None and target.parent.type == "mod_item"
-            ),
-            None,
-        )
+        module = _module_owner(_targets(declaration, segments))
         if module is not None:
             return module
+    return None
+
+
+def _module_owner(targets: tuple[Node, ...]) -> Node | None:
+    """Return the module one path's target list names, if it names one at all."""
+    for target in targets:
+        parent = target.parent
+        if parent is not None and parent.type == "mod_item":
+            return parent
     return None
 
 
