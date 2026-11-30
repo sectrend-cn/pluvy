@@ -2682,3 +2682,300 @@ def test_cfg_attr_predicates_keep_the_attributes_they_apply(
 ) -> None:
     """An unchanged predicate keeps today's reading, and a live neighbour still exports."""
     assert _diagnostics(source) == expected
+
+
+_LEFT_RIGHT = "struct Left { n: i32 }\nstruct Right { n: i32 }\n"
+
+
+def _hop_target(index: int, kind: str) -> str:
+    """Spell one generated alias hop as a bare or a qualified reference to the next name."""
+    if kind == "bare" or (kind == "alternating" and index % 2):
+        return f"T{index + 1}"
+    return f"crate::T{index + 1}"
+
+
+def _alias_chain_source(hops: int, kind: str, target: str) -> str:
+    """Spell a generated alias chain of bare, qualified or alternating hops."""
+    chain = "".join(f"type T{index}={_hop_target(index, kind)};" for index in range(hops))
+    return f"{chain}type T{hops}={target};"
+
+
+@pytest.mark.parametrize(
+    ("prefix", "hops", "kind", "target", "line"),
+    [
+        ("", 1040, "alternating", "crate::Left", 2),
+        ('#![recursion_limit="4096"]\n', 1040, "alternating", "crate::Left", 3),
+        ("", 1000, "alternating", "crate::Left", 2),
+        ("", 520, "alternating", "&'static Left", 2),
+        ("", 520, "qualified", "Left", 2),
+        ("", 520, "bare", "Left", 2),
+        ("", 150, "alternating", "Left", 2),
+    ],
+    ids=["A18", "S05", "UD06", "UD07", "UD08", "UD05", "UD09"],
+)
+def test_alias_chain_of_thousands_of_hops_ends_at_its_concrete_type(
+    prefix: str, hops: int, kind: str, target: str, line: int
+) -> None:
+    """A mixed alias chain is walked iteratively, so neither its length nor its shape fails.
+
+    A18 and S05 are the Rust Reference's own 1040-hop example; UD06 is the 1000-hop form
+    of this round, and the shorter chains keep their evidence.
+    """
+    source = (
+        prefix
+        + _LEFT_RIGHT
+        + _alias_chain_source(hops, kind, target)
+        + "\npub fn read(x: &T0) -> i32 { x.n }\n"
+    )
+    assert _diagnostics(source) == [("unused.field", line, 16)]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        (
+            "pub struct S { pub n: i32 }\npub type Id<T = S> = T;\n"
+            "pub type T = crate::Id;\npub fn f(x: &T) -> i32 { x.n }\n"
+        ),
+        (
+            "pub struct S { pub n: i32 }\npub mod m { pub type Id<T = crate::S> = T; }\n"
+            "pub type T = m::Id;\npub fn f(x: &T) -> i32 { x.n }\n"
+        ),
+        (
+            "pub struct S { pub n: i32 }\npub type Id<T = S> = T;\n"
+            "pub type T = crate::Id;\npub fn f(x: &crate::T) -> i32 { x.n }\n"
+        ),
+    ],
+    ids=["V1", "V2", "V3"],
+)
+def test_defaulted_generic_alias_parameter_does_not_recurse(source: str) -> None:
+    """`type Id<T = S> = T` reuses the name of the alias `T`, so the walk must terminate."""
+    assert _diagnostics(source) == []
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        (
+            "pub struct C { n: i32 }\ntype A = m::B;\n"
+            "mod m { pub type B = C2; type C2 = super::A; }\npub fn f(x: &A) -> i32 { x.n }\n"
+        ),
+        (
+            "pub struct C { n: i32 }\ntype A = m::B;\n"
+            "mod m { pub type B = C2; type C2 = super::A; }\n"
+            "pub fn f(x: &crate::A) -> i32 { x.n }\n"
+        ),
+        (
+            "struct Left { n: i32 }\nstruct Right { n: i32 }\ntype Pick = crate::Again;\n"
+            "type Again = Pick;\npub fn read(x: &Pick) -> i32 { x.n }\n"
+        ),
+        (
+            "struct S { n: i32 }\ntype A = crate::m::B;\n"
+            "mod m { pub(crate) use crate::A as B; }\npub fn f(x: &A) -> i32 { x.n }\n"
+        ),
+        (
+            "struct S { n: i32 }\ntype A = crate::m::B;\n"
+            "mod m { pub(crate) use crate::A as B; }\n"
+            "pub fn f() { use crate::A as C; let _ = |x: &C| x.n; }\n"
+        ),
+    ],
+    ids=["K1", "K4", "A17", "UD01", "UD02"],
+)
+def test_type_alias_cycle_terminates_without_recursing(source: str) -> None:
+    """Rust rejects an alias cycle (E0391), so the walk keeps the annotation and stops.
+
+    syntax-only reproduction: rustc rejects these declarations, so only the parsed syntax
+    is meaningful; the analysis must terminate rather than exhaust the interpreter stack.
+    """
+    assert _diagnostics(source) == []
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (
+            "pub struct C { n: i32 }\ntype A = m::B;\nmod m { pub type B = super::A; }\n"
+            "pub fn f(x: &A) -> i32 { x.n }\n",
+            [],
+        ),
+        (
+            "pub struct C { n: i32 }\ntype A = B;\ntype B = A;\npub fn f(x: &A) -> i32 { x.n }\n",
+            [],
+        ),
+        (
+            "pub struct C { n: i32 }\ntype A = m::B;\n"
+            "mod m { pub type B = C2; type C2 = crate::C; }\npub fn f(x: &A) -> i32 { x.n }\n",
+            [],
+        ),
+        (
+            "struct S { n: i32 }\ntype A = crate::p::B;\n"
+            "mod p { pub(crate) type B = crate::q::C; }\n"
+            "mod q { pub(crate) type C = crate::A; }\npub fn f(x: &A) -> i32 { x.n }\n",
+            [],
+        ),
+        (
+            "pub struct Left { pub n: i32 }\npub struct Right { pub n: i32 }\n"
+            "mod m { pub(crate) use crate::Right as B; }\ntype A = crate::m::B;\n"
+            "pub fn f(x: &A) -> i32 { x.n }\n",
+            [("unused.field", 1, 23)],
+        ),
+    ],
+    ids=["K2", "K3", "K5", "UD03", "UD04"],
+)
+def test_alias_cycle_controls_keep_the_evidence_they_reach(
+    source: str, expected: list[Diagnostic]
+) -> None:
+    """A path-only, a bare-only and an acyclic chain keep answering, and a re-export resolves.
+
+    syntax-only reproduction: K2, K3 and UD03 are rejected by rustc as alias cycles.
+    """
+    assert _diagnostics(source) == expected
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (_LEFT_RIGHT + "type Pick=Left;\npub fn read(x:&crate::Pick)->i32 {x.n}", 2),
+        (
+            _LEFT_RIGHT + "type Pick=Left; type Via=crate::Pick;\npub fn read(x:&Via)->i32 {x.n}",
+            2,
+        ),
+        (
+            _LEFT_RIGHT + "type Pick=Left;\npub fn f(){let _=|x:&crate::Pick| x.n;}",
+            2,
+        ),
+        (
+            _LEFT_RIGHT + "type Pick=&'static crate::Left;\npub fn read(x:&crate::Pick)->i32 {x.n}",
+            2,
+        ),
+        (
+            _LEFT_RIGHT + "type Pick=&'static crate::Left; type Via=crate::Pick;\n"
+            "pub fn read(x:&Via)->i32 {x.n}",
+            2,
+        ),
+        (
+            _LEFT_RIGHT
+            + "type Pick=Left; type Alias=crate::Pick;\npub fn read(x:&crate::Alias)->i32 {x.n}",
+            2,
+        ),
+        (
+            _LEFT_RIGHT + "type Pick=&'static Left;\npub fn read(x:&crate::Pick)->i32 {x.n}",
+            2,
+        ),
+        (_LEFT_RIGHT + "type Pick=&'static crate::Left;\npub fn read(x:&Pick)->i32 {x.n}", 2),
+        (
+            _LEFT_RIGHT + "type Pick=crate::Left; type Ref=&'static self::Pick;\n"
+            "pub fn read(x:&crate::Ref)->i32 {x.n}",
+            2,
+        ),
+        (
+            "struct Left<T> { n:T }\nstruct Right { n:i32 }\ntype Pick=Left<i32>;\n"
+            "pub fn f(x:&crate::Pick)->i32{x.n}",
+            2,
+        ),
+        (
+            "struct Left<T> { n:T }\nstruct Right { n:i32 }\ntype Pick=crate::Left<i32>;\n"
+            "pub fn f(x:&crate::Pick)->i32{x.n}",
+            2,
+        ),
+        (
+            _LEFT_RIGHT + "pub fn read(x:&crate::Pick)->i32 {x.n}\ntype Pick=Left;",
+            2,
+        ),
+        (
+            _LEFT_RIGHT + "type Pick=Left; type Via=crate::Pick; type End=crate::Via;\n"
+            "pub fn read(x:&crate::End)->i32 {x.n}",
+            2,
+        ),
+        (_LEFT_RIGHT + "type Pick=Left;\npub fn f(){let _=move |x:&crate::Pick| x.n;}", 2),
+        (
+            _LEFT_RIGHT + "type Pick=Left;\npub fn f(){let _=||{let _=|x:&crate::Pick| x.n;};}",
+            2,
+        ),
+        (
+            _LEFT_RIGHT + "type Pick=Left;\npub fn f(){fn g(x:&crate::Pick)->i32 {x.n} let _=g;}",
+            2,
+        ),
+        (
+            _LEFT_RIGHT + "type Pick=Left;\nstruct H;\n"
+            "impl H { fn read(&self, x:&crate::Pick)->i32 {x.n} }\n"
+            "pub fn go(h:&H)->i32 {h.read(&Left{n:1})}",
+            2,
+        ),
+        (
+            "struct Left<T> { n:T }\nstruct Right { n:i32 }\n"
+            "type Pick=Left<i32>; type Via=crate::Pick;\npub fn f(x:&Via)->i32{x.n}",
+            2,
+        ),
+        (
+            "struct Left<T> { n:T }\nstruct Right { n:i32 }\ntype Pick=&'static Left<i32>;\n"
+            "pub fn f(x:&crate::Pick)->i32{x.n}",
+            2,
+        ),
+        (
+            _LEFT_RIGHT
+            + "type PickA=Left; type PickB=Right;\npub fn read(x:&crate::PickA)->i32 {x.n}",
+            2,
+        ),
+    ],
+    ids=[
+        "A01",
+        "A02",
+        "A07",
+        "A08",
+        "A09",
+        "X01",
+        "X02",
+        "X03",
+        "X10",
+        "H01",
+        "H02",
+        "UA01",
+        "UA06",
+        "UA07",
+        "UA08",
+        "UA09",
+        "UA10",
+        "UA11",
+        "UA12",
+        "UA17",
+    ],
+)
+def test_qualified_alias_chain_keeps_the_concrete_type_it_ends_at(
+    source: str, expected: int
+) -> None:
+    """`type Pick = Left` makes `&crate::Pick` name `Left`, so the unread field stays visible.
+
+    A bare right-hand name, a reference to it and a generic concrete name all end the
+    chain at the declaration they spell.
+    """
+    assert _diagnostics(source) == [("unused.field", expected, 16)]
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (
+            "mod m { pub struct Left { pub n: i32 } pub struct Right { pub n: i32 } "
+            "type Pick = Left; pub fn read(x: &self::Pick) -> i32 { x.n } }",
+            [("unused.field", 1, 63)],
+        ),
+        (
+            "struct Left;\nstruct Right(u8);\ntype Pick=Left;\npub fn f(_: &crate::Pick) {}",
+            [],
+        ),
+        (
+            _LEFT_RIGHT + "type Pick=Left;\npub fn read(x:&Pick)->i32 {x.n}",
+            [("unused.field", 2, 16)],
+        ),
+    ],
+    ids=["UA02", "UA18", "A19"],
+)
+def test_alias_chain_terminal_controls_keep_their_evidence(
+    source: str, expected: list[Diagnostic]
+) -> None:
+    """A module-local alias resolves through `self::`, and unit and tuple structs list no field.
+
+    A19 keeps the bare same-module form answering exactly as before.
+    """
+    assert _diagnostics(source) == expected

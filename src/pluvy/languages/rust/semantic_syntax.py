@@ -223,6 +223,15 @@ class RustTypeAliases:
     declared: dict[int, frozenset[str]]
 
 
+@dataclass(frozen=True)
+class _AliasStep:
+    """One position in a type alias chain: a qualified path or a name with its scopes."""
+
+    path: Node | None
+    name: Node | None
+    scopes: tuple[Node, ...]
+
+
 class RustSemanticSyntax(SemanticNodes):
     """Resolve explicit Rust bindings without claiming trait or borrow resolution."""
 
@@ -388,9 +397,9 @@ class RustSemanticSyntax(SemanticNodes):
     def _alias_type(self, node: Node, annotation: Node | None) -> Node | None:
         """Replace a type alias visible at the node with the type it finally names."""
         base = _annotation_base(annotation)
-        if base is None:
+        if annotation is None or base is None:
             return annotation
-        target = self._outer_type(node, annotation, node_text(base))
+        target = self._alias_chain(node, annotation, base)
         if target is None:
             return annotation
         named = _annotation_base(target)
@@ -398,69 +407,34 @@ class RustSemanticSyntax(SemanticNodes):
             return annotation
         return target
 
-    def _outer_type(self, node: Node, annotation: Node | None, name: str) -> Node | None:
-        """Resolve an annotation's outer type to the type declaration it finally names.
+    def _alias_chain(self, node: Node, annotation: Node, base: Node) -> Node | None:
+        """Follow a type annotation through its alias chain in one iterative walk.
 
-        A qualified path resolves from the module its own root names, so a same-named
-        alias in the lexical scope cannot answer for it; a bare name follows the type
-        aliases visible at the node.
+        Each hop advances one cursor. A qualified path resolves from the module its own
+        root names, while a bare name resolves from the item lists that are visible where
+        the alias is declared. Both cursors record the declaration item they enter, so a
+        chain that returns to an item it already passed is a cycle and yields no evidence.
         """
-        if annotation is None:
-            return None
-        path = _annotation_path(annotation)
-        if path is not None:
-            return self._path_type(path)
-        return self._follow_alias(node, _module_scopes(node), name)
-
-    def _path_type(self, path: Node) -> Node | None:
-        """Follow a qualified type path to the declaration it names in its own module."""
+        aliases = self._alias_scopes(node)
         seen: set[int] = set()
-        current = path
+        step = _initial_step(node, _annotation_path(annotation), base)
+        target: Node | None = None
         while True:
-            leaf = _annotation_base(current)
-            scope = _type_path_scope(current)
-            if leaf is None or scope is None:
-                return None
-            item = _type_item_target(current)
+            item = _alias_target(aliases, step)
             if item is None:
-                return self._follow_alias(current, (scope,), node_text(leaf))
+                return target
             if item.id in seen:
                 return None
             seen.add(item.id)
             if item.type != "type_item":
                 return field(item, "name")
-            value = field(item, "type")
-            alias = _annotation_base(value)
-            if value is None or alias is None:
+            next_step = _alias_step(field(item, "type"))
+            if next_step is None:
                 return None
-            if _annotation_path(value) is not None:
-                current = value
-                continue
-            return self._follow_alias(value, _module_scopes(value), node_text(alias))
-
-    def _follow_alias(self, node: Node, scopes: tuple[Node, ...], name: str) -> Node | None:
-        """Follow the type aliases one scope chain sees to the type they name.
-
-        Each hop resolves the alias' right-hand name in the scope that declares the alias,
-        not in the scope of the annotation that started the chain.
-        """
-        aliases = self._alias_scopes(node)
-        seen: set[int] = set()
-        target: Node | None = None
-        current = name
-        while True:
-            declared, decided = _alias_in_scope(aliases, scopes, current)
-            if not decided or declared is None or declared.id in seen:
-                return target
-            seen.add(declared.id)
-            if _annotation_path(declared) is not None:
-                return self._path_type(declared)
-            target = declared
-            base = _annotation_base(declared)
-            if base is None:
-                return target
-            current = node_text(base)
-            scopes = _module_scopes(declared)
+            target = (
+                next_step.name if next_step.name is not None else _annotation_base(next_step.path)
+            )
+            step = next_step
 
     def _alias_scopes(self, node: Node) -> RustTypeAliases:
         """Collect one snapshot's scoped type aliases once for every annotation."""
@@ -1359,10 +1333,49 @@ def _type_declarations(root: Node) -> tuple[tuple[Node, Node], ...]:
     return tuple(holders)
 
 
-def _alias_in_scope(
-    aliases: RustTypeAliases, scopes: tuple[Node, ...], name: str
-) -> tuple[Node | None, bool]:
-    """Return the alias one scope declares and whether a scope already decided the name.
+def _initial_step(node: Node, path: Node | None, base: Node) -> _AliasStep:
+    """Start a chain at the annotation's own path, or at its bare name and its scopes."""
+    if path is not None:
+        return _AliasStep(path, None, ())
+    return _AliasStep(None, base, _module_scopes(node))
+
+
+def _alias_step(value: Node | None) -> _AliasStep | None:
+    """Read the type one alias names as the cursor that continues the chain."""
+    if value is None:
+        return None
+    path = _annotation_path(value)
+    if path is not None:
+        return _AliasStep(path, None, ())
+    base = _annotation_base(value)
+    if base is None:
+        return None
+    return _AliasStep(None, base, _module_scopes(value))
+
+
+def _alias_target(aliases: RustTypeAliases, step: _AliasStep) -> Node | None:
+    """Resolve one cursor to the declaration item that owns the type name it spells."""
+    if step.path is not None:
+        scope = _type_path_scope(step.path)
+        base = _annotation_base(step.path)
+        if scope is None or base is None:
+            return None
+        item = _type_item_target(step.path)
+        if item is not None:
+            return item
+        return _declaration_item(_alias_in_scope(aliases, (scope,), node_text(base)))
+    if step.name is None:
+        return None
+    return _declaration_item(_alias_in_scope(aliases, step.scopes, node_text(step.name)))
+
+
+def _declaration_item(declared: Node | None) -> Node | None:
+    """Return the declaration item one resolved type name belongs to."""
+    return declared.parent if declared is not None else None
+
+
+def _alias_in_scope(aliases: RustTypeAliases, scopes: tuple[Node, ...], name: str) -> Node | None:
+    """Return the alias one scope declares, stopping where a scope decides the name.
 
     A scope that declares the name in any type namespace decides it: only its own alias
     may answer, and an outer alias of the same name stays hidden.
@@ -1370,10 +1383,10 @@ def _alias_in_scope(
     for scope in scopes:
         declared = aliases.scopes.get(scope.id, {})
         if name in declared:
-            return declared[name], True
+            return declared[name]
         if name in aliases.declared.get(scope.id, frozenset()):
-            return None, True
-    return None, False
+            return None
+    return None
 
 
 def _annotation_base(annotation: Node | None) -> Node | None:
