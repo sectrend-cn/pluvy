@@ -7,7 +7,7 @@ from tree_sitter import Node
 
 from pluvy.analysis.context import TreeContext
 from pluvy.languages.rust.attributes import _attribute_paths
-from pluvy.languages.rust.bindings import _type_only, _value_entry, _visible_binding
+from pluvy.languages.rust.bindings import _type_namespace, _value_entry, _visible_binding
 from pluvy.languages.rust.captures import _argument_name_token, _internal_capture
 from pluvy.languages.rust.consumed_fields import RustConsumedFields
 from pluvy.languages.rust.imports import (
@@ -1340,7 +1340,7 @@ def _imported_type(declaration: Node, entry: UseEntry) -> Node | None:
         (
             name
             for name in _targets(declaration, segments)
-            if name.parent is not None and _type_only(name.parent)
+            if name.parent is not None and _type_namespace(name.parent)
         ),
         None,
     )

@@ -2585,3 +2585,31 @@ def test_deeply_nested_macro_use_modules_without_a_macro_stay_standard() -> None
     """A deep chain that declares no macro leaves the call resolving to the standard macro."""
     source = _nested_macro_use(335, "pub fn g() {}", "pub fn f(p: i32) { " + _LABEL + " }")
     assert _diagnostics(source) == [("unused.parameter", 2, 10)]
+
+
+@pytest.mark.parametrize(
+    ("declaration", "argument"),
+    [("struct C;", "&C"), ("struct C(u8);", "&C(1)"), ("struct C {}", "&C {}")],
+)
+def test_imported_type_alias_reaches_every_struct_shape(declaration: str, argument: str) -> None:
+    """A unit, tuple and braced struct all answer a type alias the block import rebinds."""
+    source = (
+        "struct B {}\n"
+        + declaration
+        + "\nimpl B { fn val(&self) {} }\n"
+        + "impl C { fn val(&self) -> u8 { 1 } }\n"
+        + "type Key = B;\n"
+        + "pub fn f() { use crate::C as Key; fn g(x: &Key) { x.val(); } let _ = g("
+        + argument
+        + "); }"
+    )
+    assert _diagnostics(source) == [("unused.function", 3, 13), ("unused.return", 6, 51)]
+
+
+def test_tuple_struct_import_keeps_its_value_constructor() -> None:
+    """A tuple struct still binds a value, so the call reads the imported constructor."""
+    source = (
+        "mod a { pub struct X(pub u8); }\nfn k() -> u8 { 1 }\n"
+        "pub fn f() { use crate::a::X as k; let x: k = k(1); let _ = x.0; }"
+    )
+    assert _diagnostics(source) == [("unused.function", 2, 4)]
