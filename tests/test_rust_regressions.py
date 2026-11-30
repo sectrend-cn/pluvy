@@ -3116,6 +3116,38 @@ def test_use_alias_binds_the_first_segment_of_a_plain_path(source: str, expected
     ("source", "expected"),
     [
         (
+            _LEFT_RIGHT
+            + "fn b() {} mod b { pub(crate) type Pick = crate::Right; } use crate::b as a;\n"
+            "pub fn f(x: &a::Pick) -> i32 { x.n }",
+            [("unused.field", 1, 15)],
+        ),
+        (
+            _LEFT_RIGHT
+            + "mod b { pub(crate) type Pick = crate::Right; } fn b() {} use crate::b as a;\n"
+            "pub fn f(x: &a::Pick) -> i32 { x.n }",
+            [("unused.field", 1, 15), ("unused.function", 3, 51)],
+        ),
+    ],
+    ids=["VB04", "VB05"],
+)
+def test_use_alias_reaches_the_module_a_named_value_item_does_not_own(
+    source: str, expected: list[Diagnostic]
+) -> None:
+    """A use binding names a module even when a value item of that name is written first.
+
+    Rust keeps modules and values in separate namespaces, so ``use crate::b as a`` binds
+    ``a`` to ``mod b`` whichever of the two comes first, and ``&a::Pick`` still reads the
+    field of ``Right``. In VB04 the same-named ``fn b`` stays unreported because the later
+    ``mod b`` takes the scope's single name slot in the shared index; VB05 writes the
+    module first, so that function keeps its slot and stays a reported unused declaration.
+    """
+    assert _diagnostics(source) == expected
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (
             _LEFT_RIGHT + "mod a {pub(super) type Pick=crate::Left;} "
             "mod b {pub(super) type Pick=crate::Right;} type Pick=Right;\n"
             "pub fn f(){use crate::b as a; let _=|x:&self::a::Pick|x.n;}",

@@ -210,7 +210,11 @@ def _item_module(scope: Node, name: str) -> Node | None:
 
 
 def _use_module(declaration: Node, name: str) -> Node | None:
-    """Resolve one binding of a use declaration to the in-file module it names."""
+    """Resolve one binding of a use declaration to the in-file module it names.
+
+    One final segment can name a module and a value item of the same name, so every target
+    is inspected and only the item a module owns answers.
+    """
     argument = field(declaration, "argument")
     if argument is None:
         return None
@@ -220,9 +224,16 @@ def _use_module(declaration: Node, name: str) -> Node | None:
         segments = tuple(entry.module.split("::"))
         if not segments or segments[0] not in MODULES:
             continue
-        target = _target(declaration, segments)
-        if target is not None and target.parent is not None and target.parent.type == "mod_item":
-            return target.parent
+        module = next(
+            (
+                target.parent
+                for target in _targets(declaration, segments)
+                if target.parent is not None and target.parent.type == "mod_item"
+            ),
+            None,
+        )
+        if module is not None:
+            return module
     return None
 
 
