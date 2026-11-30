@@ -10,7 +10,7 @@ _SKIPPED = frozenset({"attribute_item", "line_comment", "block_comment"})
 _ATTRIBUTE_PATHS = frozenset({"identifier", "scoped_identifier"})
 _COMMENTS = COMMENTS
 _CONDITIONAL = "cfg_attr"
-_CONDITION = "cfg"
+_CFG = "cfg"
 _EMPTY_ANY = "any"
 
 
@@ -81,7 +81,7 @@ def _never_enabled(node: Node) -> bool:
 
 def _removes_item(item: Node) -> bool:
     """Report one ``cfg`` attribute whose predicate is the empty disjunction."""
-    return _attribute_path(item) == _CONDITION and _never_active(_arguments(item))
+    return _attribute_path(item) == _CFG and _never_active(_arguments(item))
 
 
 def _never_active(arguments: Node | None) -> bool:

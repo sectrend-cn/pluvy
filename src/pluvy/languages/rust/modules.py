@@ -136,7 +136,7 @@ def _targets(node: Node, segments: tuple[str, ...]) -> tuple[Node, ...]:
 
 
 def _path_container(node: Node, segments: tuple[str, ...]) -> Node | None:
-    """Resolve the container a keyword-rooted path reaches before its final segment."""
+    """Resolve the container a path reaches before its final segment."""
     container, first = _path_start(node, segments)
     for name in segments[first:-1]:
         container = _descend(container, name)
