@@ -30,6 +30,7 @@ from pluvy.languages.rust.imports import (
 )
 from pluvy.languages.rust.modules import (
     ModuleUses,
+    _declares_type_parameter,
     _module_reachable,
     _module_rooted,
     _module_scopes,
@@ -414,6 +415,9 @@ class RustSemanticSyntax(SemanticNodes):
         root names, while a bare name resolves from the item lists that are visible where
         the alias is declared. Both cursors record the declaration item they enter, so a
         chain that returns to an item it already passed is a cycle and yields no evidence.
+        A hop the file itself owns never falls back to the name it ends with: when its own
+        item list confirms no declaration, the annotation keeps its own evidence. A
+        right-hand side that is the alias's own type parameter names no type in the file.
         """
         aliases = self._alias_scopes(node)
         seen: set[int] = set()
@@ -422,14 +426,14 @@ class RustSemanticSyntax(SemanticNodes):
         while True:
             item = _alias_target(aliases, step)
             if item is None:
-                return target
+                return None if _in_file_target(step) else target
             if item.id in seen:
                 return None
             seen.add(item.id)
             if item.type != "type_item":
                 return field(item, "name")
             next_step = _alias_step(field(item, "type"))
-            if next_step is None:
+            if next_step is None or _own_type_parameter(item, next_step):
                 return None
             target = (
                 next_step.name if next_step.name is not None else _annotation_base(next_step.path)
@@ -1365,6 +1369,21 @@ def _alias_in_scope(aliases: RustTypeAliases, scopes: tuple[Node, ...], name: st
         if name in aliases.declared.get(scope.id, frozenset()):
             return None
     return None
+
+
+def _in_file_target(step: _AliasStep) -> bool:
+    """Report a qualified step whose target scope the file owns but does not declare.
+
+    The item list such a path names is the sole authority for the type it reaches, so a
+    same-named declaration written elsewhere in the file is no evidence for it. A path
+    that leaves the file keeps the final-segment reading its own target never confirmed.
+    """
+    return step.path is not None and _type_path_scope(step.path) is not None
+
+
+def _own_type_parameter(item: Node, step: _AliasStep) -> bool:
+    """Report a right-hand side that only names the alias's own type parameter."""
+    return step.name is not None and _declares_type_parameter(item, node_text(step.name))
 
 
 def _annotation_base(annotation: Node | None) -> Node | None:

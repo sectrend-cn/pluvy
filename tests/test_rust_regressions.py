@@ -4098,3 +4098,282 @@ def test_absolute_first_segment_leaves_the_file_before_any_lookup(
     accepted alternative.
     """
     assert _diagnostics(source) == expected
+
+
+_UNCONFIRMED_ALIAS_TARGET_CASES: dict[str, tuple[str, list[Diagnostic]]] = {
+    "II-reexport-decoy": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod p {pub(crate) use crate::q::Mid as L;} mod q {pub(crate) use crate::R as"
+            " Mid;} type Start=crate::p::L;\n"
+            "pub fn run(x:&crate::Start)->i32{x.v}"
+        ),
+        [],
+    ),
+    "p19 a01": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod p {pub(crate) use crate::q::Mid as L;} mod q {pub(crate) use crate::R as"
+            " Mid;} type Start=crate::p::L;\n"
+            "pub fn run(x:&crate::Start)->i32{x.v}"
+        ),
+        [],
+    ),
+    "p19 a02": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod p {pub(crate) use crate::q::Mid as L;} mod q {pub(crate) use crate::R as"
+            " Mid;} type Start=crate::p::L;\n"
+            "pub fn run(x:&Start)->i32{x.v}"
+        ),
+        [],
+    ),
+    "p19 a03": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod p {pub(crate) use crate::R as L;} type Start=crate::p::L;\n"
+            "pub fn run(x:&crate::Start)->i32{x.v}"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "p19 a05": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod p {pub(crate) use crate::q::Mid as L;} mod q {pub(crate) use crate::R as"
+            " Mid;} type Start=self::p::L;\n"
+            "pub fn run(x:&crate::Start)->i32{x.v}"
+        ),
+        [],
+    ),
+    "p19 a06": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod p {pub(crate) use crate::q::Mid as L;} mod q {pub(crate) use crate::R as"
+            " Mid;} mod o{type Start=super::p::L; pub fn run(x:&Start)->i32{x.v}}\n"
+        ),
+        [],
+    ),
+    "p19 a07": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod p {pub(crate) use crate::q::Mid as L;} mod q {pub(crate) use"
+            " crate::r::Inner as Mid;} mod r{pub(crate) use crate::R as Inner;} type"
+            " Start=crate::p::L;\n"
+            "pub fn run(x:&crate::Start)->i32{x.v}"
+        ),
+        [],
+    ),
+    "p19 a08": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod p {pub(crate) type L=crate::R;} type Start=crate::p::L;\n"
+            "pub fn run(x:&crate::Start)->i32{x.v}"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "p19 a09": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod p {pub(crate) struct L { pub(crate) v:i32 }} type Start=crate::p::L;\n"
+            "pub fn run(x:&crate::Start)->i32{x.v}"
+        ),
+        [("unused.field", 1, 12), ("unused.field", 2, 12)],
+    ),
+    "p19 a10": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod p {pub(crate) use crate::q::Mid as L;} mod q {pub(crate) use crate::R as"
+            " Mid;} type Start=crate::p::L;\n"
+            "pub fn run(){let _=|x:&crate::Start|x.v;}"
+        ),
+        [],
+    ),
+    "p19 a12": (
+        (
+            "enum L { V(i32) }\n"
+            "struct R { v:i32 }\n"
+            "mod p {pub(crate) use crate::q::Mid as L;} mod q {pub(crate) use crate::R as"
+            " Mid;} type Start=crate::p::L;\n"
+            "pub fn run(x:&crate::Start)->i32{x.v}"
+        ),
+        [],
+    ),
+    "p19 a13": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod p {use std::process::Output; pub(crate) type Start=Output;}\n"
+            "pub fn run(x:&crate::p::Start)->i32{x.status.code().unwrap_or(0)}"
+        ),
+        [("unused.field", 1, 12), ("unused.field", 2, 12)],
+    ),
+    "p19 a14": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod p {#[cfg(any())] pub(crate) use crate::q::Mid as L; pub(crate) use"
+            " crate::R as L;} mod q {pub(crate) use crate::L as Mid;} type"
+            " Start=crate::p::L;\n"
+            "pub fn run(x:&crate::Start)->i32{x.v}"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+}
+
+
+_OWN_ALIAS_PARAMETER_CASES: dict[str, tuple[str, list[Diagnostic]]] = {
+    "II-identity-default-homonym": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "type Id<L=R>=L; type Start=crate::Id;\n"
+            "pub fn run(x:&crate::Start)->i32{x.v}"
+        ),
+        [],
+    ),
+    "p19 b01": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "type Id<L=R>=L; type Start=crate::Id;\n"
+            "pub fn run(x:&crate::Start)->i32{x.v}"
+        ),
+        [],
+    ),
+    "p19 b02": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "type Id<L>=L; type Start=crate::Id<R>;\n"
+            "pub fn run(x:&crate::Start)->i32{x.v}"
+        ),
+        [],
+    ),
+    "p19 b03": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "type Id<L=R>=L; type Start=Id;\n"
+            "pub fn run(x:&Start)->i32{x.v}"
+        ),
+        [],
+    ),
+    "p19 b04": (
+        ("struct L { v:i32 }\nstruct R { v:i32 }\ntype Id<L=R>=L;\npub fn run(x:&Id)->i32{x.v}"),
+        [],
+    ),
+    "p19 b05": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "type Id<L=R>=Vec<L>; type Start=crate::Id;\n"
+            "pub fn run(x:&crate::Start)->i32{x[0].v}"
+        ),
+        [],
+    ),
+    "p19 b07": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "type Id<L=R>=L; type Start=crate::Id<crate::L>;\n"
+            "pub fn run(x:&crate::Start)->i32{x.v}"
+        ),
+        [],
+    ),
+    "p19 b08": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "type Id<V=L>=V;type Next=crate::Id;type Start=self::Next;\n"
+            "pub fn run(x:&crate::Start)->i32{x.v}"
+        ),
+        [],
+    ),
+    "p19 b09": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "type Id<X=R>=X; type X=crate::Id;\n"
+            "pub fn run(x:&X)->i32{x.v}"
+        ),
+        [],
+    ),
+    "p19 b10": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "type Id = L; type Start=crate::Id;\n"
+            "pub fn run(x:&crate::Start)->i32{x.v}"
+        ),
+        [("unused.field", 2, 12)],
+    ),
+    "p19 b11": (
+        (
+            "struct R { v:i32 }\n"
+            "type Id<L=R>=L; type Start=crate::Id;\n"
+            "pub fn run(x:&crate::Start)->i32{x.v}"
+        ),
+        [],
+    ),
+    "p19 b13": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod m {pub(crate) type Id<L=crate::R>=L;} type Start=crate::m::Id;\n"
+            "pub fn run(x:&crate::Start)->i32{x.v}"
+        ),
+        [],
+    ),
+    "p19 b14": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "type Id<'a,L=R>=L; type Start=crate::Id<'static>;\n"
+            "pub fn run(x:&crate::Start)->i32{x.v}"
+        ),
+        [],
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    list(_UNCONFIRMED_ALIAS_TARGET_CASES.values()),
+    ids=list(_UNCONFIRMED_ALIAS_TARGET_CASES),
+)
+def test_unconfirmed_in_file_alias_target_keeps_the_annotation(
+    source: str, expected: list[Diagnostic]
+) -> None:
+    """A qualified alias target the file owns but does not declare confirms nothing.
+
+    Neither the final segment nor a same-named declaration elsewhere in the file is
+    evidence for the type, so the annotation keeps its own reading; a single-hop
+    re-export, an in-module alias and a concrete struct still reach their field.
+    """
+    assert _diagnostics(source) == expected
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    list(_OWN_ALIAS_PARAMETER_CASES.values()),
+    ids=list(_OWN_ALIAS_PARAMETER_CASES),
+)
+def test_alias_right_hand_side_naming_its_own_parameter_stops_the_chain(
+    source: str, expected: list[Diagnostic]
+) -> None:
+    """`type Id<L = R> = L` names its parameter, not a same-named type of the file.
+
+    The chain stops without substituting a default or argument, while an alias without
+    that parameter still follows a homonym the file declares.
+    """
+    assert _diagnostics(source) == expected
