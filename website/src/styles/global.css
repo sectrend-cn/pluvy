@@ -210,25 +210,9 @@ svg {
   transition: transform 180ms ease;
 }
 
-.button:hover {
-  transform: translateY(-2px);
-}
-
-.button:hover > span {
-  transform: translateX(3px);
-}
-
-.button:active {
-  transform: translateY(0);
-}
-
 .button--primary {
   background: var(--ink);
   color: var(--paper-bright);
-}
-
-.button--primary:hover {
-  background: var(--primary-hover);
 }
 
 .button--acid {
@@ -237,8 +221,35 @@ svg {
   color: var(--night);
 }
 
-.button--acid:hover {
-  background: var(--accent-hover);
+@media (hover: hover) {
+  .button:hover {
+    transform: translateY(-2px);
+  }
+
+  .button:hover > span {
+    transform: translateX(3px);
+  }
+
+  .button--primary:hover {
+    background: var(--primary-hover);
+  }
+
+  .button--acid:hover {
+    background: var(--accent-hover);
+  }
+
+  .text-link:hover::after {
+    transform: translateX(3px);
+  }
+
+  .text-link[href^='http']:hover::after {
+    transform: translate(2px, -2px);
+  }
+}
+
+.button:active {
+  transform: translateY(0) scale(0.98);
+  transition-duration: 80ms;
 }
 
 .legible {
@@ -280,16 +291,8 @@ svg {
   transition: transform 160ms ease;
 }
 
-.text-link:hover::after {
-  transform: translateX(3px);
-}
-
 .text-link[href^='http']::after {
   content: '↗';
-}
-
-.text-link[href^='http']:hover::after {
-  transform: translate(2px, -2px);
 }
 
 @media (max-width: 700px) {
