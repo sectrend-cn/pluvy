@@ -10,6 +10,7 @@ _SKIPPED = frozenset({"attribute_item", "line_comment", "block_comment"})
 _ATTRIBUTE_PATHS = frozenset({"identifier", "scoped_identifier"})
 _COMMENTS = COMMENTS
 _CONDITIONAL = "cfg_attr"
+_CONDITION = "cfg"
 _EMPTY_ANY = "any"
 
 
@@ -65,8 +66,26 @@ def _applied_paths(item: Node) -> tuple[str, ...]:
     return _expanded_paths(item)
 
 
+def _never_enabled(node: Node) -> bool:
+    """Report an item that a ``cfg(any())`` attribute removes from the file.
+
+    ``any()`` with no predicate is the empty disjunction, which is false wherever it is
+    written: an outer attribute applies to every item, while a module also carries the
+    inner attributes its own item list starts with. No other predicate is evaluated.
+    """
+    items = _attribute_items_ahead(node)
+    if node.type == "mod_item":
+        items += _inner_attribute_items(node)
+    return any(_removes_item(item) for item in items)
+
+
+def _removes_item(item: Node) -> bool:
+    """Report one ``cfg`` attribute whose predicate is the empty disjunction."""
+    return _attribute_path(item) == _CONDITION and _never_active(_arguments(item))
+
+
 def _never_active(arguments: Node | None) -> bool:
-    """Report a ``cfg_attr`` predicate that is false without evaluating any cfg.
+    """Report a ``cfg`` or ``cfg_attr`` predicate that is false without evaluating any cfg.
 
     ``any()`` with no predicate is the empty disjunction, which is false. Every other
     predicate stays unevaluated, so the attributes it applies still count.

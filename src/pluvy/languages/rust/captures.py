@@ -2,7 +2,7 @@
 
 from tree_sitter import Node
 
-from pluvy.languages.rust.attributes import _module_attribute_paths
+from pluvy.languages.rust.attributes import _module_attribute_paths, _never_enabled
 from pluvy.languages.rust.bindings import _visible_binding
 from pluvy.languages.rust.imports import COMMENTS, PATHS, ImportValues, _path_text
 from pluvy.languages.rust.patterns import _CONTAINERS as _PATTERN_CONTAINERS
@@ -131,7 +131,8 @@ def _shadowed(invocation: Node, name: str) -> bool:
     Textual scope runs from the definition to the end of the module or block that
     declares it, and a macro declared in an inner module never reaches the module
     around it, so only the containers around the call can shadow it. A ``macro_use``
-    module exports the macros it declares from its own item onward instead.
+    module exports the macros it declares only once the module ends, so a call inside it
+    keeps the order of its own item list.
     """
     point = invocation.start_byte
     current = invocation.parent
@@ -149,10 +150,11 @@ def _shadows(node: Node, point: int, name: str) -> bool:
 
     A ``macro_rules`` item reaches every later node of the container it is written in. A
     ``macro_use`` module exports its macros once it ends, so a call inside it keeps the
-    order its own item list has.
+    order its own item list has. An item a ``cfg(any())`` attribute removes binds no
+    macro name at all.
     """
     if node.type == "macro_definition":
-        return node.start_byte < point and _defined_name(node) == name
+        return not _never_enabled(node) and node.start_byte < point and _defined_name(node) == name
     return node.type == "mod_item" and node.end_byte <= point and _exports_macro(node, name)
 
 
@@ -162,10 +164,13 @@ def _exports_macro(node: Node, name: str) -> bool:
     A ``macro_use`` module exports the macros it declares directly, and the macros of
     each nested module that carries the attribute as well. The nested modules are
     visited with an explicit stack, so deep nesting cannot exhaust the interpreter stack.
+    A module or macro the preprocessor removes exports nothing.
     """
     pending: list[Node] = [node]
     while pending:
         current = pending.pop()
+        if _never_enabled(current):
+            continue
         if current.type == "macro_definition":
             if _defined_name(current) == name:
                 return True

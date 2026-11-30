@@ -3131,3 +3131,225 @@ def test_first_segment_controls_keep_the_module_they_always_named(
 ) -> None:
     """`self::` and `crate::` start where they always did, and an agreeing block alias keeps it."""
     assert _diagnostics(source) == [("unused.field", expected, 16)]
+
+
+_EPRINT_MACRO = "macro_rules! eprintln { ($s:literal,$v:ident=$e:expr) => {{let _=&$v;}}; }"
+_PRINT_MACRO = "macro_rules! print { ($s:literal,$v:ident=$e:expr) => {{let _=&$v;}}; }"
+_EPRINT_CALL = 'pub fn show(p:i32){eprintln!("{p}",p=7);}'
+_EPRINT_PAYLOAD = "macro_rules! eprint { ($fmt:literal, $v:expr) => {{ let _=&$v; }}; }"
+_EPRINT_EMIT = 'pub fn emit(){let p=serde_json::to_string(&2).unwrap(); eprint!("{}",p);}'
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (
+            "mod layer0 {#![cfg(any())] #![macro_use] " + _EPRINT_MACRO + "}\n" + _EPRINT_CALL,
+            [("unused.parameter", 2, 13)],
+        ),
+        (
+            "mod layer0 {#![macro_use]#[cfg(any())] " + _EPRINT_MACRO + "}\n" + _EPRINT_CALL,
+            [("unused.parameter", 2, 13)],
+        ),
+        (
+            "#[cfg(any())]mod layer0 {#![macro_use] " + _EPRINT_MACRO + "}\n" + _EPRINT_CALL,
+            [("unused.parameter", 2, 13)],
+        ),
+        (
+            "#[macro_use] mod layer0 {mod layer1 {#![cfg(any())] #![macro_use] "
+            + _EPRINT_MACRO
+            + "}}\n"
+            + _EPRINT_CALL,
+            [("unused.parameter", 2, 13)],
+        ),
+        (
+            "mod layer0 {#![macro_use]#[cfg(any())] #[macro_use]mod layer1 {"
+            + _EPRINT_MACRO
+            + "}}\n"
+            + _EPRINT_CALL,
+            [("unused.parameter", 2, 13)],
+        ),
+        (
+            "#[cfg(any())] #[macro_use]mod layer0 {" + _EPRINT_MACRO + "}\n" + _EPRINT_CALL,
+            [("unused.parameter", 2, 13)],
+        ),
+        (
+            "#[macro_use] #[cfg(any())]mod layer0 {" + _EPRINT_MACRO + "}\n" + _EPRINT_CALL,
+            [("unused.parameter", 2, 13)],
+        ),
+        (
+            "#[macro_use]mod layer0 {#[cfg(any())] " + _EPRINT_MACRO + "}\n" + _EPRINT_CALL,
+            [("unused.parameter", 2, 13)],
+        ),
+        (
+            "#[macro_use]mod layer0 {#![cfg(any())] " + _EPRINT_MACRO + "}\n" + _EPRINT_CALL,
+            [("unused.parameter", 2, 13)],
+        ),
+        (
+            "mod layer0 {#![cfg(any())] #![macro_use]" + _EPRINT_PAYLOAD + "}\n" + _EPRINT_EMIT,
+            [],
+        ),
+        (
+            "mod layer0 {#![macro_use] #[cfg(any())]" + _EPRINT_PAYLOAD + "}\n" + _EPRINT_EMIT,
+            [],
+        ),
+        (
+            "#[cfg(any())] #[macro_use]mod layer0 {" + _EPRINT_PAYLOAD + "}\n" + _EPRINT_EMIT,
+            [],
+        ),
+    ],
+    ids=["C06", "F01", "F03", "S06", "S07", "C04", "C05", "F02", "F04", "E01", "E02", "E04"],
+)
+def test_cfg_any_disabled_module_exports_no_macro(source: str, expected: list[Diagnostic]) -> None:
+    """`cfg(any())` is the empty disjunction, so the item it marks is removed from the file.
+
+    The attribute can sit on the exporter, on a nested exporter or on the macro itself; the
+    standard macro keeps its own identity, and an `eprint!` payload reaching the output is
+    no longer consumed by a macro of the same name.
+    """
+    assert _diagnostics(source) == expected
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (
+            "#[cfg(any())] #[macro_use] mod layer0 { #[macro_use] mod layer1 { "
+            + _EPRINT_MACRO
+            + " } }\n"
+            + _EPRINT_CALL,
+            [("unused.parameter", 2, 13)],
+        ),
+        (
+            "#[macro_use] mod layer0 { #[cfg(any())] #[macro_use] mod layer1 { "
+            + _EPRINT_MACRO
+            + " } }\n"
+            + _EPRINT_CALL,
+            [("unused.parameter", 2, 13)],
+        ),
+        (
+            "#[macro_use] mod layer0 { #[macro_use] mod layer1 { #![cfg(any())] "
+            + _EPRINT_MACRO
+            + " } }\n"
+            + _EPRINT_CALL,
+            [("unused.parameter", 2, 13)],
+        ),
+        (
+            "#[macro_use] mod layer0 { #![macro_use] #[cfg(any())] macro_rules! println { "
+            "($s:literal,$v:ident=$e:expr) => {{let _=&$v;}}; } }\n"
+            'pub fn show(p:i32){println!("{p}",p=7);}',
+            [("unused.parameter", 2, 13)],
+        ),
+        (
+            "mod layer0 { #![macro_use] #[cfg(any())] "
+            + _EPRINT_MACRO
+            + " "
+            + _PRINT_MACRO
+            + " }\n"
+            + _EPRINT_CALL,
+            [("unused.parameter", 2, 13)],
+        ),
+        (
+            "/// doc\n#[macro_use]\n#[cfg(any())]\nmod layer0 { "
+            + _EPRINT_MACRO
+            + " }\n"
+            + _EPRINT_CALL,
+            [("unused.parameter", 5, 13)],
+        ),
+        (
+            "mod layer0 { #![macro_use] mod layer1 { #![cfg(any())] #![macro_use] "
+            + _EPRINT_MACRO
+            + " } }\n"
+            + _EPRINT_CALL,
+            [("unused.parameter", 2, 13)],
+        ),
+        (
+            "#[macro_use] mod l0 { #[macro_use] mod l1 { #[cfg(any())] #[macro_use] mod l2 { "
+            + _EPRINT_MACRO
+            + " } } }\n"
+            + _EPRINT_CALL,
+            [("unused.parameter", 2, 13)],
+        ),
+        (
+            "#[cfg(any())] #[macro_use] mod off { "
+            + _EPRINT_MACRO
+            + " } #[macro_use] mod on { "
+            + _PRINT_MACRO
+            + " }\n"
+            + _EPRINT_CALL,
+            [("unused.parameter", 2, 13)],
+        ),
+        (
+            "mod layer0 { #![cfg(any())] #![macro_use] "
+            + _EPRINT_MACRO
+            + ' pub fn inner(p:i32){eprintln!("{p}",p=7);} }\n'
+            + _EPRINT_CALL,
+            [("unused.parameter", 2, 13)],
+        ),
+        (
+            "#[cfg(any())] " + _EPRINT_MACRO + "\n" + _EPRINT_CALL,
+            [("unused.parameter", 2, 13)],
+        ),
+        (
+            "mod m { #[cfg(any())] "
+            + _EPRINT_MACRO
+            + ' pub fn inner(p:i32){eprintln!("{p}",p=7);} }\n'
+            + _EPRINT_CALL,
+            [("unused.parameter", 1, 111), ("unused.parameter", 2, 13)],
+        ),
+    ],
+    ids=[
+        "UC01",
+        "UC02",
+        "UC03",
+        "UC04",
+        "UC05a",
+        "UC07",
+        "UC08",
+        "UC09",
+        "UC13",
+        "UC14",
+        "UC15",
+        "UC16",
+    ],
+)
+def test_nested_exporter_and_macro_attributes_are_removed_together(
+    source: str, expected: list[Diagnostic]
+) -> None:
+    """A disabled nested exporter, macro or block keeps its own text order.
+
+    The preprocessor removes the disabled item wherever it sits, while a call inside a
+    removed module still sees the macro written ahead of it as plain text.
+    """
+    assert _diagnostics(source) == expected
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (
+            "mod layer0 {#![macro_use]" + _EPRINT_PAYLOAD + "}\n" + _EPRINT_EMIT,
+            [("type.broad", 2, 21)],
+        ),
+        (
+            "mod layer0 {#![macro_use]#[cfg(all())] " + _EPRINT_MACRO + "}\n" + _EPRINT_CALL,
+            [],
+        ),
+        (
+            "mod layer0 { #![macro_use] "
+            + _EPRINT_MACRO
+            + " #[cfg(any())] "
+            + _PRINT_MACRO
+            + " }\n"
+            + _EPRINT_CALL,
+            [],
+        ),
+        (_EPRINT_MACRO + "\n" + _EPRINT_CALL, []),
+    ],
+    ids=["E03", "F05", "UC05b", "UC17"],
+)
+def test_active_exporters_keep_consuming_the_payload(
+    source: str, expected: list[Diagnostic]
+) -> None:
+    """An active exporter, `all()` and a text-scope macro ahead of the call still shadow it."""
+    assert _diagnostics(source) == expected
