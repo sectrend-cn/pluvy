@@ -32,6 +32,7 @@ from pluvy.languages.rust.modules import (
     ModuleUses,
     _module_reachable,
     _module_rooted,
+    _module_scopes,
     _module_uses,
     _path_target,
     _target,
@@ -1091,29 +1092,6 @@ def _declared_alias(declaration: Node, name: str, evidence: ImportEvidence) -> N
         if target is not None:
             return target
     return None
-
-
-def _module_scopes(node: Node) -> tuple[Node, ...]:
-    """Collect the item lists that can declare a visible name, innermost first.
-
-    A Rust module does not inherit the names of the module that declares it, so the walk
-    ends at the innermost module boundary. A block keeps looking outward.
-    """
-    scopes: list[Node] = []
-    current: Node | None = node
-    while current is not None:
-        if current.type in {"block", "source_file"}:
-            scopes.append(current)
-        elif current.type == "declaration_list" and _module_body(current):
-            scopes.append(current)
-            return tuple(scopes)
-        current = current.parent
-    return tuple(scopes)
-
-
-def _module_body(node: Node) -> bool:
-    """Report the item list an inline module declares its own scope with."""
-    return node.parent is not None and node.parent.type == "mod_item"
 
 
 def _path_value(node: Node) -> Node | None:

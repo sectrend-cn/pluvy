@@ -4,7 +4,8 @@ from dataclasses import dataclass
 
 from tree_sitter import Node
 
-from pluvy.languages.rust.imports import MODULES, PATHS, _expand_use
+from pluvy.languages.rust.attributes import _never_enabled
+from pluvy.languages.rust.imports import MODULES, PATHS, UseEntry, _expand_use
 from pluvy.parsing.treesitter import field, node_text, walk
 
 _ITEMS = frozenset(
@@ -22,6 +23,8 @@ _ITEMS = frozenset(
 )
 _MODULE_OWNERS = frozenset({"mod_item", "impl_item", "trait_item"})
 _TYPE_ITEMS = frozenset({"struct_item", "enum_item", "union_item", "trait_item", "type_item"})
+_METHOD_OWNERS = frozenset({"impl_item", "trait_item"})
+_ABSOLUTE = ""
 
 
 @dataclass(frozen=True)
@@ -30,6 +33,19 @@ class ModuleUses:
 
     unresolved: frozenset[str]
     external: bool
+
+
+@dataclass(frozen=True)
+class _ItemBinding:
+    """The module one item list binds under a name, and whether it binds it at all.
+
+    A block item list or an inline module can bind a name without the file declaring a
+    module for it, so binding and resolution stay separate: a bound name ends the outward
+    search even when no module answers for it.
+    """
+
+    module: Node | None
+    bound: bool
 
 
 def _module_reachable(node: Node, uses: ModuleUses) -> bool:
@@ -148,81 +164,83 @@ def _path_container(node: Node, segments: tuple[str, ...]) -> Node | None:
 def _path_start(node: Node, segments: tuple[str, ...]) -> tuple[Node | None, int]:
     """Resolve the container a path's first segment names, and the segments it accounts for.
 
-    ``crate``, ``self`` and ``super`` keep their own meaning. Any other first segment names
-    a module in the item lists the use site can see, so a block-local module or a use alias
-    answers ahead of the module that encloses the path; when neither declares it, the
-    enclosing module is searched by that segment as before.
+    ``crate``, ``self`` and ``super`` keep their own meaning. A leading ``::`` can only name
+    an external crate, and a type parameter visible at the use site is not a module at all,
+    so neither enters the item list search. Any other first segment names a module in the
+    item lists the use site can see, so a block-local module or a use alias answers ahead of
+    the module that encloses the path.
     """
     keyword = segments[0]
     if keyword in MODULES:
         return _start_container(node, keyword), 1
-    module = _use_site_module(node, keyword)
-    if module is not None:
-        return module, 1
-    return _start_container(node, keyword), 0
+    if keyword == _ABSOLUTE or _visible_type_parameter(node, keyword):
+        return None, 1
+    return _use_site_module(node, keyword).module, 1
 
 
-def _use_site_module(node: Node, name: str) -> Node | None:
+def _use_site_module(node: Node, name: str) -> _ItemBinding:
     """Resolve a plain first segment to the module the path's own item lists name.
 
     A block item list, an inline module body and the file each bind the names their items
     use, and a module does not inherit the names of the module that declares it, so the
-    innermost item list that declares the name decides it.
+    innermost item list that binds the name decides it.
     """
-    current: Node | None = node
-    while current is not None:
-        if current.type == "block":
-            found = _item_module(current, name)
-            if found is not None:
-                return found
-        elif current.type == "source_file":
-            return _item_module(current, name)
-        elif current.type == "declaration_list" and _module_body(current):
-            return _item_module(current, name)
-        current = current.parent
-    return None
+    for scope in _module_scopes(node):
+        binding = _item_module(scope, name)
+        if binding.bound:
+            return binding
+    return _ItemBinding(None, False)
 
 
-def _item_module(scope: Node, name: str) -> Node | None:
+def _item_module(scope: Node, name: str) -> _ItemBinding:
     """Find the module one item list binds under a name.
 
     A nested module declares the name itself, while a use declaration binds it to a module
     the file declares, including the ``use path as name`` and ``use path::{self as name}``
-    forms.
+    forms. A disabled item binds nothing, and the first active binding decides the name even
+    when the file declares no module for it.
     """
     declared = next(
         (
             child
             for child in scope.named_children
-            if child.type == "mod_item" and _named(child, name)
+            if child.type == "mod_item" and not _never_enabled(child) and _named(child, name)
         ),
         None,
     )
     if declared is not None:
-        return declared
+        return _ItemBinding(declared, True)
     for child in scope.named_children:
-        if child.type != "use_declaration":
+        if child.type != "use_declaration" or _never_enabled(child):
             continue
-        module = _use_module(child, name)
-        if module is not None:
-            return module
-    return None
+        entries = _bound_entries(child, name)
+        if entries:
+            return _ItemBinding(_use_module(child, entries), True)
+    return _ItemBinding(None, False)
 
 
-def _use_module(declaration: Node, name: str) -> Node | None:
-    """Resolve one binding of a use declaration to the in-file module it names.
-
-    One final segment can name a module and a value item of the same name, so every target
-    is inspected and only the item a module owns answers.
-    """
+def _bound_entries(declaration: Node, name: str) -> tuple[UseEntry, ...]:
+    """Collect the entries of a use declaration that bind one name, excluding globs."""
     argument = field(declaration, "argument")
     if argument is None:
-        return None
-    for entry in _expand_use(argument):
-        if entry.wildcard or entry.name != name:
-            continue
+        return ()
+    return tuple(
+        entry for entry in _expand_use(argument) if not entry.wildcard and entry.name == name
+    )
+
+
+def _use_module(declaration: Node, entries: tuple[UseEntry, ...]) -> Node | None:
+    """Resolve the in-file module one use declaration's bindings name, if any is one.
+
+    One final segment can name a module and a value item of the same name, so every target
+    is inspected and only the item a module owns answers. A bare ``crate``, ``self`` or
+    ``super`` names a whole module scope instead of an item inside one.
+    """
+    for entry in entries:
         segments = tuple(entry.module.split("::"))
-        if not segments or segments[0] not in MODULES:
+        if len(segments) == 1 and segments[0] in MODULES:
+            return _start_container(declaration, segments[0])
+        if segments[0] not in MODULES:
             continue
         module = _module_owner(_targets(declaration, segments))
         if module is not None:
@@ -239,9 +257,73 @@ def _module_owner(targets: tuple[Node, ...]) -> Node | None:
     return None
 
 
+def _module_scopes(node: Node) -> tuple[Node, ...]:
+    """Collect the item lists that can declare a visible name, innermost first.
+
+    A Rust module does not inherit the names of the module that declares it, so the walk
+    ends at the innermost module boundary. A block keeps looking outward.
+    """
+    scopes: list[Node] = []
+    current: Node | None = node
+    while current is not None:
+        if current.type in {"block", "source_file"}:
+            scopes.append(current)
+        elif current.type == "declaration_list" and _module_body(current):
+            scopes.append(current)
+            return tuple(scopes)
+        current = current.parent
+    return tuple(scopes)
+
+
 def _module_body(node: Node) -> bool:
     """Report the item list an inline module declares its own scope with."""
     return node.parent is not None and node.parent.type == "mod_item"
+
+
+def _visible_type_parameter(node: Node, name: str) -> bool:
+    """Report whether a name is a type parameter visible where the path is written.
+
+    A function's own parameters are visible in its signature and body but a nested
+    function declares its own, while a method also sees the parameters of the impl or trait
+    that declares it. A struct, enum, union, type alias, impl or trait body sees only its
+    own parameters, and a module boundary hides everything the enclosing item declared.
+    """
+    current = node.parent
+    while current is not None:
+        if current.type == "function_item":
+            if _declares_type_parameter(current, name):
+                return True
+            if not _method_owner(current):
+                return False
+        elif current.type in _TYPE_ITEMS | {"impl_item"}:
+            return _declares_type_parameter(current, name)
+        elif current.type in {"mod_item", "source_file"}:
+            return False
+        current = current.parent
+    return False
+
+
+def _method_owner(node: Node) -> bool:
+    """Report a function declared directly in an impl or trait body."""
+    declarations = node.parent
+    owner = declarations.parent if declarations is not None else None
+    return (
+        declarations is not None
+        and declarations.type == "declaration_list"
+        and owner is not None
+        and owner.type in _METHOD_OWNERS
+    )
+
+
+def _declares_type_parameter(item: Node, name: str) -> bool:
+    """Report an item whose own type parameters declare a name."""
+    parameters = field(item, "type_parameters")
+    if parameters is None:
+        return False
+    return any(
+        child.type == "type_parameter" and _named(child, name)
+        for child in parameters.named_children
+    )
 
 
 def _descend(container: Node | None, name: str) -> Node | None:
@@ -273,10 +355,16 @@ def _parent_container(container: Node) -> Node | None:
 
 
 def _segments(node: Node) -> tuple[str, ...]:
-    """Spell a path as its root-to-leaf segment texts."""
+    """Spell a path as its root-to-leaf segment texts.
+
+    A path written with a leading ``::`` has no inner path node, so its first segment stays
+    unnamed and marks the path as starting outside the file.
+    """
     path, name = field(node, "path"), field(node, "name")
     if name is None:
         return ()
+    if path is None and node.type in PATHS:
+        return (_ABSOLUTE, node_text(name))
     prefix = _segments(path) if path is not None and path.type in PATHS else ()
     if path is not None and path.type not in PATHS:
         prefix = (node_text(path),)

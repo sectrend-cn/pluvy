@@ -284,8 +284,8 @@ def test_type_item_shadowing_keeps_its_own_member(source: str, expected: list[Di
 
 def test_type_alias_lookup_stops_at_an_inline_module_boundary() -> None:
     """A module body is the last scope a type alias lookup inspects; a block looks outward."""
+    from pluvy.languages.rust.modules import _module_scopes
     from pluvy.languages.rust.plugin import RustLanguage
-    from pluvy.languages.rust.semantic_syntax import _module_scopes
     from pluvy.parsing.treesitter import node_text, walk
 
     content = (
@@ -3394,4 +3394,707 @@ def test_active_exporters_keep_consuming_the_payload(
     source: str, expected: list[Diagnostic]
 ) -> None:
     """An active exporter, `all()` and a text-scope macro ahead of the call still shadow it."""
+    assert _diagnostics(source) == expected
+
+
+_DISABLED_BINDING_CASES: dict[str, tuple[str, list[Diagnostic]]] = {
+    "III-off-use": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod a {pub(crate) type Pick=crate::L;}\n"
+            "mod b {pub(crate) type Pick=crate::R;}\n"
+            "pub fn run(){#[cfg(any())]use crate::b as a;let _=|x:&a::Pick|x.v;}"
+        ),
+        [("unused.field", 2, 12)],
+    ),
+    "III-off-mod": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod a {pub(crate) type Pick=crate::L;}\n"
+            "pub fn run(){#[cfg(any())]mod a {pub(crate) type Pick=crate::R;}let"
+            " _=|x:&a::Pick|x.v;}"
+        ),
+        [("unused.field", 2, 12)],
+    ),
+    "III-off-inner-mod": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod a {pub(crate) type Pick=crate::L;}\n"
+            "pub fn run(){mod a {#![cfg(any())] pub(crate) type Pick=crate::R;}let"
+            " _=|x:&a::Pick|x.v;}"
+        ),
+        [("unused.field", 2, 12)],
+    ),
+    "III-disabled-root-use": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod b{pub(crate) type Pick=crate::L;} mod c{pub(crate) type Pick=crate::R;}"
+            " #[cfg(any())]use crate::b as a;use crate::c as a;pub fn run(){let"
+            " _=|x:&a::Pick|x.v;}"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "III-off-then-live": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod a {pub(crate) type Pick=crate::L;}\n"
+            "mod b {pub(crate) type Pick=crate::R;}\n"
+            "pub fn run(){#[cfg(any())]use crate::a as a;use crate::b as a;let"
+            " _=|x:&a::Pick|x.v;}"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "III-off-mod-live-use": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod a {pub(crate) type Pick=crate::L;}\n"
+            "mod b {pub(crate) type Pick=crate::R;}\n"
+            "pub fn run(){#[cfg(any())]mod a {pub(crate) type Pick=crate::L;}use crate::b"
+            " as a;let _=|x:&a::Pick|x.v;}"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "p19 c01": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod a {pub(crate) type Pick=crate::L;}\n"
+            "mod b {pub(crate) type Pick=crate::R;}\n"
+            "pub fn run(){#[cfg(any())]use crate::b as a;let _=|x:&a::Pick|x.v;}"
+        ),
+        [("unused.field", 2, 12)],
+    ),
+    "p19 c02": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod a {pub(crate) type Pick=crate::L;}\n"
+            "pub fn run(){#[cfg(any())]mod a {pub(crate) type Pick=crate::R;}let"
+            " _=|x:&a::Pick|x.v;}"
+        ),
+        [("unused.field", 2, 12)],
+    ),
+    "p19 c03": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod a {pub(crate) type Pick=crate::L;}\n"
+            "pub fn run(){mod a {#![cfg(any())] pub(crate) type Pick=crate::R;}let"
+            " _=|x:&a::Pick|x.v;}"
+        ),
+        [("unused.field", 2, 12)],
+    ),
+    "p19 c04": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod b{pub(crate) type Pick=crate::L;} mod c{pub(crate) type Pick=crate::R;}"
+            " #[cfg(any())]use crate::b as a;use crate::c as a;pub fn run(){let"
+            " _=|x:&a::Pick|x.v;}"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "p19 c05": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod a {pub(crate) type Pick=crate::L;}\n"
+            "mod b {pub(crate) type Pick=crate::R;}\n"
+            "pub fn run(){#[cfg(any())]use crate::a as a;use crate::b as a;let"
+            " _=|x:&a::Pick|x.v;}"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "p19 c06": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod a {pub(crate) type Pick=crate::L;}\n"
+            "mod b {pub(crate) type Pick=crate::R;}\n"
+            "pub fn run(){use crate::b as a;#[cfg(any())]use crate::a as a;let"
+            " _=|x:&a::Pick|x.v;}"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "p19 c07": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod b {pub(crate) type Pick=crate::R;}\n"
+            "pub fn run(){#[cfg(any())]mod a {pub(crate) type Pick=crate::L;}use crate::b"
+            " as a;let _=|x:&a::Pick|x.v;}"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "p19 c08": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod b {pub(crate) type Pick=crate::R;}\n"
+            "pub fn run(){use crate::b as a;#[cfg(any())]mod a {pub(crate) type"
+            " Pick=crate::L;}let _=|x:&a::Pick|x.v;}"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "p19 c09": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod a {pub(crate) type Pick=crate::L;}\n"
+            "mod b {pub(crate) type Pick=crate::R;}\n"
+            "pub fn run(){mod a {pub(crate) type Pick=crate::L;}#[cfg(any())]use crate::b"
+            " as a;let _=|x:&a::Pick|x.v;}"
+        ),
+        [("unused.field", 2, 12)],
+    ),
+    "p19 c10": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod a {pub(crate) type Pick=crate::L;}\n"
+            "mod b {pub(crate) type Pick=crate::R;}\n"
+            "pub fn run(){#[cfg(any())]use crate::b as a;#[cfg(any())]use crate::b as"
+            " a;let _=|x:&a::Pick|x.v;}"
+        ),
+        [("unused.field", 2, 12)],
+    ),
+    "p19 c11": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod a {pub(crate) type Pick=crate::L;}\n"
+            "mod b {pub(crate) type Pick=crate::R;}\n"
+            "mod o {#[cfg(any())] use super::b as a; use super::a; pub(crate) fn f(){let"
+            " _=|x:&a::Pick|x.v;}}\n"
+        ),
+        [("unused.field", 2, 12)],
+    ),
+    "p19 c12": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod a {pub(crate) type Pick=crate::L;}\n"
+            "mod b {pub(crate) type Pick=crate::R;}\n"
+            "pub fn run(){\n"
+            "/// doc\n"
+            "#[cfg(any())]\n"
+            "use crate::b as a;\n"
+            "let _=|x:&a::Pick|x.v;}"
+        ),
+        [("unused.field", 2, 12)],
+    ),
+    "p19 c13": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod a {pub(crate) type Pick=crate::L;}\n"
+            "mod b {pub(crate) type Pick=crate::R;}\n"
+            "pub fn run(){#[cfg(any())]use crate::R as a;let _=|x:&a::Pick|x.v;}"
+        ),
+        [("unused.field", 2, 12)],
+    ),
+}
+
+
+_BOUND_FIRST_SEGMENT_CASES: dict[str, tuple[str, list[Diagnostic]]] = {
+    "III-crate-root-alias": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "type Pick=R;mod b{pub(crate) type Pick=crate::L;} use crate::b as a; pub fn"
+            " run(){use crate as a;let _=|x:&a::Pick|x.v;}"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "III-unresolved-inner-binding": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod b{pub(crate) type Pick=crate::L;} use crate::b as a; pub mod c{pub(crate)"
+            " type Pick=crate::R;} mod p{pub use crate::c as hop;}\n"
+            "pub fn run(){use crate::p::hop as a;let _=|x:&a::Pick|x.v;}"
+        ),
+        [],
+    ),
+    "III-reexport": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod a {pub(crate) type Pick=crate::L;}\n"
+            "pub mod b {pub(crate) type Pick=crate::R;} mod p{pub use crate::b as hop;}\n"
+            "pub fn run(){use crate::p::hop as a;let _=|x:&a::Pick|x.v;}"
+        ),
+        [],
+    ),
+    "III-relative-shadows-outer-binding": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod b{pub(crate) type Pick=crate::L;} use crate::b as a; mod c{pub(crate)"
+            " type Pick=crate::R;}\n"
+            "pub fn run(){use c as a;let _=|x:&a::Pick|x.v;}"
+        ),
+        [],
+    ),
+    "III-relative-use": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod a {pub(crate) type Pick=crate::L;}\n"
+            "mod b {pub(crate) type Pick=crate::R;}\n"
+            "pub fn run(){use b as a;let _=|x:&a::Pick|x.v;}"
+        ),
+        [],
+    ),
+    "p18 B08": (
+        (
+            "struct Left { n: i32 }\n"
+            "struct Right { n: i32 }\n"
+            "mod a { pub(crate) type Pick = crate::Left; }\n"
+            "mod b { pub(crate) type Pick = crate::Right; }\n"
+            "mod r { pub(crate) use crate::b as a; }\n"
+            "pub fn f() { use crate::r::a; let _ = |x: &a::Pick| x.n; }"
+        ),
+        [],
+    ),
+    "p19 d01": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "type Pick=R;mod b{pub(crate) type Pick=crate::L;} use crate::b as a; pub fn"
+            " run(){use crate as a;let _=|x:&a::Pick|x.v;}"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "p19 d02": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "type Pick=R; mod a {pub(crate) type Pick=crate::L;} pub fn run(){use crate as"
+            " a;let _=|x:&a::Pick|x.v;}"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "p19 d03": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "type Pick=crate::L; mod a {pub(crate) type Pick=crate::R;} mod o{ pub fn"
+            " f(){use crate as a;let _=|x:&a::Pick|x.v;}}\n"
+        ),
+        [("unused.field", 2, 12)],
+    ),
+    "p19 d04": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "type Pick=crate::L; mod a {pub(crate) type Pick=crate::R;} mod o { use crate"
+            " as a; pub(crate) fn f(){let _=|x:&a::Pick|x.v;} }\n"
+        ),
+        [("unused.field", 2, 12)],
+    ),
+    "p19 d05": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod b {pub(crate) type Pick=crate::R;}\n"
+            "mod o { mod a {pub(crate) type Pick=crate::L;} pub fn f(){use crate::b as"
+            " a;let _=|x:&a::Pick|x.v;} }\n"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "p19 d06": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod a {pub(crate) type Pick=crate::L;}\n"
+            "pub mod b {pub(crate) type Pick=crate::R;} mod p{pub use crate::b as hop;}\n"
+            "pub fn run(){use crate::p::hop as a;let _=|x:&a::Pick|x.v;}"
+        ),
+        [],
+    ),
+    "p19 d08": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod a {pub(crate) type Pick=crate::L;}\n"
+            "mod b {pub(crate) type Pick=crate::R;}\n"
+            "pub fn run(){use b as a;let _=|x:&a::Pick|x.v;}"
+        ),
+        [],
+    ),
+    "p19 d09": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod a {pub(crate) type Pick=crate::L;}\n"
+            "mod b {pub(crate) type Pick=crate::R;}\n"
+            "mod c{pub(crate) type Pick=crate::L;}\n"
+            "pub fn run(){use b as a;{use crate::c as a;let _=|x:&a::Pick|x.v;}}"
+        ),
+        [("unused.field", 2, 12)],
+    ),
+    "p19 d10": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod a {pub(crate) type Pick=crate::L;}\n"
+            "mod b {pub(crate) type Pick=crate::R;}\n"
+            "mod c{pub(crate) type Pick=crate::L;}\n"
+            "pub fn run(){use crate::c as a;{use b as a;let _=|x:&a::Pick|x.v;}}"
+        ),
+        [],
+    ),
+    "p19 d11": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "type Pick=R;mod b{pub(crate) type Pick=crate::L;} pub fn run(){use crate::b"
+            " as a;{use crate as a;let _=|x:&a::Pick|x.v;}}"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "p19 d12": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "type Pick=R;mod b{pub(crate) type Pick=crate::L;} pub fn"
+            " run(){#[cfg(any())]use crate::b as a;use crate as a;let _=|x:&a::Pick|x.v;}"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "p19 d13": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "type Pick=R;mod b{pub(crate) type Pick=crate::L;} pub fn run(){use"
+            " crate::{self as a};let _=|x:&a::Pick|x.v;}"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "p19 d14": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod a {pub(crate) type Pick=crate::L;}\n"
+            "mod b {pub(crate) type Pick=crate::R;}\n"
+            "mod o { use super::b as a; pub(crate) fn f(){let _=|x:&a::Pick|x.v;} }\n"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "p19 d15": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod o { mod a {pub(crate) type Pick=crate::L;} mod b {pub(crate) type"
+            " Pick=crate::R;} pub(crate) fn f(){ use b as a; let _=|x:&a::Pick|x.v; } }\n"
+        ),
+        [],
+    ),
+}
+
+
+_TYPE_PARAMETER_FIRST_SEGMENT_CASES: dict[str, tuple[str, list[Diagnostic]]] = {
+    "III-generic-shadow": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod b{pub(crate) type Pick=crate::L;} use crate::b as A; pub trait T{type"
+            " Pick;}\n"
+            "pub fn run<A:T<Pick=R>>(x:&A::Pick)->i32{x.v}"
+        ),
+        [],
+    ),
+    "p19 e01": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod b{pub(crate) type Pick=crate::L;} use crate::b as A; pub trait T{type"
+            " Pick;}\n"
+            "pub fn run<A:T<Pick=R>>(x:&A::Pick)->i32{x.v}"
+        ),
+        [],
+    ),
+    "p19 e03": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod b{pub(crate) type Pick=crate::L;} use crate::b as A; pub trait T{type"
+            " Pick;} pub struct S<A>(A);\n"
+            "impl<A:T<Pick=R>> S<A>{pub fn g(x:&A::Pick)->i32{x.v}}"
+        ),
+        [],
+    ),
+    "p19 e04": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod b{pub(crate) type Pick=crate::L;} use crate::b as A; pub trait T{type"
+            " Pick;}\n"
+            "pub fn run<A:T<Pick=R>>(){let _=|x:&A::Pick|x.v;}"
+        ),
+        [],
+    ),
+    "p19 e05": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod b{pub(crate) type Pick=crate::L;} use crate::b as A; pub trait T{type"
+            " Pick;}\n"
+            "pub trait Tr<A:T<Pick=R>>{fn d(x:&A::Pick)->i32{x.v}}"
+        ),
+        [],
+    ),
+    "p19 e06": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod b{pub(crate) type Pick=crate::L;} use crate::b as A; pub trait T{type"
+            " Pick;}\n"
+            "pub fn outer<A:T<Pick=R>>(){fn inner<A:T<Pick=R>>(x:&A::Pick)->i32{x.v}}"
+        ),
+        [("unused.function", 4, 32)],
+    ),
+    "p19 e07": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod a {pub(crate) type Pick=crate::L;}\n"
+            "mod b {pub(crate) type Pick=crate::R;}\n"
+            "pub fn run<'a>(x:&'a a::Pick)->i32{x.v}"
+        ),
+        [("unused.field", 2, 12)],
+    ),
+    "p19 e08": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod a {pub(crate) type Pick=crate::L;}\n"
+            "mod b {pub(crate) type Pick=crate::R;}\n"
+            "pub fn run<const a:usize>(x:&a::Pick)->i32{x.v}"
+        ),
+        [("unused.field", 2, 12)],
+    ),
+    "p19 e09": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod b{pub(crate) type Pick=crate::L;} use crate::b as A; pub trait T{type"
+            " Pick;}\n"
+            "pub fn run<A>(x:&A::Pick)->i32 where A:T<Pick=R> {x.v}"
+        ),
+        [],
+    ),
+    "p19 e10": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod b{pub(crate) type Pick=crate::L;} use crate::b as A; pub trait T{type"
+            " Pick;}\n"
+            "pub fn n(x:&A::Pick)->i32{x.v}"
+        ),
+        [("unused.field", 2, 12)],
+    ),
+    "p19 e10b": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod b{pub(crate) type Pick=crate::L;} use crate::b as A; pub trait T{type"
+            " Pick;}\n"
+            "pub fn m<A:T<Pick=R>>(_x:&A::Pick){} pub fn n(x:&A::Pick)->i32{x.v}"
+        ),
+        [("unused.field", 2, 12)],
+    ),
+    "p19 e11": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod b{pub(crate) type Pick=crate::L;} pub trait T{type Pick;} pub struct"
+            " S<A:T<Pick=R>>{p:A::Pick}\n"
+            "impl<A:T<Pick=R>> S<A>{pub fn g(&self)->i32{self.p.v}}"
+        ),
+        [],
+    ),
+    "p19 e12": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod b{pub(crate) type Pick=crate::L;} use crate::b as A; pub trait T{type"
+            " Pick;} pub trait U{}\n"
+            "pub fn run<A:T<Pick=R>+U>(x:&A::Pick)->i32{x.v}"
+        ),
+        [],
+    ),
+}
+
+
+_ABSOLUTE_FIRST_SEGMENT_CASES: dict[str, tuple[str, list[Diagnostic]]] = {
+    "III-absolute-extern-self": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "extern crate self as api; pub mod actual {pub(crate) type Pick=crate::R;} mod"
+            " shim{pub mod actual{pub(crate) type Pick=crate::L;}}\n"
+            "pub fn run(){use crate::shim as api; let _=|x:&::api::actual::Pick|x.v;}"
+        ),
+        [],
+    ),
+    "p19 f01": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "extern crate self as api; pub mod actual {pub(crate) type Pick=crate::R;} mod"
+            " shim{pub mod actual{pub(crate) type Pick=crate::L;}}\n"
+            "pub fn run(){use crate::shim as api; let _=|x:&::api::actual::Pick|x.v;}"
+        ),
+        [],
+    ),
+    "p19 f02": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "extern crate self as api; pub mod actual {pub(crate) type Pick=crate::R;} mod"
+            " shim{pub mod actual{pub(crate) type Pick=crate::L;}}\n"
+            "pub fn run(){use crate::shim as api; let _=|x:&api::actual::Pick|x.v;}"
+        ),
+        [("unused.field", 2, 12)],
+    ),
+    "p19 f04": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "extern crate self as api; pub mod actual {pub(crate) type Pick=crate::R;}\n"
+            "pub fn run(){mod api{pub mod actual{pub(crate) type Pick=crate::L;}} let"
+            " _=|x:&::api::actual::Pick|x.v;}"
+        ),
+        [],
+    ),
+    "p19 f05": (
+        (
+            "extern crate self as api; pub mod actual { pub fn f() -> i32 { 1 } }\n"
+            "mod shim{pub mod actual{pub fn f(){}}}\n"
+            "pub fn run(){use crate::shim as api; ::api::actual::f();}"
+        ),
+        [],
+    ),
+    "p19 f06": (
+        (
+            "extern crate self as api; pub mod actual { pub fn f() -> i32 { 1 } }\n"
+            "mod shim{pub mod actual{pub fn f(){}}}\n"
+            "pub fn run(){use crate::shim as api; api::actual::f();}"
+        ),
+        [],
+    ),
+    "p19 f07": (
+        (
+            "struct String { n: i32 }\n"
+            "type Pick = ::std::string::String;\n"
+            "pub fn read(x: &Pick) -> usize { x.len() }\n"
+            "pub fn mk() -> String { String { n: 1 } }"
+        ),
+        [("unused.field", 1, 17)],
+    ),
+    "p19 f08": (
+        (
+            "struct String { n: i32 }\n"
+            "pub fn read(x: &::std::string::String) -> usize { x.len() }\n"
+            "pub fn mk() -> String { String { n: 1 } }"
+        ),
+        [("unused.field", 1, 17)],
+    ),
+    "p19 f09": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "extern crate self as api; pub mod actual {pub(crate) type Pick=crate::R;} mod"
+            " shim{pub mod actual{pub(crate) type Pick=crate::L;}}\n"
+            "pub fn run(){use crate::shim as api; {let _=|x:&::api::actual::Pick|x.v;}}"
+        ),
+        [],
+    ),
+    "p19 f10": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "type Start=::std::string::String;\n"
+            "pub fn run(x:&crate::Start)->usize{x.len()}"
+        ),
+        [("unused.field", 1, 12), ("unused.field", 2, 12)],
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    list(_DISABLED_BINDING_CASES.values()),
+    ids=list(_DISABLED_BINDING_CASES),
+)
+def test_disabled_item_binding_never_names_the_first_segment(
+    source: str, expected: list[Diagnostic]
+) -> None:
+    """A `cfg(any())` item binds nothing, so it never answers for a plain first segment.
+
+    The item list keeps searching outward for the module that does bind the name, and
+    among the active candidates a nested module still answers before a use declaration.
+    """
+    assert _diagnostics(source) == expected
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    list(_BOUND_FIRST_SEGMENT_CASES.values()),
+    ids=list(_BOUND_FIRST_SEGMENT_CASES),
+)
+def test_bound_first_segment_ends_the_outward_module_search(
+    source: str, expected: list[Diagnostic]
+) -> None:
+    """A bound name decides the first segment even when the file declares no module for it.
+
+    `use crate as name` names the file root, `use crate::{self as name}` names the same
+    root, and a relative or re-exported target keeps the annotation unresolved instead of
+    reaching the same-named module of an outer scope. The unresolved rows assert the
+    approved stop: resolving them would need multi-hop re-exports or relative `use` paths,
+    and the Rust-correct `unused.field (1,12)` would be an equally accepted value.
+    """
+    assert _diagnostics(source) == expected
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    list(_TYPE_PARAMETER_FIRST_SEGMENT_CASES.values()),
+    ids=list(_TYPE_PARAMETER_FIRST_SEGMENT_CASES),
+)
+def test_visible_type_parameter_is_not_a_module_first_segment(
+    source: str, expected: list[Diagnostic]
+) -> None:
+    """A type parameter visible at the use site stops the lookup before any module.
+
+    A function's parameters also cover its body and a method sees the impl or trait
+    parameters, while a lifetime or const parameter declares no type name and a sibling
+    function still reaches the module alias written at the file root.
+    """
+    assert _diagnostics(source) == expected
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    list(_ABSOLUTE_FIRST_SEGMENT_CASES.values()),
+    ids=list(_ABSOLUTE_FIRST_SEGMENT_CASES),
+)
+def test_absolute_first_segment_leaves_the_file_before_any_lookup(
+    source: str, expected: list[Diagnostic]
+) -> None:
+    """A leading `::` names an external crate, so no block or module binding answers it.
+
+    The relative control still follows the block alias, and a local struct of the same
+    name keeps its own unused field because the absolute path never reaches it. The
+    external rows assert the approved stop; the Rust-correct value would be an equally
+    accepted alternative.
+    """
     assert _diagnostics(source) == expected
