@@ -2728,8 +2728,8 @@ def test_alias_chain_of_thousands_of_hops_ends_at_its_concrete_type(
 ) -> None:
     """A mixed alias chain is walked iteratively, so neither its length nor its shape fails.
 
-    A18 and S05 are the Rust Reference's own 1040-hop example; UD06 is the 1000-hop form
-    of this round, and the shorter chains keep their evidence.
+    A18 and S05 are the E2 reviewer's 1040-hop fixtures; UD06 is the 1000-hop form of
+    this round, and the shorter chains keep their evidence.
     """
     source = (
         prefix
