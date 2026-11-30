@@ -1235,8 +1235,7 @@ def _declared_outer(node: Node, annotation: Node) -> bool:
 
 def _declared_type(root: Node, name: str) -> bool:
     declared = name.rsplit("::", 1)[-1]
-    owners = _CLASSES | {"type_item"}
-    return any(child.type in owners and _named_item(child, declared) for child in walk(root))
+    return any(_type_namespace(child) and _named_item(child, declared) for child in walk(root))
 
 
 def _scoped_aliases(
