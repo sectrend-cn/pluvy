@@ -88,11 +88,8 @@ def _path_target(node: Node) -> Node | None:
     return _target(node, segments)
 
 
-def _type_item_target(path: Node) -> Node | None:
-    """Resolve a type path to the type declaration the module it names declares."""
-    scope = _type_path_scope(path)
-    if scope is None:
-        return None
+def _type_item_target(path: Node, scope: Node) -> Node | None:
+    """Resolve a type path to the type declaration the item list it names declares."""
     return next(
         (item for item in _items(scope, _segments(path)[-1]) if item.type in _TYPE_ITEMS), None
     )
@@ -102,26 +99,17 @@ def _type_path_scope(path: Node) -> Node | None:
     """Resolve the item list one type path names a declaration in.
 
     ``crate`` starts at the file, ``super`` at the module around the path and ``self`` at
-    the module that contains it; any other first segment names a module that the current
-    module declares. A path outside those inline modules reaches no in-file declaration.
+    the module that contains it; any other first segment names a module in the item lists
+    visible at the path, or a module the enclosing module declares. A path outside those
+    inline modules reaches no in-file declaration.
     """
     segments = _segments(path)
     if len(segments) < 2:
         return None
-    container = _type_container(path, segments)
+    container = _path_container(path, segments)
     if container is None:
         return None
     return field(container, "body") or container
-
-
-def _type_container(path: Node, segments: tuple[str, ...]) -> Node | None:
-    """Resolve the module one type path reaches before its final segment."""
-    container, first = _path_start(path, segments)
-    for name in segments[first:-1]:
-        container = _descend(container, name)
-        if container is None:
-            return None
-    return container
 
 
 def _target(node: Node, segments: tuple[str, ...]) -> Node | None:

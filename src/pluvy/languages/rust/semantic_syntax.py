@@ -56,7 +56,6 @@ from pluvy.semantics.results import ResultKind, ResultResolver
 _FUNCTIONS = frozenset({"function_item", "function_signature_item", "closure_expression"})
 _MEMBER_OWNERS = frozenset({"impl_item", "trait_item"})
 _CLASSES = frozenset({"struct_item", "enum_item", "trait_item", "union_item", "mod_item"})
-_NAMESPACE_ITEMS = _CLASSES | {"type_item"}
 _FIELD_OWNERS = frozenset({"struct_item", "union_item"})
 _BLOCK_SCOPES = frozenset(
     {
@@ -1246,7 +1245,8 @@ def _declared_outer(node: Node, annotation: Node) -> bool:
     if outer is None:
         return False
     if outer.type == "scoped_type_identifier":
-        return _type_item_target(outer) is not None
+        scope = _type_path_scope(outer)
+        return scope is not None and _type_item_target(outer, scope) is not None
     base = field(outer, "type") if outer.type == "generic_type" else None
     return base is not None and _declared_type(_tree_root(node), node_text(base))
 
@@ -1324,7 +1324,7 @@ def _type_declarations(root: Node) -> tuple[tuple[Node, Node], ...]:
     """Collect each type-namespace item with the plain scope that declares it."""
     holders: list[tuple[Node, Node]] = []
     for node in walk(root):
-        if node.type not in _NAMESPACE_ITEMS:
+        if not _type_namespace(node):
             continue
         scopes = _module_scopes(node)
         parent = node.parent
@@ -1360,7 +1360,7 @@ def _alias_target(aliases: RustTypeAliases, step: _AliasStep) -> Node | None:
         base = _annotation_base(step.path)
         if scope is None or base is None:
             return None
-        item = _type_item_target(step.path)
+        item = _type_item_target(step.path, scope)
         if item is not None:
             return item
         return _declaration_item(_alias_in_scope(aliases, (scope,), node_text(base)))
