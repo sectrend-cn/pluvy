@@ -2508,3 +2508,30 @@ def test_outer_and_inner_macro_use_attributes_together_still_shadow_the_call() -
         + " }\n"
     )
     assert _diagnostics(source) == []
+
+
+def _nested_macro_use(depth: int, inner: str, tail: str) -> str:
+    """Wrap one inline body in ``depth`` nested ``#[macro_use]`` modules."""
+    text = inner
+    for level in range(depth):
+        text = f"#[macro_use] mod m{level} {{ {text} }}"
+    return text + "\n" + tail + "\n"
+
+
+@pytest.mark.parametrize("depth", [100, 335, 400])
+def test_deeply_nested_macro_use_modules_do_not_exhaust_the_stack(depth: int) -> None:
+    """A deep chain of exporting modules is walked without consuming Python stack frames."""
+    source = _nested_macro_use(depth, _MACRO_USE_PRINT, "pub fn f(p: i32) { " + _LABEL + " }")
+    assert _diagnostics(source) == []
+
+
+def test_deeply_nested_macro_use_modules_keep_the_inner_definition_order() -> None:
+    """A call inside the innermost module stays ahead of the macro written after it."""
+    source = _nested_macro_use(335, "pub fn f(p: i32) { " + _LABEL + " } " + _MACRO_USE_PRINT, "")
+    assert _diagnostics(source) == [("unused.parameter", 1, 7940)]
+
+
+def test_deeply_nested_macro_use_modules_without_a_macro_stay_standard() -> None:
+    """A deep chain that declares no macro leaves the call resolving to the standard macro."""
+    source = _nested_macro_use(335, "pub fn g() {}", "pub fn f(p: i32) { " + _LABEL + " }")
+    assert _diagnostics(source) == [("unused.parameter", 2, 10)]

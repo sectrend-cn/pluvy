@@ -157,20 +157,25 @@ def _shadows(node: Node, point: int, name: str) -> bool:
 
 
 def _exports_macro(node: Node, name: str) -> bool:
-    """Report a ``macro_use`` module that puts one macro into the enclosing text scope."""
-    if _MACRO_USE not in _module_attribute_paths(node):
-        return False
-    body = field(node, "body")
-    if body is None:
-        return False
-    return any(_defines_macro(child, name) for child in body.named_children)
+    """Report a ``macro_use`` module that puts one macro into the enclosing text scope.
 
-
-def _defines_macro(node: Node, name: str) -> bool:
-    """Report a macro declaration the enclosing module exports, following ``macro_use``."""
-    if node.type == "macro_definition":
-        return _defined_name(node) == name
-    return node.type == "mod_item" and _exports_macro(node, name)
+    A ``macro_use`` module exports the macros it declares directly, and the macros of
+    each nested module that carries the attribute as well. The nested modules are
+    visited with an explicit stack, so deep nesting cannot exhaust the interpreter stack.
+    """
+    pending: list[Node] = [node]
+    while pending:
+        current = pending.pop()
+        if current.type == "macro_definition":
+            if _defined_name(current) == name:
+                return True
+            continue
+        if current.type != "mod_item" or _MACRO_USE not in _module_attribute_paths(current):
+            continue
+        body = field(current, "body")
+        if body is not None:
+            pending.extend(body.named_children)
+    return False
 
 
 def _defined_name(node: Node) -> str:
