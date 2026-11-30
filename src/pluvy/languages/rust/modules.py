@@ -4,7 +4,7 @@ from dataclasses import dataclass
 
 from tree_sitter import Node
 
-from pluvy.languages.rust.imports import MODULES, PATHS
+from pluvy.languages.rust.imports import MODULES, PATHS, _expand_use
 from pluvy.parsing.treesitter import field, node_text, walk
 
 _ITEMS = frozenset(
@@ -116,9 +116,8 @@ def _type_path_scope(path: Node) -> Node | None:
 
 def _type_container(path: Node, segments: tuple[str, ...]) -> Node | None:
     """Resolve the module one type path reaches before its final segment."""
-    container = _start_container(path, segments[0])
-    names = segments[1:-1] if segments[0] in MODULES else segments[:-1]
-    for name in names:
+    container, first = _path_start(path, segments)
+    for name in segments[first:-1]:
         container = _descend(container, name)
         if container is None:
             return None
@@ -150,14 +149,98 @@ def _targets(node: Node, segments: tuple[str, ...]) -> tuple[Node, ...]:
 
 def _path_container(node: Node, segments: tuple[str, ...]) -> Node | None:
     """Resolve the container a keyword-rooted path reaches before its final segment."""
-    container = _start_container(node, segments[0])
-    if container is None:
-        return None
-    for name in segments[1:-1]:
+    container, first = _path_start(node, segments)
+    for name in segments[first:-1]:
         container = _descend(container, name)
         if container is None:
             return None
     return container
+
+
+def _path_start(node: Node, segments: tuple[str, ...]) -> tuple[Node | None, int]:
+    """Resolve the container a path's first segment names, and the segments it accounts for.
+
+    ``crate``, ``self`` and ``super`` keep their own meaning. Any other first segment names
+    a module in the item lists the use site can see, so a block-local module or a use alias
+    answers ahead of the module that encloses the path; when neither declares it, the
+    enclosing module is searched by that segment as before.
+    """
+    keyword = segments[0]
+    if keyword in MODULES:
+        return _start_container(node, keyword), 1
+    module = _use_site_module(node, keyword)
+    if module is not None:
+        return module, 1
+    return _start_container(node, keyword), 0
+
+
+def _use_site_module(node: Node, name: str) -> Node | None:
+    """Resolve a plain first segment to the module the path's own item lists name.
+
+    A block item list, an inline module body and the file each bind the names their items
+    use, and a module does not inherit the names of the module that declares it, so the
+    innermost item list that declares the name decides it.
+    """
+    current: Node | None = node
+    while current is not None:
+        if current.type == "block":
+            found = _item_module(current, name)
+            if found is not None:
+                return found
+        elif current.type == "source_file":
+            return _item_module(current, name)
+        elif current.type == "declaration_list" and _module_body(current):
+            return _item_module(current, name)
+        current = current.parent
+    return None
+
+
+def _item_module(scope: Node, name: str) -> Node | None:
+    """Find the module one item list binds under a name.
+
+    A nested module declares the name itself, while a use declaration binds it to a module
+    the file declares, including the ``use path as name`` and ``use path::{self as name}``
+    forms.
+    """
+    declared = next(
+        (
+            child
+            for child in scope.named_children
+            if child.type == "mod_item" and _named(child, name)
+        ),
+        None,
+    )
+    if declared is not None:
+        return declared
+    for child in scope.named_children:
+        if child.type != "use_declaration":
+            continue
+        module = _use_module(child, name)
+        if module is not None:
+            return module
+    return None
+
+
+def _use_module(declaration: Node, name: str) -> Node | None:
+    """Resolve one binding of a use declaration to the in-file module it names."""
+    argument = field(declaration, "argument")
+    if argument is None:
+        return None
+    for entry in _expand_use(argument):
+        if entry.wildcard or entry.name != name:
+            continue
+        segments = tuple(entry.module.split("::"))
+        if not segments or segments[0] not in MODULES:
+            continue
+        target = _target(declaration, segments)
+        if target is not None and target.parent is not None and target.parent.type == "mod_item":
+            return target.parent
+    return None
+
+
+def _module_body(node: Node) -> bool:
+    """Report the item list an inline module declares its own scope with."""
+    return node.parent is not None and node.parent.type == "mod_item"
 
 
 def _descend(container: Node | None, name: str) -> Node | None:

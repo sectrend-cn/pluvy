@@ -2979,3 +2979,155 @@ def test_alias_chain_terminal_controls_keep_their_evidence(
     A19 keeps the bare same-module form answering exactly as before.
     """
     assert _diagnostics(source) == expected
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (
+            _LEFT_RIGHT + "mod a {pub(super) type Pick=crate::Left;} type Pick=Right;\n"
+            "pub fn f(){mod a {pub(super) type Pick=crate::Right;} let _=|x:&a::Pick|x.n;}",
+            1,
+        ),
+        (
+            _LEFT_RIGHT + "mod a {pub(super) type Pick=crate::Left;} "
+            "mod b {pub(super) type Pick=crate::Right;} type Pick=Right;\n"
+            "pub fn f(){use crate::b as a; let _=|x:&a::Pick|x.n;}",
+            1,
+        ),
+        (
+            _LEFT_RIGHT + "mod a {pub(super) type Pick=crate::Left;}\n"
+            "pub fn f(){mod b {pub(super) type Pick=crate::Right;} let _=|x:&b::Pick|x.n;}",
+            1,
+        ),
+        (
+            _LEFT_RIGHT + "mod a {pub(super) type Pick=crate::Left;}\n"
+            "pub fn f(){mod a {pub(super) type Pick=crate::Right;} let _=|x:&a::Pick|x.n;}",
+            1,
+        ),
+        (
+            _LEFT_RIGHT + "mod a { pub(crate) type Pick = crate::Left; }\n"
+            "pub fn f() { mod a { pub(crate) type Pick = crate::Right; } "
+            "fn g(x: &a::Pick) -> i32 { x.n } let _ = g; }",
+            1,
+        ),
+        (
+            _LEFT_RIGHT + "mod a { pub(crate) type Pick = crate::Left; } "
+            "mod b { pub(crate) type Pick = crate::Right; }\n"
+            "pub fn f() { { use crate::b as a; let _ = |x: &a::Pick| x.n; } }",
+            1,
+        ),
+        (
+            _LEFT_RIGHT + "mod a { pub(crate) type Pick = crate::Left; }\n"
+            "pub fn f() { loop { mod a { pub(crate) type Pick = crate::Right; } "
+            "let _ = |x: &a::Pick| x.n; break; } }",
+            1,
+        ),
+        (
+            _LEFT_RIGHT + "mod a { pub(crate) type Pick = crate::Left; }\n"
+            "pub fn f() { { { mod a { pub(crate) type Pick = crate::Right; } "
+            "let _ = |x: &a::Pick| x.n; } } }",
+            1,
+        ),
+        (
+            _LEFT_RIGHT + "mod a { pub(crate) type Pick = crate::Left; }\n"
+            "mod outer { pub(crate) fn f() { mod a { pub(crate) type Pick = crate::Right; } "
+            "let _ = |x: &a::Pick| x.n; } }",
+            1,
+        ),
+        (
+            _LEFT_RIGHT + "mod a { pub(crate) type Pick = crate::Left; } "
+            "mod b { pub(crate) type Pick = crate::Right; }\n"
+            "pub fn f() { use crate::b as a; fn g(x: &a::Pick) -> i32 { x.n } let _ = g; }",
+            1,
+        ),
+    ],
+    ids=["S01", "S02", "S04", "X09", "UB01", "UB02", "UB05", "UB07", "UB10", "UB11"],
+)
+def test_block_item_list_decides_the_first_segment_of_a_plain_path(
+    source: str, expected: int
+) -> None:
+    """A block-local module or use alias shadows the module of the same name for its block.
+
+    Rust keeps a block's own items visible to the whole block, so `&a::Pick` names the
+    block's `a` even when the root module declares the same name.
+    """
+    assert _diagnostics(source) == [("unused.field", expected, 15)]
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (
+            _LEFT_RIGHT + "mod level { pub(super) type Pick=super::Left; } "
+            "use crate::level as imported;\npub fn read(x:&imported::Pick)->i32 {x.n}",
+            2,
+        ),
+        (
+            _LEFT_RIGHT + "mod level { pub(super) type Pick=super::Left; }\n"
+            "pub fn f(){use crate::level as alias; let _=|x:&alias::Pick| x.n;}",
+            2,
+        ),
+        (
+            _LEFT_RIGHT + "mod a {pub(super) type Pick=crate::Left;} use crate::a as b;\n"
+            "pub fn read(x:&b::Pick)->i32 {x.n}",
+            2,
+        ),
+        (
+            _LEFT_RIGHT + "mod a {pub(super) type Pick=crate::Left;} use crate::a as b; "
+            "type Pick=Right;\npub fn read(x:&b::Pick)->i32 {x.n}",
+            2,
+        ),
+        (
+            _LEFT_RIGHT + "mod b { pub(crate) type Pick = crate::Left; } "
+            "mod c { pub(crate) type Pick = crate::Right; }\n"
+            "use crate::b as a; use crate::c as d;\npub fn f(x: &a::Pick) -> i32 { x.n }",
+            2,
+        ),
+        (
+            _LEFT_RIGHT + "mod level { pub(crate) type Pick = crate::Left; } "
+            "mod other { pub(crate) type Pick = crate::Right; }\n"
+            "pub fn read(x: &imported::Pick) -> i32 { x.n }\nuse crate::level as imported;",
+            2,
+        ),
+    ],
+    ids=["A10", "A13", "X06", "X07", "UB03", "UB04"],
+)
+def test_use_alias_binds_the_first_segment_of_a_plain_path(source: str, expected: int) -> None:
+    """`use crate::level as imported` binds `imported` for every later path in its scope.
+
+    A use declaration is hoisted across its item list, so it answers even when it is
+    written after the reader.
+    """
+    assert _diagnostics(source) == [("unused.field", expected, 16)]
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (
+            _LEFT_RIGHT + "mod a {pub(super) type Pick=crate::Left;} "
+            "mod b {pub(super) type Pick=crate::Right;} type Pick=Right;\n"
+            "pub fn f(){use crate::b as a; let _=|x:&self::a::Pick|x.n;}",
+            2,
+        ),
+        (
+            _LEFT_RIGHT + "mod a { pub(crate) type Pick = crate::Left; }\n"
+            "pub fn f() { mod a { pub(crate) type Pick = crate::Left; } "
+            "let _ = |x: &a::Pick| x.n; }",
+            2,
+        ),
+        (
+            _LEFT_RIGHT + "mod a { pub(crate) type Pick = crate::Left; }\n"
+            "pub fn f() { mod a { pub(crate) type Pick = crate::Right; } "
+            "let _ = |x: &crate::a::Pick| x.n; }",
+            2,
+        ),
+    ],
+    ids=["S03", "UB08", "UB12"],
+)
+def test_first_segment_controls_keep_the_module_they_always_named(
+    source: str, expected: int
+) -> None:
+    """`self::` and `crate::` start where they always did, and an agreeing block alias keeps it."""
+    assert _diagnostics(source) == [("unused.field", expected, 16)]
