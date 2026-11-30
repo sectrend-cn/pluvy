@@ -166,9 +166,9 @@ def _path_start(node: Node, segments: tuple[str, ...]) -> tuple[Node | None, int
 
     ``crate``, ``self`` and ``super`` keep their own meaning. A leading ``::`` can only name
     an external crate, and a type parameter visible at the use site is not a module at all,
-    so neither enters the item list search. Any other first segment names a module in the
-    item lists the use site can see, so a block-local module or a use alias answers ahead of
-    the module that encloses the path.
+    so neither enters the item list search. Every remaining first segment names a module in
+    the item lists the use site can see, so a block-local module or a use alias answers ahead
+    of the module that encloses the path.
     """
     keyword = segments[0]
     if keyword in MODULES:
