@@ -393,12 +393,22 @@ class RustSemanticSyntax(SemanticNodes):
     def result_annotation(self, node: Node) -> Node | None:
         """Spell a bare Self result as the type of the impl that declares it.
 
-        A result whose alias chain stops keeps the type it writes: the shared result
-        contract reads the same annotation as the proof that the function returns a value,
-        so only the parameter position can report a stopped chain as no evidence.
+        A result whose alias chain stops keeps the type it writes, because the shared result
+        contract reads the declaration as the proof that the function returns a value.
         """
         written = super().result_annotation(node)
         return _self_type(node, self._alias_type(node, written, written))
+
+    def result_type(self, node: Node, declared: Node) -> Node | None:
+        """Report a result whose alias chain stops inside the file as no type evidence.
+
+        The function still declares a value, but the written name is no evidence for the
+        type it returns, so the shared index leaves the result untyped instead of binding
+        it to a same-named in-file type. A chain that resolves keeps the declaration the
+        result contract already read.
+        """
+        written = super().result_annotation(node)
+        return declared if self._alias_type(node, written, None) is not None else None
 
     def parameter_annotation(self, node: Node, stop: Node) -> Node | None:
         """Report a parameter whose alias chain stops inside the file as untyped.
@@ -413,8 +423,9 @@ class RustSemanticSyntax(SemanticNodes):
     def _alias_type(self, node: Node, annotation: Node | None, stopped: Node | None) -> Node | None:
         """Replace a type alias visible at the node with the type it finally names.
 
-        ``stopped`` is the answer a chain that stops inside the file gives: a parameter
-        position passes ``None`` and a result position passes its own written type.
+        ``stopped`` is the answer a chain that stops inside the file gives: the parameter
+        position and the result-evidence position both pass ``None``, while the declared
+        result passes its own written type.
         """
         base = _annotation_base(annotation)
         if annotation is None or base is None:

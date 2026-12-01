@@ -5972,7 +5972,7 @@ _RESULT_POSITION_CASES: dict[str, tuple[str, Policy, list[Diagnostic]]] = {
             " fn go()->i32{mk(1).v}}"
         ),
         Policy(),
-        [("unused.field", 2, 12)],
+        [],
     ),
     "B-result-position-let-binding": (
         (
@@ -5982,7 +5982,7 @@ _RESULT_POSITION_CASES: dict[str, tuple[str, Policy, list[Diagnostic]]] = {
             " fn go()->i32{let y=mk(1); y.v}}"
         ),
         Policy(),
-        [("unused.field", 2, 12)],
+        [],
     ),
     "B-let-annotation-homonym": (
         (
@@ -6053,10 +6053,9 @@ def test_a_stopped_parameter_annotation_gives_no_type_evidence(
     The written annotation names a declaration the file never confirms, so the reads stay
     unresolved and no in-file type of the same name answers for them; this holds for a
     method parameter, a closure parameter and a parameter that is reassigned in the body.
-    The result position is different: it keeps the written type, because the shared result
-    contract reads the same field as proof that the function returns a value (see
-    `_RESULT_POSITION_CASES`). The rows that assert `[]` also accept the Rust-correct
-    `unused.field (1,13)`.
+    The result position is different: it keeps the declared value but offers no type
+    evidence for a stopped chain either (see `_RESULT_EVIDENCE_CASES`). The rows that
+    assert `[]` also accept the Rust-correct `unused.field (1,13)`.
     """
     assert _diagnostics(source) == expected
 
@@ -6124,19 +6123,160 @@ def test_a_disabled_item_neither_continues_nor_answers_a_path(
     list(_RESULT_POSITION_CASES.values()),
     ids=list(_RESULT_POSITION_CASES),
 )
-def test_a_stopped_result_annotation_keeps_its_written_type(
+def test_a_stopped_result_declares_a_value_without_type_evidence(
     source: str, policy: Policy, expected: list[Diagnostic]
 ) -> None:
-    """A result whose alias chain stops keeps the type it writes.
+    """A result whose alias chain stops still declares a value but gives no type evidence.
 
-    The shared result contract reads the annotation both as the return type and as proof
-    that the function returns a value, so clearing it would drop the discarded-result
-    finding and turn a typed converter into an untyped one. The first three rows keep the
-    pre-existing false positive of the shared index rebinding a bare name written in a
-    result or `let` position; only a shared-layer change can separate those two readings.
+    The declaration keeps proving the function returns a value, so the discarded-result
+    warning and the typed converter reading stay as they are, while the written name is no
+    evidence for the type: a member read of the result stays unresolved instead of binding
+    to a same-named in-file type. The `let` annotation position keeps the pre-existing
+    false positive, because it never passes through the result hook.
     """
     findings = _findings(source, policy)
     assert sorted((finding.rule, finding.line, finding.column) for finding in findings) == expected
+
+
+_RESULT_EVIDENCE_CASES: dict[str, tuple[str, list[Diagnostic]]] = {
+    "B-result-qself-tail-correct": (
+        (
+            "struct L { v:bool }\nstruct R { v:i32 }\ntrait Tr{type R;} struct X; impl Tr for X"
+            "{type R=crate::R;} mod m{pub(crate) type L=<crate::X as crate::Tr>::R;pub fn make("
+            ")->L{crate::R{v:2}} pub fn run()->i32{make().v}}"
+        ),
+        [],
+    ),
+    "B08-result-tail-was-correct": (
+        (
+            "struct L { v:bool }\nstruct R { v:i32 }\nmod q{pub(crate) use crate::R;} mod p{pub"
+            "(crate) use crate::q as hop;} mod m{pub(crate) type L=crate::p::hop::R; pub fn mak"
+            "e()->L{crate::R{v:1}} pub fn run()->i32{make().v}}"
+        ),
+        [],
+    ),
+    "B-result-qself-local": (
+        (
+            "struct L { v:bool }\nstruct R { v:i32 }\ntrait Tr{type R;} struct X; impl Tr for X"
+            "{type R=crate::R;} mod m{pub(crate) type L=<crate::X as crate::Tr>::R;pub fn make("
+            ")->L{crate::R{v:2}} pub fn run()->i32{let tmp=make();tmp.v}}"
+        ),
+        [],
+    ),
+    "B-path-short-result": (
+        (
+            "struct L { v:bool }\nstruct R { v:i32 }\ntrait Tr {type L;} struct W; impl Tr for "
+            "W {type L=R;}\nfn make<A:Tr<L=R>>()->A::L {R{v:3}} pub fn run()->i32{make::<W>().v"
+            "}"
+        ),
+        [],
+    ),
+    "B-path-qual-result": (
+        (
+            "struct L { v:bool }\nstruct R { v:i32 }\ntrait Tr {type L;} struct W; impl Tr for "
+            "W {type L=R;}\nfn make<A:Tr<L=R>>()-><A as Tr>::L {R{v:3}} pub fn run()->i32{make:"
+            ":<W>().v}"
+        ),
+        [],
+    ),
+    "B07-outer-result-collision": (
+        (
+            "struct L { v:bool }\nstruct R { v:i32 }\ntrait Tr {type L;} struct W; impl Tr for "
+            "W {type L=R;}\nmod m{pub(crate) type L=<crate::W as crate::Tr>::L; pub fn make()->"
+            "L{crate::R{v:1}} pub fn run()->i32{make().v}}"
+        ),
+        [],
+    ),
+    "n1-qself-other-target": (
+        (
+            "struct L { v:bool }\nstruct R { v:i32 }\nstruct Q { v:u8 }\ntrait Tr{type R;} stru"
+            "ct X; impl Tr for X{type R=crate::Q;} mod m{pub(crate) type L=<crate::X as crate::"
+            "Tr>::R; pub fn make()->L{crate::Q{v:2}} pub fn run()->u8{make().v}}\n"
+        ),
+        [],
+    ),
+    "n2-reexport-renamed": (
+        (
+            "struct L { v:bool }\nstruct R { v:i32 }\nstruct Q { v:u8 }\nmod q{pub(crate) use c"
+            "rate::Q as R;} mod p{pub(crate) use crate::q as hop;} mod m{pub(crate) type L=crat"
+            "e::p::hop::R; pub fn make()->L{crate::Q{v:1}} pub fn run()->u8{make().v}}\n"
+        ),
+        [],
+    ),
+    "n3-qself-let-other": (
+        (
+            "struct L { v:bool }\nstruct R { v:i32 }\nstruct Q { v:u8 }\ntrait Tr{type R;} stru"
+            "ct X; impl Tr for X{type R=crate::Q;} mod m{pub(crate) type L=<crate::X as crate::"
+            "Tr>::R; pub fn make()->L{crate::Q{v:2}} pub fn run()->u8{let t=make(); t.v}}\n"
+        ),
+        [],
+    ),
+    "n4-resolved-control": (
+        (
+            "struct L { v:bool }\nstruct R { v:i32 }\nmod m{pub(crate) type L=crate::R; pub fn "
+            "make()->L{crate::R{v:2}} pub fn run()->i32{make().v}}\n"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "n5-discarded-stopped": (
+        (
+            "struct L { v:bool }\nstruct R { v:i32 }\ntrait Tr{type R;} struct X; impl Tr for X"
+            "{type R=crate::R;} mod m{pub(crate) type L=<crate::X as crate::Tr>::R; pub fn make"
+            "()->L{crate::R{v:2}} pub fn run(){make();}}\n"
+        ),
+        [("unused.field", 1, 12), ("unused.field", 2, 12), ("unused.return", 3, 158)],
+    ),
+    "n6-unit-alias-control": (
+        (
+            "struct L { v:bool }\nmod m{pub(crate) type U=(); pub fn act()->U{} pub fn run(){ac"
+            "t();}}\n"
+        ),
+        [("unused.field", 1, 12), ("unused.return", 2, 60)],
+    ),
+    "n7-self-result-control": (
+        (
+            "struct L { v:bool }\nstruct R { v:i32 }\nimpl R { fn new()->Self{R{v:1}} } pub fn "
+            "run()->i32{R::new().v}\n"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "n8-plain-result-control": (
+        (
+            "struct L { v:bool }\nstruct R { v:i32 }\nfn make()->L{L{v:true}} pub fn run()->boo"
+            "l{make().v}\n"
+        ),
+        [("unused.field", 2, 12)],
+    ),
+    "n9-stopped-method-chain": (
+        (
+            "struct L { v:bool }\nstruct R { v:i32 }\ntrait Tr{type R;} struct X; impl Tr for X"
+            "{type R=crate::R;} mod m{pub(crate) type L=<crate::X as crate::Tr>::R; pub fn make"
+            "()->L{crate::R{v:2}} pub fn run()->i32{let a=make(); let b=a; b.v}}\n"
+        ),
+        [],
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    list(_RESULT_EVIDENCE_CASES.values()),
+    ids=list(_RESULT_EVIDENCE_CASES),
+)
+def test_a_stopped_result_alias_gives_no_type_evidence(
+    source: str, expected: list[Diagnostic]
+) -> None:
+    """A stopped result alias leaves a caller's member read unresolved.
+
+    The written name names a declaration the file never confirms, so the read is not bound
+    to a same-named in-file struct: a plain call, a `let` binding and a chain of `let`
+    bindings all stop, and so do the three neighbours whose target is a third struct (the
+    corpus accepts their conservative stop). A chain that resolves still reaches its class
+    (`n4`), `Self` still names the type of its impl (`n7`), an unaliased result keeps its
+    own type (`n8`), discarding a stopped result still reports `unused.return` (`n5`), and
+    the unit alias keeps the pre-existing gap that reads it as a value (`n6`).
+    """
+    assert _diagnostics(source) == expected
 
 
 _ABSOLUTE_USE_BINDING_CASES: dict[str, tuple[str, list[Diagnostic]]] = {
