@@ -372,10 +372,18 @@ def _segments(node: Node) -> tuple[str, ...]:
 
 
 def _items(container: Node, name: str) -> tuple[Node, ...]:
-    """Collect every item one container declares under a name, in source order."""
+    """Collect every active item one container declares under a name, in source order.
+
+    A ``cfg(any())`` item is removed from the file wherever it is written, so it neither
+    continues a path nor answers for the name a path ends with.
+    """
     body = field(container, "body") if container.type == "mod_item" else None
     members = (body or container).named_children
-    return tuple(child for child in members if child.type in _ITEMS and _named(child, name))
+    return tuple(
+        child
+        for child in members
+        if child.type in _ITEMS and _named(child, name) and not _never_enabled(child)
+    )
 
 
 def _named(item: Node, name: str) -> bool:
