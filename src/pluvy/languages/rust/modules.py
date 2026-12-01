@@ -86,7 +86,9 @@ def _module_reachable(node: Node, uses: ModuleUses) -> bool:
     A path whose container the file does not confirm keeps its final name reachable across
     the whole file, while a path whose container this file confirms but whose terminal it
     does not confines the name to that item list, or to the glob targets that declare it
-    when the container imports a glob, and to the whole file when no target does.
+    visibly to the container when the container imports a glob, and to the whole file when
+    no such target does; an explicit import of the name in that container keeps the name
+    confined to the container instead.
     """
     if uses.external and _module_level(node):
         return True
@@ -124,9 +126,9 @@ def _module_uses(root: Node) -> ModuleUses:
     neither reaches a declaration nor keeps a same-named live one reachable. A path whose
     container this file confirms but whose terminal it does not confines the terminal to
     that container instead of keeping every same-named declaration of the file alive; a
-    container that imports a glob re-exports the declarations of the glob's target, so the
-    terminal stays confined to the targets that declare it and stays reachable across the
-    whole file when no target does.
+    container that imports a glob re-exports the declarations its target makes visible to
+    it, so the terminal stays confined to the targets that declare it that way and stays
+    reachable across the whole file when no target does.
     """
     unresolved: set[str] = set()
     confined: set[tuple[int, str]] = set()
@@ -149,20 +151,37 @@ def _confine_terminal(
 ) -> None:
     """Record where a terminal its confirmed container does not declare stays reachable.
 
-    A container without an active glob binds a name it does not re-export itself, so the
-    terminal belongs to that item list. A container that imports a glob re-exports the
-    declarations of the glob's target, and the file never expands one, so the terminal
-    belongs to every target that declares it and to the whole file when none does.
+    A container that names the terminal in an explicit import answers with that import ahead
+    of its globs, and a container without an active glob keeps the name itself, so both
+    confine the terminal to that item list. Otherwise the container's globs re-export the
+    declarations of their own targets, and the file never expands one, so the terminal
+    belongs to every target that declares it visibly to the container. When no target does,
+    a container whose globs all leave the file confines the name, because they import no
+    in-file declaration, while an unconfirmed target keeps the name reachable across the
+    whole file.
     """
-    if not _imports_glob(container):
+    if not _imports_glob(container) or _explicit_value_binding(container, name):
         confined.add((_item_list_node(container).id, name))
         return
     targets = _glob_targets(container, name)
-    if not targets:
+    if targets:
+        for target in targets:
+            confined.add((_item_list_node(target).id, name))
+    elif _globs_leave_file(container):
+        confined.add((_item_list_node(container).id, name))
+    else:
         unresolved.add(name)
-        return
-    for target in targets:
-        confined.add((_item_list_node(target).id, name))
+
+
+def _globs_leave_file(container: Node) -> bool:
+    """Report a container whose every active glob imports from outside the file."""
+    scopes = tuple(
+        _glob_scope(declaration, entry)
+        for declaration in _active_use_declarations(container)
+        for entry in _use_entries(declaration)
+        if entry.wildcard
+    )
+    return bool(scopes) and all(isinstance(scope, ExternalScope) for scope in scopes)
 
 
 def _glob_targets(container: Node, name: str) -> tuple[Node, ...]:
@@ -172,14 +191,48 @@ def _glob_targets(container: Node, name: str) -> tuple[Node, ...]:
         for declaration in _active_use_declarations(container)
         for entry in _use_entries(declaration)
         if entry.wildcard
-        for target in (_glob_container(declaration, entry.module),)
-        if target is not None and _items(target, name)
+        for target in (_glob_container(declaration, entry),)
+        if target is not None and _glob_visible(target, container, name)
     )
 
 
-def _glob_container(declaration: Node, module: str) -> Node | None:
+def _glob_visible(target: Node, container: Node, name: str) -> bool:
+    """Report a glob target that declares a name its importing container can re-export.
+
+    A glob imports the target's items carrying a visibility modifier, and every item when
+    the importing item list sits inside the target. A finer ``pub(self)`` or ``pub(in
+    path)`` restriction is not read, so such an item counts as visible.
+    """
+    items = _items(target, name)
+    if _inside_item_list(container, target):
+        return bool(items)
+    return any(child.type == "visibility_modifier" for item in items for child in item.children)
+
+
+def _inside_item_list(container: Node, target: Node) -> bool:
+    """Report an item list nested inside another one."""
+    enclosing = _item_list_node(target).id
+    current: Node | None = _item_list_node(container)
+    while current is not None:
+        if current.id == enclosing:
+            return True
+        current = current.parent
+    return False
+
+
+def _glob_scope(declaration: Node, entry: UseEntry) -> PathScope:
+    """Classify where one glob import re-exports its items from.
+
+    The expanded module identity carries no leading ``::``, so the absolute marker of the
+    use item itself decides whether the first segment names an external crate.
+    """
+    absolute = (_ABSOLUTE,) if _item_absolute(entry.node) else ()
+    return _path_container(declaration, (*absolute, *entry.module.split("::"), _GLOB_SEGMENT))
+
+
+def _glob_container(declaration: Node, entry: UseEntry) -> Node | None:
     """Resolve one glob import to the in-file item list it re-exports its items from."""
-    scope = _path_container(declaration, (*module.split("::"), _GLOB_SEGMENT))
+    scope = _glob_scope(declaration, entry)
     return scope.container if isinstance(scope, ResolvedScope) else None
 
 
@@ -346,10 +399,12 @@ def _first_segment(node: Node, name: str) -> PathScope:
     scope. A glob alone keeps the search going, unless an outer item list binds the name
     through ``extern crate`` or through an explicitly absolute use of this file's own crate
     name: both name a crate item the glob may bind ahead of, so the path stops there too.
-    An explicitly absolute use whose root is not this file's crate leaves the file, and a
-    binding an outer item list adds for the name makes the name's type source unknown
-    instead, while a type parameter of an outer item is not a competing binding: the path
-    keeps the external reading and its final-segment fallback, which stays a known limit.
+    An explicitly absolute use whose root is not this file's crate leaves the file, but it
+    still counts as an explicit import of the name, so an active glob anywhere along the
+    same outward search stops the search even without an outer binding; that stop is
+    approved. An outer item list that binds the name makes the type source unknown instead,
+    while a type parameter of an outer item is not a competing binding: the path keeps the
+    external reading and its final-segment fallback, which stays a known limit.
     """
     values = False
     globs = False
@@ -403,7 +458,7 @@ def _value_glob_search(
 def _absolute_external(scope: Node, name: str) -> bool:
     """Report a name an item list binds only through an explicitly absolute external use.
 
-    ``use ::crate::item as name`` leaves the file, but the namespace the imported item
+    ``use ::vendor::item as name`` leaves the file, but the namespace the imported item
     occupies stays unknown: a module answers the type path, while a function, constant or
     static of that name leaves the path to an outer binding. An absolute use of one of this
     file's own crate names is not external, because the file then confirms the item.
@@ -422,8 +477,10 @@ def _absolute_external(scope: Node, name: str) -> bool:
 def _explicit_value_binding(scope: Node, name: str) -> bool:
     """Report an item list whose explicit imports name a name.
 
-    ``_first_segment`` asks only for an item list that bound no type to the name, so such
-    an import binds the value namespace alone.
+    Such an import may bind the value namespace alone, so a type path cannot take it as a
+    type source, while it still answers ahead of a glob of the same item list. An
+    explicitly absolute external use counts too, because the file cannot tell which
+    namespace the imported item occupies.
     """
     return any(
         not entry.wildcard and entry.name == name
@@ -593,8 +650,10 @@ def _absolute_binding(declaration: Node, segments: tuple[str, ...]) -> UseBindin
     """Resolve an explicitly absolute use binding through the crate alias its root declares.
 
     ``::X`` names the external crate ``X`` unless the file's root binds ``X`` to this same
-    crate, and only then does the binding stay inside the file at the crate root. Only such
-    an alias of this file's own crate imports a crate item; an external path does not.
+    crate, and only then does the binding stay inside the file at the crate root. The
+    whole-root alias of this file's own crate imports a crate item, and so does a path that
+    ends at an ``extern crate`` declaration; a path that descends to a module names that
+    module without importing an item, and an external path binds nothing the file confirms.
     """
     root = _tree_root(declaration)
     if not segments or segments[0] not in _self_crate_names(root):
