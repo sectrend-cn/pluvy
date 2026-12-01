@@ -4,7 +4,7 @@ from tree_sitter import Node
 
 from pluvy.languages.rust.attributes import _attribute_paths
 from pluvy.languages.rust.imports import MODULES, PATHS, _expand_use, _module_root
-from pluvy.languages.rust.modules import _module_rooted, _path_target, _target
+from pluvy.languages.rust.modules import _module_rooted, _path_target, _removed, _target
 from pluvy.parsing.treesitter import field, node_text, walk
 from pluvy.semantics.index import SemanticIndex
 
@@ -69,10 +69,14 @@ def _declared_name(node: Node) -> tuple[Node, ...]:
 
 
 def _path_targets(root: Node) -> set[int]:
-    """Count the declarations in-file keyword paths and imports resolve to."""
+    """Count the declarations in-file keyword paths and imports resolve to.
+
+    A path a ``cfg(any())`` item removes from the file consumes nothing, so the
+    declaration it names keeps whatever usage the rest of the file gives it.
+    """
     targets: set[int] = set()
     for node in walk(root):
-        if node.type not in PATHS or not _module_rooted(node):
+        if node.type not in PATHS or not _module_rooted(node) or _removed(node):
             continue
         target = _path_target(node)
         if target is not None:
@@ -81,10 +85,16 @@ def _path_targets(root: Node) -> set[int]:
 
 
 def _import_targets(root: Node) -> set[int]:
-    """Count the declarations keyword-rooted alias imports resolve to."""
+    """Count the declarations keyword-rooted alias imports resolve to.
+
+    A ``use`` declaration a ``cfg(any())`` item removes from the file consumes nothing,
+    exactly as its path would if it were written inside a disabled item.
+    """
     targets: set[int] = set()
     for node in walk(root):
-        argument = field(node, "argument") if node.type == "use_declaration" else None
+        if node.type != "use_declaration" or _removed(node):
+            continue
+        argument = field(node, "argument")
         if argument is None:
             continue
         targets.update(_entry_targets(argument))

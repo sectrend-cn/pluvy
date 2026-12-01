@@ -6326,7 +6326,7 @@ _GLOB_AND_EXTERN_BINDING_CASES: dict[str, tuple[str, list[Diagnostic]]] = {
             " Pick=crate::R;}} fn v(){} pub fn run(){use crate::s::*; #[cfg(any())] use"
             " crate::v as a; let _=|x:&a::Pick|->i32{x.v};}\n"
         ),
-        [("unused.field", 2, 12)],
+        [("unused.field", 2, 12), ("unused.function", 3, 90)],
     ),
     "r4-06-disabled-glob-beside-active-value": (
         (
@@ -6722,7 +6722,8 @@ def test_a_glob_or_an_extern_crate_at_the_use_site_may_bind_the_type_name(
     import shadows. A glob the file cannot expand leaves the name owned without a
     confirmed type source, so the search stops instead of reading an outer module of that
     name; a disabled glob, extern crate or value import counts as absent, and a glob on
-    its own keeps resolving outward.
+    its own keeps resolving outward. The disabled value import of the glob row also stops
+    consuming the function it names, which rustc 1.91.1 reports as never used at 3:90.
     """
     assert _diagnostics(source) == expected
 
@@ -6760,5 +6761,152 @@ def test_a_path_confirms_a_container_without_confirming_its_terminal(
     file confirms but whose terminal it does not (a re-export, a macro or a disabled twin)
     confines the terminal to the declarations of that container instead of the whole file,
     while a live path that does reach a declaration keeps it reachable.
+    """
+    assert _diagnostics(source) == expected
+
+
+_DISABLED_CONSUMER_CASES: dict[str, tuple[str, list[Diagnostic]]] = {
+    "consumed-disabled-01-depth1-call": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod live{fn work(){}} #[cfg(any())] fn ghost(){crate::live::work();}\n"
+        ),
+        [("unused.field", 1, 12), ("unused.field", 2, 12), ("unused.function", 3, 13)],
+    ),
+    "consumed-disabled-02-depth2-modules": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod live{fn work(){}} #[cfg(any())] mod off{pub mod inner{pub fn"
+            " g(){crate::live::work();}}}\n"
+        ),
+        [("unused.field", 1, 12), ("unused.field", 2, 12), ("unused.function", 3, 13)],
+    ),
+    "consumed-disabled-03-depth3-modules": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod live{fn work(){}} #[cfg(any())] mod a{mod b{mod c{pub fn"
+            " g(){crate::live::work();}}}}\n"
+        ),
+        [("unused.field", 1, 12), ("unused.field", 2, 12), ("unused.function", 3, 13)],
+    ),
+    "consumed-disabled-04-super-path": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod live{fn work(){}} mod m{#[cfg(any())] fn ghost(){super::live::work();} pub fn"
+            " other(){}}\n"
+        ),
+        [("unused.field", 1, 12), ("unused.field", 2, 12), ("unused.function", 3, 13)],
+    ),
+    "consumed-disabled-05-self-path": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod live{fn work(){}} mod m{fn helper(){} #[cfg(any())] fn"
+            " ghost(){self::helper();}}\n"
+        ),
+        [
+            ("unused.field", 1, 12),
+            ("unused.field", 2, 12),
+            ("unused.function", 3, 13),
+            ("unused.function", 3, 32),
+        ],
+    ),
+    "consumed-disabled-06-nested-block-and-if": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod live{fn work(){}} #[cfg(any())] fn ghost(){if true{crate::live::work();}"
+            " {{crate::live::work();}}}\n"
+        ),
+        [("unused.field", 1, 12), ("unused.field", 2, 12), ("unused.function", 3, 13)],
+    ),
+    "consumed-disabled-07-closure-body": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod live{fn work(){}} #[cfg(any())] fn ghost(){let f=||{crate::live::work();};"
+            " f();}\n"
+        ),
+        [("unused.field", 1, 12), ("unused.field", 2, 12), ("unused.function", 3, 13)],
+    ),
+    "consumed-disabled-08-impl-block": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod live{fn work(){}} #[cfg(any())] struct G; #[cfg(any())] impl G{fn"
+            " go(){crate::live::work();}}\n"
+        ),
+        [
+            ("unused.field", 1, 12),
+            ("unused.field", 2, 12),
+            ("unused.function", 3, 13),
+            ("unused.function", 3, 71),
+        ],
+    ),
+    "consumed-disabled-09-trait-default-method": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod live{fn work(){}} #[cfg(any())] trait T{fn go(){crate::live::work();}}\n"
+        ),
+        [("unused.field", 1, 12), ("unused.field", 2, 12), ("unused.function", 3, 13)],
+    ),
+    "consumed-disabled-10-use-alias": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod live{fn work(){}} #[cfg(any())] use crate::live::work as w;\n"
+        ),
+        [("unused.field", 1, 12), ("unused.field", 2, 12), ("unused.function", 3, 13)],
+    ),
+    "consumed-disabled-11-use-plain": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod live{fn work(){}} #[cfg(any())] use crate::live::work;\n"
+        ),
+        [("unused.field", 1, 12), ("unused.field", 2, 12), ("unused.function", 3, 13)],
+    ),
+    "consumed-disabled-12-turbofish": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod live{fn work<T>(){}} #[cfg(any())] fn ghost(){crate::live::work::<i32>();}\n"
+        ),
+        [("unused.field", 1, 12), ("unused.field", 2, 12), ("unused.function", 3, 13)],
+    ),
+    "consumed-disabled-13-active-caller-control": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod live{pub fn work(){}} pub fn go(){crate::live::work();}\n"
+        ),
+        [("unused.field", 1, 12), ("unused.field", 2, 12)],
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    list(_DISABLED_CONSUMER_CASES.values()),
+    ids=list(_DISABLED_CONSUMER_CASES),
+)
+def test_a_disabled_item_neither_consumes_nor_names_a_declaration(
+    source: str, expected: list[Diagnostic]
+) -> None:
+    """A path inside a `cfg(any())` item consumes nothing, so the target stays unused.
+
+    Reference evidence: every row except the `active-caller` control compiles with rustc
+    1.91.1 (edition 2024, default warnings) and prints `function ... is never used` for the
+    declaration the disabled path names; the control row keeps a live caller, so rustc
+    reports nothing for it. A disabled `call` path, a disabled `use` (with or without an
+    alias), a `crate::`, `self::` or `super::` root, nesting one to three items deep, a
+    block, an `if` branch, a closure body, an `impl` body, a trait default method and a
+    turbofish call all lose their consumption. The two `mod live` field rows are unchanged
+    by this rule.
     """
     assert _diagnostics(source) == expected
