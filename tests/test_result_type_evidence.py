@@ -448,8 +448,8 @@ def test_a_grammar_can_report_evidence_that_differs_from_its_declaration() -> No
     """The index derives a function's type from the hook, so a grammar may name another type.
 
     A declaration of ``Wrapper[Box]`` stays the written result the result contracts read,
-    while the hook offers the class the wrapper names, and the index binds the members the
-    callers read to that class instead.
+    while the hook offers the class the wrapper names, and the index derives the function's
+    type from that class instead, including after a reassignment of the function name.
     """
     content = (
         "class Wrapper:\n"
@@ -462,11 +462,15 @@ def test_a_grammar_can_report_evidence_that_differs_from_its_declaration() -> No
         "\n"
         "def make() -> Wrapper[Box]:\n"
         "    return Wrapper()\n"
+        "\n"
+        "\n"
+        "make = make\n"
     )
     binding = SemanticBinding(PythonLanguage().parser, _UnwrappedResultSyntax())
     index = _index(Language.PYTHON, "app.py", content, binding)
     function = next(symbol for symbol in index.functions.values() if symbol.name == "make")
     assert function.annotation is not None and function.annotation_text
     assert function.result_type is not None and function.result_type is not function.annotation
+    assert len(function.writes) == 1
     assert function.type_name == "Box"
     assert function.class_scope is not None and function.class_scope.owner == "Box"

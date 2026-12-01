@@ -1091,7 +1091,7 @@ def test_rust_configured_keyword_roots_stay_internal(keyword: str) -> None:
         (
             "super",
             "pub fn fetch() -> i32 { 1 }\n"
-            "mod m { use super as api; pub fn f() -> i32 { api::fetch() } }\n",
+            "mod m { use super::fetch as api; pub fn f() -> i32 { api() } }\n",
         ),
     ],
 )

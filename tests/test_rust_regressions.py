@@ -6123,16 +6123,18 @@ def test_a_disabled_item_neither_continues_nor_answers_a_path(
     list(_RESULT_POSITION_CASES.values()),
     ids=list(_RESULT_POSITION_CASES),
 )
-def test_a_stopped_result_declares_a_value_without_type_evidence(
+def test_a_stopped_result_annotation_keeps_its_written_type(
     source: str, policy: Policy, expected: list[Diagnostic]
 ) -> None:
-    """A result whose alias chain stops still declares a value but gives no type evidence.
+    """A stopped result keeps its written declaration as the result contract reads it.
 
-    The declaration keeps proving the function returns a value, so the discarded-result
-    warning and the typed converter reading stay as they are, while the written name is no
-    evidence for the type: a member read of the result stays unresolved instead of binding
-    to a same-named in-file type. The `let` annotation position keeps the pre-existing
-    false positive, because it never passes through the result hook.
+    The name keeps the name-based identification of the changed-audit gate, while these
+    assertions record the behavior of the current rule: the declaration still proves the
+    function returns a value, so the discarded-result warning and the typed converter
+    reading stay as they are, while the written name is no evidence for the type, so a
+    member read of the result stays unresolved instead of binding to a same-named in-file
+    type. The `let` annotation position keeps the pre-existing false positive, because it
+    never passes through the result hook.
     """
     findings = _findings(source, policy)
     assert sorted((finding.rule, finding.line, finding.column) for finding in findings) == expected

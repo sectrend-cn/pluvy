@@ -404,8 +404,10 @@ class RustSemanticSyntax(SemanticNodes):
 
         The function still declares a value, but the written name is no evidence for the
         type it returns, so the shared index leaves the result untyped instead of binding
-        it to a same-named in-file type. A chain that resolves keeps the declaration the
-        result contract already read.
+        it to a same-named in-file type. Every other result keeps the declaration the
+        result contract already read: that declaration already names a resolved alias
+        target and spells a bare Self as its impl type, so a chain that resolves, a path
+        that leaves the file and an unaliased result all give it as their own evidence.
         """
         written = super().result_annotation(node)
         return declared if self._alias_type(node, written, None) is not None else None
