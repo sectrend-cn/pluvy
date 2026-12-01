@@ -35,6 +35,7 @@ _PARAMETER_OWNERS = _TYPE_ITEMS | {"impl_item", "function_item"}
 _VALUE_ITEMS = frozenset({"function_item", "const_item", "static_item", "macro_definition"})
 _NAMED_ROOTS = frozenset({"identifier", "type_identifier", "crate", "self", "super"})
 _ABSOLUTE = ""
+_GLOB_SEGMENT = "*"
 
 
 @dataclass(frozen=True)
@@ -66,12 +67,26 @@ class ExternalScope:
 type PathScope = ResolvedScope | StoppedScope | ExternalScope
 
 
+@dataclass(frozen=True)
+class UseBinding:
+    """One type-namespace binding a use declaration makes, and what it imports.
+
+    ``crate_item`` reports a binding an ``extern crate`` declaration or an absolute alias of
+    this file's own crate names, so an active glob in an inner item list may bind ahead of
+    it while the file never expands the glob.
+    """
+
+    scope: PathScope
+    crate_item: bool
+
+
 def _module_reachable(node: Node, uses: ModuleUses) -> bool:
     """Report whether a declaration is reached by an in-file path or an external module.
 
-    A name no path resolves stays reachable for the whole file, while a path whose
-    container this file confirms but whose terminal it does not confines the name to the
-    declarations of that item list.
+    A path whose container the file does not confirm keeps its final name reachable across
+    the whole file, while a path whose container this file confirms but whose terminal it
+    does not confines the name to that item list, or to the glob targets that declare it
+    when the container imports a glob, and to the whole file when no target does.
     """
     if uses.external and _module_level(node):
         return True
@@ -108,7 +123,10 @@ def _module_uses(root: Node) -> ModuleUses:
     A path written inside a ``cfg(any())`` item is removed from the file with it, so it
     neither reaches a declaration nor keeps a same-named live one reachable. A path whose
     container this file confirms but whose terminal it does not confines the terminal to
-    that container instead of keeping every same-named declaration of the file alive.
+    that container instead of keeping every same-named declaration of the file alive; a
+    container that imports a glob re-exports the declarations of the glob's target, so the
+    terminal stays confined to the targets that declare it and stays reachable across the
+    whole file when no target does.
     """
     unresolved: set[str] = set()
     confined: set[tuple[int, str]] = set()
@@ -122,8 +140,47 @@ def _module_uses(root: Node) -> ModuleUses:
         if not isinstance(scope, ResolvedScope):
             unresolved.add(segments[-1])
         elif not _items(scope.container, segments[-1]):
-            confined.add((_item_list_node(scope.container).id, segments[-1]))
+            _confine_terminal(scope.container, segments[-1], unresolved, confined)
     return ModuleUses(frozenset(unresolved), _external_module(root), frozenset(confined))
+
+
+def _confine_terminal(
+    container: Node, name: str, unresolved: set[str], confined: set[tuple[int, str]]
+) -> None:
+    """Record where a terminal its confirmed container does not declare stays reachable.
+
+    A container without an active glob binds a name it does not re-export itself, so the
+    terminal belongs to that item list. A container that imports a glob re-exports the
+    declarations of the glob's target, and the file never expands one, so the terminal
+    belongs to every target that declares it and to the whole file when none does.
+    """
+    if not _imports_glob(container):
+        confined.add((_item_list_node(container).id, name))
+        return
+    targets = _glob_targets(container, name)
+    if not targets:
+        unresolved.add(name)
+        return
+    for target in targets:
+        confined.add((_item_list_node(target).id, name))
+
+
+def _glob_targets(container: Node, name: str) -> tuple[Node, ...]:
+    """Collect the item lists a container's active globs re-export a name from."""
+    return tuple(
+        target
+        for declaration in _active_use_declarations(container)
+        for entry in _use_entries(declaration)
+        if entry.wildcard
+        for target in (_glob_container(declaration, entry.module),)
+        if target is not None and _items(target, name)
+    )
+
+
+def _glob_container(declaration: Node, module: str) -> Node | None:
+    """Resolve one glob import to the in-file item list it re-exports its items from."""
+    scope = _path_container(declaration, (*module.split("::"), _GLOB_SEGMENT))
+    return scope.container if isinstance(scope, ResolvedScope) else None
 
 
 def _removed(node: Node) -> bool:
@@ -283,26 +340,89 @@ def _self_crate_names(root: Node) -> frozenset[str]:
 def _first_segment(node: Node, name: str) -> PathScope:
     """Resolve a plain first segment innermost first, across item lists and parameters.
 
-    A name an item list imports as a value alone leaves the type namespace to an active
-    glob the path can see, and the file never expands a glob, so a name that meets one is
-    owned without a confirmed type source instead of naming a module of an outer scope.
+    An explicit import that binds the name only as a value, together with an active glob
+    anywhere along the same outward search, leaves the name's type source unknown because
+    the file never expands a glob, so the path stops instead of naming a module of an outer
+    scope. A glob alone keeps the search going, unless an outer item list binds the name
+    through ``extern crate`` or through an explicitly absolute use of this file's own crate
+    name: both name a crate item the glob may bind ahead of, so the path stops there too.
+    An explicitly absolute use whose root is not this file's crate leaves the file, and a
+    binding an outer item list adds for the name makes the name's type source unknown
+    instead, while a type parameter of an outer item stays shadowed by the use itself.
     """
     values = False
     globs = False
+    leaving: ExternalScope | None = None
     for scope in _segment_scopes(node):
-        binding = _scope_binding(scope, name)
-        if binding is not None:
-            return binding
-        if _item_list(scope):
-            values = values or _explicit_value_binding(scope, name)
-            globs = globs or _imports_glob(scope)
-            if values and globs:
-                return StoppedScope()
-    return ExternalScope()
+        binding = _scope_binding(scope, name, globs)
+        leaving, decision = _binding_decision(scope, name, binding, leaving)
+        if decision is not None:
+            return decision
+        values, globs, settled = _value_glob_search(scope, name, values, globs)
+        if settled:
+            return StoppedScope()
+    return leaving if leaving is not None else ExternalScope()
+
+
+def _binding_decision(
+    scope: Node, name: str, binding: PathScope | None, leaving: ExternalScope | None
+) -> tuple[ExternalScope | None, PathScope | None]:
+    """Decide what one scope's binding does to an outward search for a first segment.
+
+    An explicitly absolute external use leaves the file but keeps the search going, because
+    an outer item list may bind the name as well. A binding an outer item list adds then
+    makes the type source unknown, while a type parameter of an outer item stays shadowed by
+    the use itself. Any binding found with no such use ahead of it answers for the name.
+    """
+    if isinstance(binding, ExternalScope) and _absolute_external(scope, name):
+        return binding, None
+    if binding is not None and leaving is None:
+        return leaving, binding
+    if binding is not None and _item_list(scope):
+        return leaving, StoppedScope()
+    return leaving, None
+
+
+def _value_glob_search(
+    scope: Node, name: str, values: bool, globs: bool
+) -> tuple[bool, bool, bool]:
+    """Report the value-only import and the active glob one scope adds, and whether it stops.
+
+    An explicit import that binds the name only as a value leaves the type namespace to an
+    active glob the path can see, and the file never expands a glob.
+    """
+    if not _item_list(scope):
+        return values, globs, False
+    values = values or _explicit_value_binding(scope, name)
+    globs = globs or _imports_glob(scope)
+    return values, globs, values and globs
+
+
+def _absolute_external(scope: Node, name: str) -> bool:
+    """Report a name an item list binds only through an explicitly absolute external use.
+
+    ``use ::crate::item as name`` leaves the file, but the namespace the imported item
+    occupies stays unknown: a module answers the type path, while a function, constant or
+    static of that name leaves the path to an outer binding. An absolute use of one of this
+    file's own crate names is not external, because the file then confirms the item.
+    """
+    roots = _self_crate_names(_tree_root(scope))
+    return any(
+        not entry.wildcard
+        and entry.name == name
+        and _item_absolute(entry.node)
+        and entry.module.split("::")[0] not in roots
+        for declaration in _active_use_declarations(scope)
+        for entry in _use_entries(declaration)
+    )
 
 
 def _explicit_value_binding(scope: Node, name: str) -> bool:
-    """Report an item list whose explicit imports bind a name in the value namespace only."""
+    """Report an item list whose explicit imports name a name.
+
+    ``_first_segment`` asks only for an item list that bound no type to the name, so such
+    an import binds the value namespace alone.
+    """
     return any(
         not entry.wildcard and entry.name == name
         for declaration in _active_use_declarations(scope)
@@ -319,10 +439,13 @@ def _imports_glob(scope: Node) -> bool:
     )
 
 
-def _scope_binding(scope: Node, name: str) -> PathScope | None:
-    """Decide what one scope says about a name, or ``None`` to keep searching outward."""
+def _scope_binding(scope: Node, name: str, shadowed: bool) -> PathScope | None:
+    """Decide what one scope says about a name, or ``None`` to keep searching outward.
+
+    ``shadowed`` reports an active glob in an inner item list the path already met.
+    """
     if scope.type not in _PARAMETER_OWNERS:
-        return _item_binding(scope, name)
+        return _item_binding(scope, name, shadowed)
     return StoppedScope() if _declares_type_parameter(scope, name) else None
 
 
@@ -367,19 +490,21 @@ def _keeps_parameters(item: Node) -> bool:
     return item.type == "function_item" and _method_owner(item)
 
 
-def _item_binding(scope: Node, name: str) -> PathScope | None:
+def _item_binding(scope: Node, name: str, shadowed: bool) -> PathScope | None:
     """Decide what one item list binds a name to in the type namespace, if it binds it.
 
     A module the list declares answers first, then an active ``extern crate self as name``
-    declaration of the same list names the crate root wherever it is written. A use
-    declaration decides the name when it reaches the type namespace.
+    declaration of the same item list, a block's included, names the crate root. A use
+    declaration decides the name when it reaches the type namespace. ``shadowed`` reports
+    an active glob in an inner item list, which may bind ahead of either crate-root source
+    while the file never expands it, so the name stops without a confirmed type source.
     """
     declared = _declared_module(scope, name)
     if declared is not None:
         return ResolvedScope(declared)
     if _binds_crate_root(scope, name):
-        return ResolvedScope(_tree_root(scope))
-    return _strongest(_use_bindings(scope, name))
+        return StoppedScope() if shadowed else ResolvedScope(_tree_root(scope))
+    return _strongest(_use_bindings(scope, name), shadowed)
 
 
 def _binds_crate_root(scope: Node, name: str) -> bool:
@@ -409,88 +534,96 @@ def _declared_module(scope: Node, name: str) -> Node | None:
     )
 
 
-def _use_bindings(scope: Node, name: str) -> tuple[PathScope, ...]:
+def _use_bindings(scope: Node, name: str) -> tuple[UseBinding, ...]:
     """Classify every active use binding of a name; value-only bindings drop out."""
-    return tuple(
-        binding
-        for child in scope.named_children
-        if child.type == "use_declaration" and not _never_enabled(child)
-        for entry in _bound_entries(child, name)
-        for binding in (_use_binding(child, entry),)
-        if binding is not None
-    )
+    bindings: list[UseBinding] = []
+    for child in scope.named_children:
+        if child.type != "use_declaration" or _never_enabled(child):
+            continue
+        for entry in _bound_entries(child, name):
+            binding = _use_binding(child, entry)
+            if binding is not None:
+                bindings.append(binding)
+    return tuple(bindings)
 
 
-def _strongest(bindings: tuple[PathScope, ...]) -> PathScope | None:
+def _strongest(bindings: tuple[UseBinding, ...], shadowed: bool) -> PathScope | None:
     """Pick the type-namespace binding one item list makes.
 
     Rust allows one type-namespace binding per name and item list, so a confirmed module
-    decides; otherwise an unconfirmed in-file binding stops ahead of an external one.
+    decides; otherwise an unconfirmed in-file binding stops ahead of an external one. An
+    active glob in an inner item list may bind ahead of a use that imports a crate item,
+    and the file never expands a glob, so ``shadowed`` stops such a name without a
+    confirmed type source.
     """
     for kind in (ResolvedScope, StoppedScope, ExternalScope):
-        found = next((binding for binding in bindings if isinstance(binding, kind)), None)
+        found = next((binding for binding in bindings if isinstance(binding.scope, kind)), None)
         if found is not None:
-            return found
+            return StoppedScope() if shadowed and found.crate_item else found.scope
     return None
 
 
-def _use_binding(declaration: Node, entry: UseEntry) -> PathScope | None:
+def _use_binding(declaration: Node, entry: UseEntry) -> UseBinding | None:
     """Classify one use binding, keeping a value-only binding out of the type namespace.
 
     A ``use`` written with a leading ``::`` leaves the file unless the file's root declares
     that name for its own crate, where the alias names the crate root. A relative path
     names a module only through the scope that writes it, so it is owned by the file
     without an in-file module the file confirms; the file never resolves it. A
-    keyword-rooted path follows the same item lists the type path itself would.
+    keyword-rooted path follows the same item lists the type path itself would. A binding
+    that imports a crate item is marked, because an inner glob may bind ahead of it.
     """
     segments = tuple(entry.module.split("::"))
     if _item_absolute(entry.node):
         return _absolute_binding(declaration, segments)
     if segments[0] not in MODULES:
-        return StoppedScope() if _relative_module(declaration, segments[0]) else ExternalScope()
+        bound = StoppedScope() if _relative_module(declaration, segments[0]) else ExternalScope()
+        return UseBinding(bound, False)
     if len(segments) == 1:
-        return _keyword_scope(declaration, segments[0])
+        return UseBinding(_keyword_scope(declaration, segments[0]), False)
     scope = _path_container(declaration, segments)
     if not isinstance(scope, ResolvedScope):
-        return StoppedScope()
+        return UseBinding(StoppedScope(), False)
     return _target_binding(scope.container, segments[-1])
 
 
-def _absolute_binding(declaration: Node, segments: tuple[str, ...]) -> PathScope | None:
+def _absolute_binding(declaration: Node, segments: tuple[str, ...]) -> UseBinding | None:
     """Resolve an explicitly absolute use binding through the crate alias its root declares.
 
     ``::X`` names the external crate ``X`` unless the file's root binds ``X`` to this same
-    crate, and only then does the binding stay inside the file at the crate root.
+    crate, and only then does the binding stay inside the file at the crate root. Only such
+    an alias of this file's own crate imports a crate item; an external path does not.
     """
     root = _tree_root(declaration)
     if not segments or segments[0] not in _self_crate_names(root):
-        return ExternalScope()
+        return UseBinding(ExternalScope(), False)
     if len(segments) == 1:
-        return ResolvedScope(root)
+        return UseBinding(ResolvedScope(root), True)
     scope = _descend_all(ResolvedScope(root), segments, 1)
     if not isinstance(scope, ResolvedScope):
-        return StoppedScope()
+        return UseBinding(StoppedScope(), True)
     return _target_binding(scope.container, segments[-1])
 
 
-def _target_binding(container: Node, name: str) -> PathScope | None:
+def _target_binding(container: Node, name: str) -> UseBinding | None:
     """Classify what a confirmed container binds under a name in the type namespace.
 
-    A module continues a path and an ``extern crate`` declaration binds a type of its own.
-    Items of the value namespace alone bind no type name, so the search keeps moving
-    outward unless the same container also imports or globs the name. Every other outcome
-    binds the type name without confirming a module for it.
+    A module continues a path and an ``extern crate`` declaration binds a type of its own,
+    which a use imports as a crate item. Items of the value namespace alone bind no type
+    name, so the search keeps moving outward unless the same container also imports or
+    globs the name. Every other outcome binds the type name without confirming a module
+    for it.
     """
     items = _live_items(container, name)
     module = next((item for item in items if item.type == "mod_item"), None)
     if module is not None:
-        return ResolvedScope(module)
+        return UseBinding(ResolvedScope(module), False)
     extern = _extern_binding(container, name)
     if extern is not None:
-        return extern
+        return UseBinding(extern, True)
     if items and all(item.type in _VALUE_ITEMS for item in items):
-        return None if not _imports_name(container, name) else StoppedScope()
-    return StoppedScope()
+        return None if not _imports_name(container, name) else UseBinding(StoppedScope(), False)
+    return UseBinding(StoppedScope(), False)
 
 
 def _extern_binding(container: Node, name: str) -> PathScope | None:

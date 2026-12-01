@@ -7052,3 +7052,704 @@ def test_a_disabled_item_neither_consumes_nor_names_a_declaration(
     by this rule.
     """
     assert _diagnostics(source) == expected
+
+
+_GLOB_REEXPORT_CASES: dict[str, tuple[str, list[Diagnostic]]] = {
+    "r6-01-super-glob-in-module": (
+        (
+            "fn run_task(){}\n"
+            "mod portal{use super::*; pub fn go(){self::run_task()}}\n"
+            "pub fn entry(){portal::go()}\n"
+        ),
+        [],
+    ),
+    "r6-02-reexport-glob-called-from-root": (
+        (
+            "fn run_task(){}\n"
+            "mod portal{pub(super) use super::*;}\n"
+            "pub fn entry(){crate::portal::run_task()}\n"
+        ),
+        [],
+    ),
+    "r6-03-glob-in-nested-module": (
+        (
+            "mod area{fn run_task(){} pub mod portal{use super::*; pub fn go(){self::run_task()}}} "
+            "pub fn entry(){area::portal::go()}\n"
+        ),
+        [],
+    ),
+    "r6-04-glob-reached-through-a-sibling": (
+        (
+            "fn run_task(){} mod portal{pub(super) use super::*;} mod second{pub fn go(){super::por"
+            "tal::run_task()}}\n"
+        ),
+        [],
+    ),
+    "r6-05-grouped-called": (
+        (
+            "fn run_task(){} mod portal{pub(super) use super::*;} mod second{pub fn go(){super::por"
+            "tal::run_task()}} pub fn entry(){second::go()}\n"
+        ),
+        [],
+    ),
+    "r6-06-root-function-stays-unused-R6-8": (
+        (
+            "mod portal{pub(super) mod live{pub fn run_task(){}} pub(super) use live::*;} fn run_ta"
+            "sk(){} pub fn entry(){crate::portal::run_task()}\n"
+        ),
+        [
+            ("unused.function", 1, 81),
+        ],
+    ),
+    "r6-07-impl-method-homonym-R6-5": (
+        (
+            "pub struct Wrap; impl Wrap{fn run_task(){}} mod portal{pub(super) use crate::Wrap as W"
+            ";} pub fn entry(){crate::portal::W::run_task()}\n"
+        ),
+        [],
+    ),
+    "r6-08-glob-through-outer-module-R6-7": (
+        (
+            "mod outer{pub(super) fn run_task(){}} mod portal{pub(super) use super::outer::*;} pub "
+            "fn entry(){crate::portal::run_task()}\n"
+        ),
+        [],
+    ),
+    "r6-09-arch-c03-glob-reexport": (
+        ("fn k() -> i32 { 1 }\nmod b { pub use super::*; }\npub fn f() -> i32 { crate::b::k() }\n"),
+        [],
+    ),
+    "r6-10-arch-c07-glob-via-use-alias": (
+        (
+            "fn k() -> i32 { 1 }\n"
+            "mod b { pub(crate) use super::*; }\n"
+            "pub fn f() -> i32 { use crate::b::k as m; m() }\n"
+        ),
+        [],
+    ),
+    "r6-11-arch-c08-glob-through-sibling-module": (
+        (
+            "fn k() -> i32 { 1 }\n"
+            "mod b { pub(crate) use super::*; }\n"
+            "mod c { pub(crate) fn g() -> i32 { super::b::k() } }\n"
+            "pub fn f() -> i32 { c::g() }\n"
+        ),
+        [],
+    ),
+    "r6-12-arch-c13-glob-in-nested-module": (
+        (
+            "mod a {\n"
+            "    fn k() -> i32 { 1 }\n"
+            "    pub(crate) mod b { pub(crate) use super::*; }\n"
+            "    pub(crate) fn g() -> i32 { self::b::k() }\n"
+            "}\n"
+            "pub fn f() -> i32 { a::g() }\n"
+        ),
+        [],
+    ),
+    "r6-13-arch-c14-glob-and-another-dead-function": (
+        (
+            "fn k() -> i32 { 1 }\n"
+            "fn j() -> i32 { 2 }\n"
+            "mod b { pub(crate) use super::*; }\n"
+            "pub fn f() -> i32 { crate::b::k() }\n"
+        ),
+        [
+            ("unused.function", 2, 4),
+        ],
+    ),
+    "r6-14-arch-c99-explicit-reexport": (
+        (
+            "mod a { pub type Both = u16; pub fn Both() {} }\n"
+            "mod b { pub use crate::a::Both as k; }\n"
+            "fn k() -> i32 { 17 }\n"
+            "pub fn f() { use crate::b::k as m; m(); }\n"
+        ),
+        [
+            ("unused.function", 3, 4),
+        ],
+    ),
+    "r6-15-arch-c01-explicit-reexport-control": (
+        (
+            "fn k() -> i32 { 1 }\n"
+            "mod b { pub(crate) use crate::k; }\n"
+            "pub fn f() -> i32 { crate::b::k() }\n"
+        ),
+        [],
+    ),
+    "r6-16-arch-c04-glob-to-public-target": (
+        (
+            "mod a { pub(crate) fn k() -> i32 { 1 } }\n"
+            "mod b { pub(crate) use crate::a::*; }\n"
+            "pub fn f() -> i32 { crate::b::k() }\n"
+        ),
+        [],
+    ),
+    "r6g-01-self-root-inside-a-module": (
+        (
+            "mod m{fn k()->i32{1} pub(crate) mod b{pub(crate) use super::*;} pub(crate) fn g()->i32"
+            "{self::b::k()}} pub fn f()->i32{m::g()}\n"
+        ),
+        [],
+    ),
+    "r6g-02-super-root": (
+        (
+            "mod m{fn k()->i32{1} pub(crate) mod b{pub(crate) use super::*;} pub(crate) fn g()->i32"
+            "{super::m::b::k()}} pub fn f()->i32{m::g()}\n"
+        ),
+        [],
+    ),
+    "r6g-03-glob-seen-from-a-block": (
+        ("fn k()->i32{1} mod b{pub(crate) use super::*;} pub fn f()->i32{{crate::b::k()}}\n"),
+        [],
+    ),
+    "r6g-04-two-level-glob-chain": (
+        (
+            "mod a{pub(crate) fn k()->i32{1}} mod b{pub(crate) use crate::a::*;} mod c{pub(crate) u"
+            "se super::b::*;} pub fn f()->i32{crate::c::k()}\n"
+        ),
+        [],
+    ),
+    "r6g-05-disabled-glob-stays-confined": (
+        (
+            "mod b{pub(crate) mod inner{pub(crate) fn k()->i32{1}} pub(crate) use self::inner::k; #"
+            "[cfg(any())] pub(crate) use super::*;} fn k()->i32{2} pub fn f()->i32{crate::b::k()}\n"
+        ),
+        [
+            ("unused.function", 1, 129),
+        ],
+    ),
+    "r6g-06-pub-super-glob-target": (
+        (
+            "mod outer{pub(super) fn k()->i32{1}} mod b{pub(crate) use crate::outer::*;} pub fn f()"
+            "->i32{crate::b::k()}\n"
+        ),
+        [],
+    ),
+    "r6g-07-one-of-two-globs-declares-the-terminal": (
+        (
+            "mod b{pub(crate) mod p{pub(crate) fn k()->i32{1}} pub(crate) mod q{pub(crate) fn j()->"
+            "i32{2}} pub(crate) use self::p::*; pub(crate) use self::q::*;} fn k()->i32{3} pub fn f"
+            "()->i32{crate::b::k()}\n"
+        ),
+        [
+            ("unused.function", 1, 153),
+        ],
+    ),
+    "r6g-08-out-of-line-glob-target": (
+        ("mod x; mod b{pub(crate) use crate::x::*;} pub fn f()->i32{crate::b::k()}\n"),
+        [],
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    list(_GLOB_REEXPORT_CASES.values()),
+    ids=list(_GLOB_REEXPORT_CASES),
+)
+def test_a_glob_import_confines_a_terminal_to_the_target_that_declares_it(
+    source: str, expected: list[Diagnostic]
+) -> None:
+    """A confirmed container that imports a glob re-exports the glob target's items.
+
+    A path whose container this file confirms keeps a terminal the container does not
+    declare inside that container, but an active glob re-exports the declarations of its
+    own target, so the terminal stays reachable there and only where a target declares it.
+    A container without an active glob keeps the confinement, a glob chain the file cannot
+    follow keeps the terminal reachable across the whole file, a disabled glob counts as
+    absent, and a path whose container the file does not confirm keeps the name everywhere.
+    The rows are the advance check's `R6-1`...`R6-8` and the architecture's `c01`...`c14`
+    and `c99` fixtures; the root function of `R6-8` stays reported because the glob brings
+    the target's own function of that name, which a container-wide exception would lose.
+    """
+    assert _diagnostics(source) == expected
+
+
+_ABSOLUTE_VALUE_IMPORT_CASES: dict[str, tuple[str, list[Diagnostic]]] = {
+    "r2-01-external-function": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod api{} mod a{pub(crate) type L=crate::R;}\n"
+            "pub fn run(){use ::api::provide as a;a(); let _=|x:&a::L|->i32{x.v};}\n"
+        ),
+        [],
+    ),
+    "r2-02-external-constant": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod api{} mod a{pub(crate) type L=crate::R;}\n"
+            "pub fn run(){use ::api::{ITEM as a};let _=a; let _=|x:&a::L|->i32{x.v};}\n"
+        ),
+        [],
+    ),
+    "r2-03-external-static": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod api{} mod a{pub(crate) type L=crate::R;}\n"
+            "pub fn run(){use ::{api::ITEM as a};let _=a; let _=|x:&a::L|->i32{x.v};}\n"
+        ),
+        [],
+    ),
+    "r2-04-external-function-and-module": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod api{} mod a{pub(crate) type L=crate::R;}\n"
+            "pub fn run(){use ::api::provide as a;a(); let _=|x:&a::L|->i32{x.v};}\n"
+        ),
+        [],
+    ),
+    "r2-05-external-module-only": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod api{} mod a{pub(crate) type L=crate::R;}\n"
+            "pub fn run(){use ::api::provide as a; let _=|x:&a::L|->i32{x.v};}\n"
+        ),
+        [],
+    ),
+    "r2-06-same-item-list-declares-the-module": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod api{} mod a{pub(crate) type L=crate::R;}\n"
+            "pub fn run(){use ::api::provide as a; mod a{pub(crate) type L=crate::R;}a(); let _=|x:"
+            "&a::L|->i32{x.v};}\n"
+        ),
+        [
+            ("unused.field", 1, 12),
+        ],
+    ),
+    "r2x-01-outer-use-alias-of-a-module": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod b{pub(crate) type L=crate::R;}\n"
+            "use crate::b as a;\n"
+            "pub fn run(){use ::api::provide as a; let _=|x:&a::L|->i32{x.v};}\n"
+        ),
+        [],
+    ),
+    "r2x-02-outer-extern-crate-self": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "extern crate self as a;\n"
+            "pub fn run(){use ::api::provide as a; let _=|x:&a::L|->bool{x.v};}\n"
+        ),
+        [],
+    ),
+    "r2x-03-no-competitor-keeps-the-external-fallback": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod api{} use ::api::src as binding; pub fn read(){let _=|x:&binding::L|->i32{x.v};}\n"
+        ),
+        [
+            ("unused.field", 2, 12),
+        ],
+    ),
+    "r2x-04-external-constant-beside-an-outer-module": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod a{pub(crate) type L=crate::R;}\n"
+            "pub fn run(){use ::api::ITEM as a;let _=a; let _=|x:&a::L|->i32{x.v};}\n"
+        ),
+        [],
+    ),
+    "r2x-05-external-function-in-a-nested-block": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod a{pub(crate) type L=crate::R;}\n"
+            "pub fn run(){{use ::api::provide as a;a(); let _=|x:&a::L|->i32{x.v};}}\n"
+        ),
+        [],
+    ),
+    "r2x-06-outer-declared-module-in-a-block": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod a{pub(crate) type L=crate::R;}\n"
+            "pub fn run(){{use ::api::provide as a; mod a{pub(crate) type L=crate::R;} let _=|x:&a:"
+            ":L|->i32{x.v};}}\n"
+        ),
+        [
+            ("unused.field", 1, 12),
+        ],
+    ),
+    "r2x-07-outer-declaration-in-an-enclosing-block": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "pub fn run(){mod a{pub(crate) type L=crate::R;} {use ::api::provide as a; let _=|x:&a:"
+            ":L|->i32{x.v};}}\n"
+        ),
+        [],
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    list(_ABSOLUTE_VALUE_IMPORT_CASES.values()),
+    ids=list(_ABSOLUTE_VALUE_IMPORT_CASES),
+)
+def test_an_explicit_absolute_external_use_leaves_the_type_namespace_open(
+    source: str, expected: list[Diagnostic]
+) -> None:
+    """An absolute use of an external crate does not settle a name's type namespace.
+
+    The imported item may be a module that answers the type path, or a function, constant or
+    static that leaves the path to an outer binding, so a name an outer item list binds as
+    well has no confirmed type source and the search stops instead of leaving the file.
+    Without such a binding the path still leaves the file and falls back to its final
+    segment, and a module the same item list declares answers before the import. The rows
+    are the advance check's `function`, `constant`, `static`, `dual`, `module` and
+    `same-scope` fixtures.
+    """
+    assert _diagnostics(source) == expected
+
+
+_SHADOWING_GLOB_CASES: dict[str, tuple[str, list[Diagnostic]]] = {
+    "r4-01-block-glob-and-outer-extern-crate-self": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod a{pub(crate) type Pick=crate::R;} type Pick=L; mod bag{pub mod a{pub(crate) type P"
+            "ick=crate::R;}} pub fn value(){}\n"
+            "pub fn run(){extern crate self as a; {use crate::bag::*; let _=|x:&a::Pick|->i32{x.v};"
+            "}}\n"
+        ),
+        [],
+    ),
+    "r4-02-block-glob-and-value-import-beside-extern": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod a{pub(crate) type Pick=crate::R;} type Pick=L; mod bag{pub mod a{pub(crate) type P"
+            "ick=crate::R;}} pub fn value(){}\n"
+            "pub fn run(){use crate::value as a; extern crate self as a; {use crate::bag::*; let _="
+            "|x:&a::Pick|->i32{x.v};}}\n"
+        ),
+        [],
+    ),
+    "r4-03-block-glob-beside-an-inner-value-import": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod a{pub(crate) type Pick=crate::R;} type Pick=L; mod bag{pub mod a{pub(crate) type P"
+            "ick=crate::R;}} pub fn value(){}\n"
+            "pub fn run(){extern crate self as a; {use crate::bag::*; use crate::value as a; let _="
+            "|x:&a::Pick|->i32{x.v};}}\n"
+        ),
+        [],
+    ),
+    "r4-04-disabled-block-glob": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod a{pub(crate) type Pick=crate::R;} type Pick=L; mod bag{pub mod a{pub(crate) type P"
+            "ick=crate::R;}} pub fn value(){}\n"
+            "pub fn run(){extern crate self as a; {#[cfg(any())] use crate::bag::*; let _=|x:&a::Pi"
+            "ck|->bool{x.v};}}\n"
+        ),
+        [
+            ("unused.field", 2, 12),
+        ],
+    ),
+    "r4-05-block-glob-and-target-extern-crate": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod a{pub(crate) type Pick=crate::R;} type Pick=L; mod bag{pub mod a{pub(crate) type P"
+            "ick=crate::R;}} pub fn value(){}\n"
+            "mod exported{pub(crate) extern crate self as both; pub fn both(){}}\n"
+            "pub fn run(){use crate::exported::both as a; {use crate::bag::*; let _=|x:&a::Pick|->i"
+            "32{x.v};}}\n"
+        ),
+        [],
+    ),
+    "r4-06-block-glob-and-target-extern-beside-value-import": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod a{pub(crate) type Pick=crate::R;} type Pick=L; mod bag{pub mod a{pub(crate) type P"
+            "ick=crate::R;}} pub fn value(){}\n"
+            "mod exported{pub(crate) extern crate self as both; pub fn both(){}}\n"
+            "pub fn run(){use crate::exported::both as a; {use crate::bag::*; use crate::value as a"
+            "; let _=|x:&a::Pick|->i32{x.v};}}\n"
+        ),
+        [],
+    ),
+    "r4-07-block-glob-and-outer-absolute-alias": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod a{pub(crate) type Pick=crate::R;} type Pick=L; mod bag{pub mod a{pub(crate) type P"
+            "ick=crate::R;}} pub fn value(){}\n"
+            "extern crate self as root_name;\n"
+            "pub fn run(){use ::root_name as a; {use crate::bag::*; let _=|x:&a::Pick|->i32{x.v};}}"
+            "\n"
+        ),
+        [],
+    ),
+    "r4-08-inner-explicit-type-import": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod a{pub(crate) type Pick=crate::R;} type Pick=L; mod bag{pub mod a{pub(crate) type P"
+            "ick=crate::R;}} pub fn value(){}\n"
+            "pub fn run(){extern crate self as a; {use crate::bag::a; let _=|x:&a::Pick|->i32{x.v};"
+            "}}\n"
+        ),
+        [
+            ("unused.field", 1, 12),
+        ],
+    ),
+    "r4g-01-block-glob-beside-an-outer-declared-module": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod a{pub(crate) type Pick=crate::R;} mod s{pub fn z(){}} pub fn run(){use crate::s::*"
+            "; let _=|x:&a::Pick|->i32{x.v};}\n"
+        ),
+        [
+            ("unused.field", 1, 12),
+        ],
+    ),
+    "r4g-02-block-glob-beside-an-outer-keyword-use": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod b{pub(crate) type Pick=crate::R;} type Pick=L; mod bag{pub mod a{pub(crate) type P"
+            "ick=crate::L;}} pub fn run(){use crate::b as a; {use crate::bag::*; let _=|x:&a::Pick|"
+            "->bool{x.v};}}\n"
+        ),
+        [
+            ("unused.field", 1, 12),
+        ],
+    ),
+    "r4g-03-block-glob-beside-an-outer-whole-root-alias": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "pub(crate) type Pick=R; mod bag{pub mod a{pub(crate) type Pick=crate::L;}} pub fn run("
+            "){use crate as a; {use crate::bag::*; let _=|x:&a::Pick|->bool{x.v};}}\n"
+        ),
+        [
+            ("unused.field", 1, 12),
+        ],
+    ),
+    "r4g-04-extern-crate-in-a-module-body-beside-a-block-glob": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod a{pub(crate) type Pick=crate::R;} type Pick=L; mod bag{pub mod a{pub(crate) type P"
+            "ick=crate::R;}} pub fn value(){}\n"
+            "mod m{extern crate self as a; pub fn read()->i32{{use crate::bag::*; let _=|x:&a::Pick"
+            "|->i32{x.v}; 0}}}\n"
+        ),
+        [],
+    ),
+    "r4g-05-target-extern-crate-in-a-module-body-beside-a-block-glob": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod a{pub(crate) type Pick=crate::R;} type Pick=L; mod bag{pub mod a{pub(crate) type P"
+            "ick=crate::R;}} pub fn value(){}\n"
+            "mod exported{pub(crate) extern crate self as both; pub fn both(){}}\n"
+            "mod m{use crate::exported::both as a; pub fn read()->i32{{use crate::bag::*; let _=|x:"
+            "&a::Pick|->i32{x.v}; 0}}}\n"
+        ),
+        [],
+    ),
+    "r4g-06-two-block-globs-beside-an-outer-extern-crate": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod a{pub(crate) type Pick=crate::R;} type Pick=L; mod bag{pub mod a{pub(crate) type P"
+            "ick=crate::R;}} pub fn value(){}\n"
+            "pub fn run(){extern crate self as a; {use crate::bag::*; {let _=|x:&a::Pick|->i32{x.v}"
+            ";}}}\n"
+        ),
+        [],
+    ),
+    "r4g-07-disabled-extern-crate-beside-a-block-glob": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod a{pub(crate) type Pick=crate::R;} type Pick=L; mod bag{pub mod a{pub(crate) type P"
+            "ick=crate::R;}} pub fn value(){}\n"
+            "pub fn run(){#[cfg(any())] extern crate self as a; {use crate::bag::*; let _=|x:&a::Pi"
+            "ck|->i32{x.v};}}\n"
+        ),
+        [
+            ("unused.field", 1, 12),
+        ],
+    ),
+    "r4g-08-inner-explicit-module-declaration-beside-a-glob": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod a{pub(crate) type Pick=crate::R;} mod bag{pub mod a{pub(crate) type Pick=crate::L;"
+            "}} pub fn run(){extern crate self as a; {use crate::bag::*; mod a{pub(crate) type Pick"
+            "=crate::L;} let _=|x:&a::Pick|->bool{x.v};}}\n"
+        ),
+        [
+            ("unused.field", 2, 12),
+        ],
+    ),
+    "r4g-09-two-block-globs-beside-a-target-extern-crate": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod a{pub(crate) type Pick=crate::R;} type Pick=L; mod bag{pub mod a{pub(crate) type P"
+            "ick=crate::R;}} pub fn value(){}\n"
+            "mod exported{pub(crate) extern crate self as both; pub fn both(){}}\n"
+            "pub fn run(){use crate::exported::both as a; {use crate::bag::*; {let _=|x:&a::Pick|->"
+            "i32{x.v};}}}\n"
+        ),
+        [],
+    ),
+    "r4g-10-outer-absolute-alias-beside-a-block-glob-in-a-module": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod a{pub(crate) type Pick=crate::R;} type Pick=L; mod bag{pub mod a{pub(crate) type P"
+            "ick=crate::R;}} pub fn value(){}\n"
+            "extern crate self as root_name;\n"
+            "mod m{use ::root_name as a; pub fn read()->i32{{use crate::bag::*; let _=|x:&a::Pick|-"
+            ">i32{x.v}; 0}}}\n"
+        ),
+        [],
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    list(_SHADOWING_GLOB_CASES.values()),
+    ids=list(_SHADOWING_GLOB_CASES),
+)
+def test_an_inner_active_glob_may_bind_ahead_of_an_outer_crate_source(
+    source: str, expected: list[Diagnostic]
+) -> None:
+    """An inner active glob may bind a name an outer crate item names.
+
+    An `extern crate self` declaration, an import that names an `extern crate` item and an
+    absolute alias of this file's own crate all name a crate item, and an active glob in an
+    inner item list may bind that name ahead of them, so the file has no confirmed type
+    source and the search stops. A module an outer item list declares, a keyword-rooted use
+    and a whole-root alias keep resolving outward, a disabled glob or `extern crate` counts
+    as absent, and an explicit inner import answers ahead of the glob. The rows are the
+    advance check's `S1`...`S8` fixtures.
+    """
+    assert _diagnostics(source) == expected
+
+
+_R1_OUT_OF_LINE_MODULE_CASES: dict[str, tuple[str, list[Diagnostic]]] = {
+    "mf-01-absolute-use-through-the-crate-alias": (
+        (
+            "pub struct L { v:bool }\n"
+            "pub struct R { v:i32 }\n"
+            "extern crate self as api_name;\n"
+            "pub mod local{pub(crate) type Picked=super::L;}\n"
+            "use ::api_name::local as binding;\n"
+            "pub fn read_dummy(x:&binding::Picked)->i32{x.v}\n"
+        ),
+        [
+            ("unused.field", 2, 16),
+        ],
+    ),
+    "mf-02-absolute-grouped-alias": (
+        (
+            "pub struct L { v:bool }\n"
+            "pub struct R { v:i32 }\n"
+            "extern crate self as api_name;\n"
+            "pub mod local{pub(crate) type Picked=super::L;}\n"
+            "use ::api_name::{local as binding};\n"
+            "pub fn read_dummy(x:&binding::Picked)->i32{x.v}\n"
+        ),
+        [
+            ("unused.field", 2, 16),
+        ],
+    ),
+    "mf-03-absolute-leading-marker-list": (
+        (
+            "pub struct L { v:bool }\n"
+            "pub struct R { v:i32 }\n"
+            "extern crate self as api_name;\n"
+            "pub mod local{pub(crate) type Picked=super::L;}\n"
+            "use ::{api_name::local as binding};\n"
+            "pub fn read_dummy(x:&binding::Picked)->i32{x.v}\n"
+        ),
+        [
+            ("unused.field", 2, 16),
+        ],
+    ),
+    "mf-04-whole-crate-alias": (
+        (
+            "pub struct L { v:bool }\n"
+            "pub struct R { v:i32 }\n"
+            "extern crate self as api_name;\n"
+            "pub mod local{pub(crate) type Picked=super::L;}\n"
+            "use ::api_name as binding;\n"
+            "pub fn read_dummy(x:&binding::local::Picked)->i32{x.v}\n"
+        ),
+        [
+            ("unused.field", 2, 16),
+        ],
+    ),
+    "mf-05-extern-crate-self-in-a-block": (
+        (
+            "pub struct L { v:bool }\n"
+            "pub struct R { v:i32 }\n"
+            "pub mod local{pub(crate) type Picked=super::L;}\n"
+            "pub fn read_dummy(){extern crate self as binding; let _=|x:&binding::local::Picked|->i"
+            "32{x.v};}\n"
+        ),
+        [
+            ("unused.field", 2, 16),
+        ],
+    ),
+    "mf-06-relative-self-own-alias": (
+        (
+            "pub struct L { v:bool }\n"
+            "pub struct R { v:i32 }\n"
+            "pub mod local{pub(crate) type Picked=super::L;}\n"
+            "extern crate self as own;\n"
+            "use self::own as binding;\n"
+            "pub fn read_dummy(x:&binding::local::Picked)->i32{x.v}\n"
+        ),
+        [
+            ("unused.field", 2, 16),
+        ],
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    list(_R1_OUT_OF_LINE_MODULE_CASES.values()),
+    ids=list(_R1_OUT_OF_LINE_MODULE_CASES),
+)
+def test_an_out_of_line_module_file_is_read_as_its_own_crate_root(
+    source: str, expected: list[Diagnostic]
+) -> None:
+    """Record the known R1 limit for a file an out-of-line `mod` declares.
+
+    Each file is analysed as its own crate root, so `extern crate self as api_name;` in
+    `part.rs` makes `::api_name::...` start at that file instead of the real crate root and
+    the field the real crate root's `local::Picked` aliases is reported unread. A crate root
+    (`lib.rs` holding `extern crate self as api_name; pub mod part; pub mod
+    local{pub(crate) type Picked=crate::part::R;}`) compiles these files and rustc reports
+    the unread field at `part.rs:1:16`; the assertions below record that known limit, not
+    the expected behavior. The rows are the advance check's `MF-1`...`MF-6` fixtures.
+    """
+    assert _diagnostics(source) == expected
