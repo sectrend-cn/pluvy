@@ -25,6 +25,7 @@ _MODULE_OWNERS = frozenset({"mod_item", "impl_item", "trait_item"})
 _TYPE_ITEMS = frozenset({"struct_item", "enum_item", "union_item", "trait_item", "type_item"})
 _METHOD_OWNERS = frozenset({"impl_item", "trait_item"})
 _PARAMETER_OWNERS = _TYPE_ITEMS | {"impl_item", "function_item"}
+_VALUE_ITEMS = frozenset({"function_item", "const_item", "static_item", "macro_definition"})
 _NAMED_ROOTS = frozenset({"identifier", "type_identifier", "crate", "self", "super"})
 _ABSOLUTE = ""
 
@@ -313,12 +314,14 @@ def _declared_module(scope: Node, name: str) -> Node | None:
 
 
 def _use_bindings(scope: Node, name: str) -> tuple[PathScope, ...]:
-    """Classify every active use binding of a name."""
+    """Classify every active use binding of a name; value-only bindings drop out."""
     return tuple(
-        _use_binding(child, entry)
+        binding
         for child in scope.named_children
         if child.type == "use_declaration" and not _never_enabled(child)
         for entry in _bound_entries(child, name)
+        for binding in (_use_binding(child, entry),)
+        if binding is not None
     )
 
 
@@ -335,8 +338,8 @@ def _strongest(bindings: tuple[PathScope, ...]) -> PathScope | None:
     return None
 
 
-def _use_binding(declaration: Node, entry: UseEntry) -> PathScope:
-    """Classify one use binding.
+def _use_binding(declaration: Node, entry: UseEntry) -> PathScope | None:
+    """Classify one use binding, keeping a value-only binding out of the type namespace.
 
     An externally rooted ``use`` leaves the file. A relative path names a module only
     through the scope that writes it, so it is owned by the file without an in-file module
@@ -354,14 +357,20 @@ def _use_binding(declaration: Node, entry: UseEntry) -> PathScope:
     return _target_binding(scope.container, segments[-1])
 
 
-def _target_binding(container: Node, name: str) -> PathScope:
+def _target_binding(container: Node, name: str) -> PathScope | None:
     """Classify what a confirmed container binds under a name in the type namespace.
 
-    A module continues a path, while any other item the container declares under the name
-    binds it without confirming a module, so the path cannot continue in the file.
+    A module continues a path. Items of the value namespace alone bind no type name, so the
+    search keeps moving outward unless the same container also imports or globs the name.
+    Every other outcome binds the type name without confirming a module for it.
     """
-    module = next((item for item in _live_items(container, name) if item.type == "mod_item"), None)
-    return ResolvedScope(module) if module is not None else StoppedScope()
+    items = _live_items(container, name)
+    module = next((item for item in items if item.type == "mod_item"), None)
+    if module is not None:
+        return ResolvedScope(module)
+    if items and all(item.type in _VALUE_ITEMS for item in items):
+        return None if not _imports_name(container, name) else StoppedScope()
+    return StoppedScope()
 
 
 def _relative_module(declaration: Node, name: str) -> bool:
@@ -378,6 +387,30 @@ def _live_items(container: Node, name: str) -> tuple[Node, ...]:
         and _named(child, name)
         and not _never_enabled(child)
     )
+
+
+def _imports_name(container: Node, name: str) -> bool:
+    """Report a container whose active use declarations may bind a name, globs included."""
+    return any(
+        entry.wildcard or entry.name == name
+        for declaration in _active_use_declarations(container)
+        for entry in _use_entries(declaration)
+    )
+
+
+def _active_use_declarations(container: Node) -> tuple[Node, ...]:
+    """Collect the use declarations one container keeps, in source order."""
+    return tuple(
+        child
+        for child in _members(container)
+        if child.type == "use_declaration" and not _never_enabled(child)
+    )
+
+
+def _use_entries(declaration: Node) -> tuple[UseEntry, ...]:
+    """Expand the use tree one declaration owns into its bindings."""
+    argument = field(declaration, "argument")
+    return _expand_use(argument) if argument is not None else ()
 
 
 def _bound_entries(declaration: Node, name: str) -> tuple[UseEntry, ...]:

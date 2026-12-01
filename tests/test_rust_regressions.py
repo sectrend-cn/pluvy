@@ -4398,3 +4398,1742 @@ def test_alias_right_hand_side_naming_its_own_parameter_stops_the_chain(
     that parameter still follows a homonym the file declares.
     """
     assert _diagnostics(source) == expected
+
+
+_STOPPED_PATH_CASES: dict[str, tuple[str, list[Diagnostic]]] = {
+    "a-reexported-module-in-middle": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod p{pub(crate) use crate::q::m as hop;}mod q{pub mod "
+            "m{pub(crate) type L=crate::R;}}\n"
+            "type Alias=crate::p::hop::L;\n"
+            "pub fn read(x:&Alias)->i32{x.v}"
+        ),
+        [],
+    ),
+    "a-promoted-root-can-confirm-terminal": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod p{pub(crate) use crate::q::inner as sub;}mod q{pub(crate) mod "
+            "inner{pub(crate) type L=crate::R;}}\n"
+            "pub fn go(){use crate as a;type Alias=a::p::sub::L;let "
+            "_=|x:&Alias|->i32{x.v};}"
+        ),
+        [],
+    ),
+    "a-reexport-repeated-module-two-hops": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod p{pub(crate) use crate::q::hop as m;}mod q{pub(crate) use "
+            "crate::target as hop;}pub mod target{pub(crate) type "
+            "L=crate::R;}type Start=crate::p::m::L;\n"
+            "pub fn read(x:&Start)->i32{x.v}"
+        ),
+        [],
+    ),
+    "a-same-annotation-as-root-struct": (
+        (
+            "struct Id { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod p{pub(crate) use crate::q::Hop as R;}mod q{pub(crate) use "
+            "crate::R as Hop;}mod m{type Id=crate::p::R;pub fn "
+            "read(x:&Id)->i32{x.v}}"
+        ),
+        [],
+    ),
+    "a-same-annotation-after-import": (
+        (
+            "struct Id { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod p{pub(crate) use crate::q::Hop as R;}mod q{pub(crate) use "
+            "crate::R as Hop;}mod m{pub(crate) type Id=crate::p::R;}pub fn "
+            "go(){use crate::m::Id;let _=|x:&Id|->i32{x.v};}"
+        ),
+        [],
+    ),
+    "e-associated-path-after-alias": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod m{pub(crate) type L=crate::L;} use m as A; trait Tr{type "
+            "L;}struct W;impl Tr for W{type L=R;}type Alias<A>=<A as Tr>::L;\n"
+            "pub fn read(x:&Alias<W>)->i32{x.v}"
+        ),
+        [],
+    ),
+    "e-bound-stopped-after-aliased-annotation": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "trait Tr{type L;}struct W;impl Tr for W{type L=R;} mod A "
+            "{pub(crate) type L=crate::R;}type Alias<A:Tr>=A::L;type "
+            "Go=Alias<W>;\n"
+            "pub fn read(x:&Go)->i32{x.v}"
+        ),
+        [],
+    ),
+    "e-generic-own-helper-conditional": (
+        (
+            "struct Id { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod A{pub(crate) type Id=crate::R;}trait Tr{type Id;}struct "
+            "W;impl Tr for W{type Id=R;}type Alias<A:Tr>=A::Id;type "
+            "Go=Alias<W>;\n"
+            "pub fn read(x:&Go)->i32{x.v}"
+        ),
+        [],
+    ),
+    "e-generic-direct-last-segment": (
+        (
+            "struct Id { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "trait Trait{type Id;}mod A{pub(crate) type Id=crate::R;} pub fn "
+            "go<A:Trait<Id=R>>(x:&A::Id)->i32{x.v}"
+        ),
+        [],
+    ),
+    "f-absolute-extern-self-local-terminal": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "extern crate self as api;pub mod m{pub(crate) type L=crate::R;}\n"
+            "pub fn go(){use crate as api;type Alias=::api::m::L;let "
+            "_=|x:&Alias|->i32{x.v};}"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "f-absolute-extern-self-specific": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "extern crate self as api;pub mod m{pub(crate) type L=crate::R;}\n"
+            "pub fn go(){use crate::m as api;type Alias=::api::m::L;let "
+            "_=|x:&Alias|->i32{x.v};}"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "f-absolute-extern-self-direct": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "extern crate self as api;pub mod m{pub(crate) type L=crate::R;}\n"
+            "pub fn go(){use crate as api;let _=|x:&::api::m::L|->i32{x.v};}"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "f-root-marker-new-final-decoy": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "extern crate self as root;pub mod real{pub(crate) type "
+            "L=crate::R;}mod shim{pub mod real{pub(crate) type L=crate::R;}} "
+            "use crate::shim as local;\n"
+            "pub fn go(){use crate::shim as root;type "
+            "Alias=::root::real::L;let _=|x:&Alias|->i32{x.v};}"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "f-absolute-extern-terminal-min": (
+        (
+            "struct Id { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "extern crate self as api;mod m{pub(crate) type Id=crate::R;}mod "
+            "shim{pub mod m{pub(crate) type Id=crate::R;}}\n"
+            "pub fn f(){use crate::shim as api;type X=::api::m::Id;let "
+            "_=|x:&X|->i32{x.v};}"
+        ),
+        [("unused.field", 1, 13)],
+    ),
+    "f-nested-absolute-core-extern-self": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "extern crate self as root;pub(crate) type Pick=R; mod bad "
+            "{pub(crate) type Pick=crate::L;}\n"
+            "pub fn go(){use crate::bad as root;{let _=|x:&::root::Pick|x.v;}}"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "f-root-alias-absolute": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "extern crate self as root;pub(crate) type Pick=R; mod "
+            "bad{pub(crate) type Pick=crate::L;}use bad as root2;\n"
+            "pub fn read(x:&::root::Pick)->i32{x.v}"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "f-absolute-core-range": (
+        (
+            "struct Range {start:usize}\n"
+            "struct Another {start:usize}\n"
+            "pub fn go(){let _=|x:&::core::ops::Range<usize>|x.start;}"
+        ),
+        [("unused.field", 2, 17)],
+    ),
+    "a-reexport-tail-hidden-by-disabled-import": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod p {pub(crate) use crate::R as Who; #[cfg(any())] pub(crate) "
+            "use crate::L as Who;}type Alias=crate::p::Who;pub fn "
+            "read(x:&Alias)->i32{x.v}"
+        ),
+        [("unused.field", 2, 12)],
+    ),
+    "a-reexport-tail-live-last": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod p {#[cfg(any())] pub(crate) use crate::L as Who;pub(crate) "
+            "use crate::R as Who;}type Alias=crate::p::Who;pub fn "
+            "read(x:&Alias)->i32{x.v}"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "A-A-bracketed-concrete-qself-in-alias": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "trait Tr{type L;} struct W; impl Tr for W{type L=R;}\n"
+            "type Alias=<W as Tr>::L;\n"
+            "pub fn read(x:&Alias)->i32{x.v}"
+        ),
+        [],
+    ),
+    "A-A-bracketed-direct-annotation": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "trait Tr{type L;} struct W; impl Tr for W{type L=R;}\n"
+            "pub fn read(x:&<W as Tr>::L)->i32{x.v}"
+        ),
+        [],
+    ),
+    "A-A-own-param-qualified-rhs-direct": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "trait Tr{type L;} struct W; impl Tr for W{type L=R;} mod "
+            "A{pub(crate) type L=crate::L;}\n"
+            "type Alias<A:Tr>=A::L;\n"
+            "pub fn read(x:&Alias<W>)->i32{x.v}"
+        ),
+        [],
+    ),
+    "A-A-extern-self-alias-inside-module": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "extern crate self as api; pub mod m{pub(crate) type L=crate::R;}\n"
+            "mod outer{pub(crate) type Alias=::api::m::L; pub fn "
+            "read(x:&Alias)->i32{x.v}}"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "A-A-extern-self-two-hop": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "extern crate self as api; pub mod m{pub(crate) type L=crate::R;}\n"
+            "type Alias=::api::m::L; type Go=Alias;\n"
+            "pub fn read(x:&Go)->i32{x.v}"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "A-A-extern-self-plain-segment": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "extern crate self as api; pub mod m{pub(crate) type L=crate::R;}\n"
+            "type Alias=api::m::L;\n"
+            "pub fn read(x:&Alias)->i32{x.v}"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "A-A-middle-reexport-super-relative": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod p{pub(crate) use super::q as sub;} mod q{pub(crate) type "
+            "L=crate::R;}\n"
+            "type Alias=crate::p::sub::L;\n"
+            "pub fn read(x:&Alias)->i32{x.v}"
+        ),
+        [],
+    ),
+    "A-A-bound-module-then-middle-reexport": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod p{pub(crate) use crate::q as sub;} mod q{pub(crate) type "
+            "L=crate::R;}\n"
+            "mod w{use super::p as a; pub(crate) type Alias=a::sub::L; pub fn "
+            "read(x:&Alias)->i32{x.v}}"
+        ),
+        [],
+    ),
+    "A-A-bound-in-file-unresolvable": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod p{pub(crate) use crate::q::m as hop;} mod q{pub mod "
+            "m{pub(crate) type L=crate::R;}}\n"
+            "use crate::p::hop as a; type Alias=a::L;\n"
+            "pub fn read(x:&Alias)->i32{x.v}"
+        ),
+        [],
+    ),
+    "A-A-relative-use-alias-homonym": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod b{pub(crate) type L=crate::R;}\n"
+            "use b as a; type Alias=a::L;\n"
+            "pub fn read(x:&Alias)->i32{x.v}"
+        ),
+        [],
+    ),
+    "A-A-relative-use-direct": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod b{pub(crate) type L=crate::R;}\n"
+            "use b as a;\n"
+            "pub fn read(x:&a::L)->i32{x.v}"
+        ),
+        [],
+    ),
+    "A-A-real-external-core-local-homonym": (
+        (
+            "struct Duration { n: i32 }\n"
+            "type Pick = ::core::time::Duration;\n"
+            "pub fn read(x:&Pick)->u64{x.as_secs()}\n"
+            "pub fn mk()->Duration{Duration{n:1}}"
+        ),
+        [("unused.field", 1, 19)],
+    ),
+    "K-K-f07": (
+        (
+            "struct String { n: i32 }\n"
+            "type Pick = ::std::string::String;\n"
+            "pub fn read(x: &Pick) -> usize { x.len() }\n"
+            "pub fn mk() -> String { String { n: 1 } }"
+        ),
+        [("unused.field", 1, 17)],
+    ),
+    "K-K-f08": (
+        (
+            "struct String { n: i32 }\n"
+            "pub fn read(x: &::std::string::String) -> usize { x.len() }\n"
+            "pub fn mk() -> String { String { n: 1 } }"
+        ),
+        [("unused.field", 1, 17)],
+    ),
+    "K-K-II-external-qualified-field": (
+        (
+            "struct Left { n: i32 }\n"
+            "struct Right { n: i32 }\n"
+            "mod m { pub(crate) type Left = crate::Right; }\n"
+            "pub fn run(x:&crate::m::Left)->i32{x.n}"
+        ),
+        [("unused.field", 1, 15)],
+    ),
+    "K-K-bare-concrete": (
+        ("struct L { v:i32 }\nstruct R { v:i32 }\ntype Pick=R;pub fn run(x:&Pick)->i32{x.v}"),
+        [("unused.field", 1, 12)],
+    ),
+    "K-K-result-alias": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "type Pick=R;pub fn mk()->Pick{R{v:1}} pub fn r(p:Pick)->i32{p.v}"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "K-K-self-type-impl": (
+        ("struct S{v:i32} impl S{pub fn new()->Self{S{v:1}} pub fn r(&self)->i32{self.v}}"),
+        [],
+    ),
+    "i1-01 generic alias rhs is param assoc path, direct use": (
+        (
+            "struct Id { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "trait Tr{type Id;}struct W;impl Tr for W{type Id=R;}type "
+            "Alias<A:Tr>=A::Id;\n"
+            "pub fn read(x:&Alias<W>)->i32{x.v}\n"
+        ),
+        [],
+    ),
+    "i1-02 bracketed concrete qself alias, closure param": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "trait Tr{type L;}struct W;impl Tr for W{type L=R;}type Alias=<W "
+            "as Tr>::L;\n"
+            "pub fn go(){let _=|x:&Alias|x.v;}\n"
+        ),
+        [],
+    ),
+    "i1-03 self-extern absolute path, middle re-export": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "extern crate self as api;mod p{pub(crate) use crate::q::m as "
+            "hop;}mod q{pub mod m{pub(crate) type L=crate::R;}}\n"
+            "type Alias=::api::p::hop::L;\n"
+            "pub fn go(x:&Alias)->i32{x.v}\n"
+        ),
+        [],
+    ),
+    "i1-04 crate-root alias, middle re-export": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod p{pub(crate) use crate::q::m as hop;}mod q{pub mod "
+            "m{pub(crate) type L=crate::R;}}\n"
+            "pub fn go(){use crate as a;type Alias=a::p::hop::L;let "
+            "_=|x:&Alias|->i32{x.v};}\n"
+        ),
+        [],
+    ),
+    "i1-05 bound module, terminal is a type re-export": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod p{pub(crate) use crate::q::L as Pick;}mod q{pub(crate) type "
+            "L=crate::R;}\n"
+            "pub fn go(){use crate::p as a;type Alias=a::Pick;let "
+            "_=|x:&Alias|->i32{x.v};}\n"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "i1-06 two hops, second hop stops at a re-exported module": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod p{pub(crate) use crate::q::Pick as Pick;}mod q{pub(crate) "
+            "type Pick=crate::R;}\n"
+            "type A=B;type B=crate::p::Pick;\n"
+            "pub fn read(x:&A)->i32{x.v}\n"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+}
+
+_STOPPED_PARAMETER_CASES: dict[str, tuple[str, list[Diagnostic]]] = {
+    "b-annotation-and-parameter-both-homonyms": (
+        (
+            "struct Id { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod p{pub(crate) type Id<R=crate::R>=R;}\n"
+            "pub fn read(x:&crate::p::Id)->i32{x.v}"
+        ),
+        [],
+    ),
+    "b-bare-annotation-shadow-default": (
+        (
+            "struct Id { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod p{type Id<R=crate::R>=R;pub fn read(x:&Id)->i32{x.v}}"
+        ),
+        [],
+    ),
+    "b-imported-annotation-shadow": (
+        (
+            "struct Id { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod p{pub(crate) type Id<R=crate::R>=R;}pub fn go(){use "
+            "crate::p::Id;let _=|x:&Id|->i32{x.v};}"
+        ),
+        [],
+    ),
+    "b-annotation-homonym-default": (
+        (
+            "struct Id { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod p{pub(crate) type Id<T=crate::R>=T;}\n"
+            "pub fn read(x:&crate::p::Id)->i32{x.v}"
+        ),
+        [],
+    ),
+    "b-double-ref-to-parameter": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "type Id<'a,L=R>=&'a &'a L; type Alias=Id<'static>;pub fn "
+            "read(x:&Alias)->i32{x.v}"
+        ),
+        [],
+    ),
+    "b-bare-reference-parameter": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "type Id<'x,L=R>=&'x L; type Alias=Id<'static>;pub fn "
+            "read(x:&Alias)->i32{x.v}"
+        ),
+        [],
+    ),
+    "b-const-and-own-param": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "type Id<const N:usize,L=R>=L; type Alias=Id<3>;pub fn "
+            "read(x:&Alias)->i32{x.v}"
+        ),
+        [],
+    ),
+    "b-qualified-no-default": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod m{pub(crate) type Id<L>=L;}type Alias=crate::m::Id<R>;pub fn "
+            "read(x:&Alias)->i32{x.v}"
+        ),
+        [],
+    ),
+    "b-alias-in-method-block": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "pub fn go(){type Id<L=R>=L; type Alias=Id;{let _=|x:&Alias|x.v;}}"
+        ),
+        [],
+    ),
+    "b-wrapped-qualified-vec": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "type Id<L=R>=std::vec::Vec<L>;type Alias=Id;pub fn "
+            "go(x:&Alias)->i32{x[0].v}"
+        ),
+        [],
+    ),
+    "b-param-is-not-qualified-final": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod m{pub(crate) type L<T>=T;} type Id<L=R>=crate::m::L<L>; type "
+            "Alias=Id;pub fn read(x:&Alias)->i32{x.v}"
+        ),
+        [("unused.field", 2, 12)],
+    ),
+    "b-no-parameter-const-control": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "type Id<const L:usize>=crate::L; type Alias=Id<3>;pub fn "
+            "read(x:&Alias)->i32{x.v}"
+        ),
+        [("unused.field", 2, 12)],
+    ),
+    "b-raw-identifier-param": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "type Id<r#L=R>=L;type Alias=Id;pub fn read(x:&Alias)->i32{x.v}"
+        ),
+        [("unused.field", 2, 12)],
+    ),
+    "b-raw-identifier-rhs": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "type Id<L=R>=r#L;type Alias=Id;pub fn read(x:&Alias)->i32{x.v}"
+        ),
+        [],
+    ),
+    "b-raw-keyword-equivalent": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "type Id<r#L=R>=L;type Alias=Id;\n"
+            "pub fn read(x:&Alias)->i32{x.v}"
+        ),
+        [("unused.field", 2, 12)],
+    ),
+    "b-lifetime-and-const": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "type Id<'a,const N:usize,L=R>=&'a L;type Alias=Id<'static,5>;pub "
+            "fn read(x:&Alias)->i32{x.v}"
+        ),
+        [],
+    ),
+    "B-B-closure-param-bracketed-stop": (
+        (
+            "struct Id { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "trait Tr{type Id;} struct W; impl Tr for W{type Id=crate::R;}\n"
+            "mod p{pub(crate) type Id=<crate::W as crate::Tr>::Id; pub fn "
+            "go(){let _=|x:&Id|->i32{x.v};}}"
+        ),
+        [],
+    ),
+    "B-B-param-middle-reexport-homonym": (
+        (
+            "struct Id { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod p{pub(crate) use crate::q::inner as sub;} mod q{pub(crate) "
+            "mod inner{pub(crate) type Id=crate::R;}}\n"
+            "mod m{pub(crate) type Id=crate::p::sub::Id; pub fn "
+            "read(x:&Id)->i32{x.v}}"
+        ),
+        [],
+    ),
+    "B-B-two-hop-stop-at-second": (
+        (
+            "struct Id { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod p{pub(crate) type Id=Mid; pub(crate) type Mid<T=crate::R>=T; "
+            "pub fn read(x:&Id)->i32{x.v}}"
+        ),
+        [],
+    ),
+    "B-B-impl-method-param-homonym": (
+        (
+            "struct Id { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod p{pub(crate) type Id<T=crate::R>=T; pub struct S; impl S{pub "
+            "fn read(&self, x:&Id)->i32{x.v}}}"
+        ),
+        [],
+    ),
+    "B-B-trait-default-method-param-homonym": (
+        (
+            "struct Id { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod p{pub(crate) type Id<T=crate::R>=T; pub trait Q{fn "
+            "read(&self, x:&Id)->i32{x.v}}}"
+        ),
+        [],
+    ),
+    "B-B-resolved-alias-param-control": (
+        (
+            "struct Id { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod p{pub(crate) type Id=crate::R; pub fn read(x:&Id)->i32{x.v}}"
+        ),
+        [("unused.field", 1, 13)],
+    ),
+    "i2-07 trait method param, own-module alias with default": (
+        (
+            "struct Id { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod p{type Id<R=crate::R>=R;pub trait T{fn "
+            "read(&self,x:&Id)->i32{x.v}}pub struct S;impl T for S{}}\n"
+        ),
+        [],
+    ),
+    "i2-08 sibling module imports the alias, param homonym": (
+        (
+            "struct Id { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod p{pub(crate) type Id<R=crate::R>=R;}mod q{use "
+            "crate::p::Id;pub fn read(x:&Id)->i32{x.v}}\n"
+        ),
+        [],
+    ),
+    "i2-09 impl method param, own-module alias with default": (
+        (
+            "struct Id { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod p{type Id<R=crate::R>=R;pub struct S;impl S{pub fn "
+            "read(&self,x:&Id)->i32{x.v}}}\n"
+        ),
+        [],
+    ),
+    "i2-10 stopped param is reassigned inside the body": (
+        (
+            "struct Id { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod p{type Id<R=crate::R>=R;pub fn read(mut "
+            "x:&Id)->i32{x=&crate::R{v:1};x.v}}\n"
+        ),
+        [("unused.field", 1, 13)],
+    ),
+    "i2-11 two stopped params, both homonyms, both fields read": (
+        (
+            "struct Id { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod p{type Id<R=crate::R>=R;type Jj<X=crate::R>=X;pub fn "
+            "read(x:&Id,y:&Jj)->i32{x.v+y.v}}\n"
+        ),
+        [],
+    ),
+    "i2-12 self-rooted qualified annotation to a defaulted alias": (
+        (
+            "struct Id { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod p{type Id<R=crate::R>=R;pub fn read(x:&self::Id)->i32{x.v}}\n"
+        ),
+        [],
+    ),
+}
+
+_VALUE_ONLY_IMPORT_CASES: dict[str, tuple[str, list[Diagnostic]]] = {
+    "d-value-only-fn": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod a {pub(crate) type Pick=crate::L;} mod b {pub(crate) type "
+            "Pick=crate::R;}\n"
+            "pub fn val(){}\n"
+            "pub fn go(){use crate::val as a;let _=|x:&a::Pick|x.v;}"
+        ),
+        [("unused.field", 2, 12)],
+    ),
+    "d-value-only-const": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod a {pub(crate) type Pick=crate::L;} mod b {pub(crate) type "
+            "Pick=crate::R;}\n"
+            "pub const val:i32=1;\n"
+            "pub fn go(){use crate::val as a;let _=|x:&a::Pick|x.v;}"
+        ),
+        [("unused.field", 2, 12)],
+    ),
+    "d-value-only-static": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod a {pub(crate) type Pick=crate::L;} mod b {pub(crate) type "
+            "Pick=crate::R;}\n"
+            "pub static val:i32=1;\n"
+            "pub fn go(){use crate::val as a;let _=|x:&a::Pick|x.v;}"
+        ),
+        [("unused.field", 2, 12)],
+    ),
+    "d-value-only-flips-used-field": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod a{pub(crate) type L=crate::R;}pub const val:i32=1;\n"
+            "pub fn go(){use crate::val as a;type Alias=a::L;let "
+            "_=|x:&Alias|->i32{x.v};}"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "d-value-only-direct-field": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod a{pub(crate) type L=crate::R;}pub const val:i32=1;\n"
+            "pub fn go(){use crate::val as a;let _=|x:&a::L|->i32{x.v};}"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "d-two-imports-value-first": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod a {pub(crate) type Pick=crate::L;} mod b {pub(crate) type "
+            "Pick=crate::R;}\n"
+            "pub const val:i32=1;\n"
+            "pub fn go(){use crate::val as a; use crate::b as a;let "
+            "_=|x:&a::Pick|x.v;}"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "d-two-imports-type-first": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod a {pub(crate) type Pick=crate::L;} mod b {pub(crate) type "
+            "Pick=crate::R;}\n"
+            "pub const val:i32=1;\n"
+            "pub fn go(){use crate::b as a; use crate::val as a;let "
+            "_=|x:&a::Pick|x.v;}"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "d-macro-only-import": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod a {pub(crate) type Pick=crate::L;} mod b {pub(crate) type "
+            "Pick=crate::R;}\n"
+            "#[macro_export] macro_rules! val{()=>{}}\n"
+            "pub fn go(){use crate::val as a;let _=|x:&a::Pick|x.v;}"
+        ),
+        [("unused.field", 2, 12)],
+    ),
+    "d-one-use-both-namespaces": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod a {pub(crate) type Pick=crate::L;} mod b {pub(crate) type "
+            "Pick=crate::R;}\n"
+            "pub const val:i32=1;\n"
+            "pub fn go(){use crate::{val as a,b as a};let _=|x:&a::Pick|x.v;}"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "d-root-two-level": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod a {pub(crate) type Pick=crate::L;} mod b {pub(crate) type "
+            "Pick=crate::R;}\n"
+            "pub fn go(){use crate as root; {let _=|x:&root::b::Pick|x.v;}}"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "d-self-prefix-block": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod a {pub(crate) type Pick=crate::L;} mod b {pub(crate) type "
+            "Pick=crate::R;}\n"
+            "pub fn go(){use self::{b as a}; {let _=|x:&a::Pick|x.v;}}"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "d-super-prefix-module": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod a {pub(crate) type Pick=crate::L;} mod b {pub(crate) type "
+            "Pick=crate::R;}\n"
+            "mod here{use super::{b as a}; pub fn read(x:&a::Pick)->i32{x.v}}"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "d-self-prefix-module": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod here{mod b {pub(crate) type Pick=crate::R;} use self::b as a; "
+            "pub fn read(x:&a::Pick)->i32{x.v}}"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "d-super-prefix-block": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod a {pub(crate) type Pick=crate::L;} mod b {pub(crate) type "
+            "Pick=crate::R;}\n"
+            "mod here {pub fn go(){use super::{b as a}; {let "
+            "_=|x:&a::Pick|x.v;}}}"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "d-relative-inside-two-blocks": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod a {pub(crate) type Pick=crate::L;} mod b {pub(crate) type "
+            "Pick=crate::R;}\n"
+            "pub fn go(){use crate::a as a; {use b as a; {let "
+            "_=|x:&a::Pick|x.v;}}}"
+        ),
+        [],
+    ),
+    "d-module-boundary-external": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod a {pub(crate) type Pick=crate::L;} mod b {pub(crate) type "
+            "Pick=crate::R;}\n"
+            "mod here{use std::process as a; pub fn "
+            "read(x:&a::Output)->usize{x.stdout.len()}}"
+        ),
+        [("unused.field", 1, 12), ("unused.field", 2, 12)],
+    ),
+    "d-block-alias-unresolved-intermediate": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod a{pub(crate) type L=crate::L;}mod b{pub(crate) type "
+            "L=crate::R;}\n"
+            "pub fn go(){use b as a;type Start=a::L;let _=|x:&Start|x.v;}"
+        ),
+        [],
+    ),
+    "C-C-value-fn-in-use-list": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod a{pub(crate) type Pick=crate::R;}\n"
+            "pub fn val(){}\n"
+            "pub fn go(){use crate::{val as a};let _=|x:&a::Pick|->i32{x.v};}"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "C-C-inner-value-over-outer-type-import": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod a{pub(crate) type Pick=crate::L;} mod b{pub(crate) type "
+            "Pick=crate::R;}\n"
+            "pub fn val(){}\n"
+            "pub fn go(){use crate::b as a;{use crate::val as a;let "
+            "_=|x:&a::Pick|->i32{x.v};}}"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "C-C-value-fn-in-submodule": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod a{pub(crate) type Pick=crate::R;}\n"
+            "mod vals{pub fn f(){}}\n"
+            "pub fn go(){use crate::vals::f as a;let _=|x:&a::Pick|->i32{x.v};}"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "C-C-module-level-value-then-type-import": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod a{pub(crate) type Pick=crate::L;} mod b{pub(crate) type "
+            "Pick=crate::R;}\n"
+            "pub const VAL:i32=1;\n"
+            "mod w{use crate::VAL as a; use crate::b as a; pub fn "
+            "read(x:&a::Pick)->i32{x.v}}"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "C-C-static-self-prefix-in-module": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod w{mod a{pub(crate) type Pick=crate::R;} pub(crate) static "
+            "VAL:i32=1; pub fn go(){use self::VAL as a;let "
+            "_=|x:&a::Pick|->i32{x.v};}}"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "C-C-crate-self-and-value-in-one-list": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "type Pick=R; mod a{pub(crate) type Pick=crate::L;}\n"
+            "pub fn val(){}\n"
+            "pub fn go(){use crate::{self as a, val as a};let "
+            "_=|x:&a::Pick|->i32{x.v};}"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "C-C-type-import-then-value-import-block": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod a{pub(crate) type Pick=crate::L;} mod b{pub(crate) type "
+            "Pick=crate::R;}\n"
+            "pub static VAL:i32=1;\n"
+            "pub fn go(){use crate::b as a; use crate::VAL as a;let "
+            "_=|x:&a::Pick|->i32{x.v};}"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "C-C-fn-and-module-same-name-control": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod a{pub(crate) type Pick=crate::L;}\n"
+            "mod vals{pub fn x(){} pub mod x{pub(crate) type Pick=crate::R;}}\n"
+            "pub fn go(){use crate::vals::x as a;let _=|x:&a::Pick|->i32{x.v};}"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "C-C-self-and-fn-in-one-list": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod a{pub(crate) type Pick=crate::L;}\n"
+            "mod b{pub(crate) type Pick=crate::R; pub fn f(){}}\n"
+            "pub fn go(){use crate::b::{self as a, f as a};let "
+            "_=|x:&a::Pick|->i32{x.v};}"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "C-C-value-via-reexport-unknown": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod a{pub(crate) type Pick=crate::R;}\n"
+            "mod p{pub(crate) use crate::q::val as hop;} mod q{pub fn val(){}}\n"
+            "pub fn go(){use crate::p::hop as a;let _=|x:&a::Pick|->i32{x.v};}"
+        ),
+        [],
+    ),
+    "C-C-macro-exported-from-submodule": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod a{pub(crate) type Pick=crate::R;}\n"
+            "mod mm{#[macro_export] macro_rules! val{()=>{}}}\n"
+            "pub fn go(){use crate::val as a;let _=|x:&a::Pick|->i32{x.v};}"
+        ),
+        [],
+    ),
+    "C-C-value-beside-glob-unknown": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod a{pub(crate) type Pick=crate::R;}\n"
+            "mod p{pub(crate) use crate::q::*; pub fn val(){}} mod q{}\n"
+            "pub fn go(){use crate::p::val as a;let _=|x:&a::Pick|->i32{x.v};}"
+        ),
+        [],
+    ),
+    "i3-13 one use list binds value and type namespaces": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod a {pub(crate) type Pick=crate::L;}\n"
+            "mod b {pub(crate) type Pick=crate::R;}\n"
+            "pub const val:i32=1;\n"
+            "pub fn go(){use crate::{val as a, b as a};let _=|x:&a::Pick|x.v;}\n"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "i3-14 block value import, enclosing module declares mod a": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "pub const val:i32=1;\n"
+            "mod o{mod a{pub(crate) type Pick=crate::L;}pub fn f(){use "
+            "crate::val as a;let _=|x:&a::Pick|x.v;}}\n"
+        ),
+        [("unused.field", 2, 12)],
+    ),
+    "i3-15 super value import in a block, same module declares mod a": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod o{pub(crate) fn val(){} mod inner{mod a{pub(crate) type "
+            "Pick=crate::L;}pub fn go(){use super::val as a;let "
+            "_=|x:&a::Pick|x.v;}}}\n"
+        ),
+        [("unused.field", 2, 12)],
+    ),
+    "i3-16 fn import is value-only, outer root mod a": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod a {pub(crate) type Pick=crate::L;}\n"
+            "mod b {pub(crate) type Pick=crate::R;}\n"
+            "pub fn f(){}\n"
+            "pub fn go(){use crate::f as a;let _=|x:&a::Pick|x.v;}\n"
+        ),
+        [("unused.field", 2, 12)],
+    ),
+    "i3-17 block value import beside a block mod of the same name": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod b {pub(crate) type Pick=crate::R;}\n"
+            "pub const val:i32=1;\n"
+            "pub fn go(){use crate::val as a;mod a{pub(crate) type "
+            "Pick=crate::R;}let _=|x:&a::Pick|x.v;}\n"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "i3-18 value import with no outer type binding": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod a {pub(crate) type Pick=crate::L;}\n"
+            "pub const val:i32=1;\n"
+            "pub fn go(){use crate::val as a;let _=|x:&a::Pick|x.v;}\n"
+        ),
+        [("unused.field", 2, 12)],
+    ),
+}
+
+_INNER_BLOCK_BINDING_CASES: dict[str, tuple[str, list[Diagnostic]]] = {
+    "e-block-item-shadows-generic": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod m {pub(crate) type Pick=crate::L;} use crate::m as A; trait "
+            "Tr {type Pick;}\n"
+            "pub fn go<A>(){ mod A {pub(crate) type Pick=crate::R;} let "
+            "_=|x:&A::Pick|x.v;}"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "e-block-use-shadows-generic": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod m {pub(crate) type Pick=crate::L;} use crate::m as A; trait "
+            "Tr {type Pick;}\n"
+            "mod b {pub(crate) type Pick=crate::R;} pub fn go<A>(){{use "
+            "crate::b as A;let _=|x:&A::Pick|x.v;}}"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "e-impl-method-block-shadow": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod m {pub(crate) type Pick=crate::L;} use crate::m as A; trait "
+            "Tr {type Pick;}\n"
+            "struct S<A>(A); impl<A> S<A>{pub fn go(){mod A{pub(crate) type "
+            "Pick=crate::R;}let _=|x:&A::Pick|x.v;}}"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "e-trait-method-shadow": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod m {pub(crate) type Pick=crate::L;} use crate::m as A; trait "
+            "Tr {type Pick;}\n"
+            "pub trait T<A>{fn go(){use crate as A;let _=|x:&A::Pick|x.v;}} "
+            "type Pick=R;"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "e-type-in-const-block": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod m {pub(crate) type Pick=crate::L;} use crate::m as A; trait "
+            "Tr {type Pick;}\n"
+            "pub fn go<A>(){const P: fn(&crate::L)->i32={mod A{pub(crate) type "
+            "Pick=crate::L;}|x:&A::Pick|x.v};let _=P;}"
+        ),
+        [("unused.field", 2, 12)],
+    ),
+    "e-block-item-shadows-param-false-positive": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "pub fn f<A>() { mod A {pub(crate) type L=crate::R;} let "
+            "_=|x:&A::L|->i32{x.v};}"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "e-block-use-shadows-param-false-positive": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod b{pub(crate) type L=crate::R;}pub fn f<A>() {use crate::b as "
+            "A; let _=|x:&A::L|->i32{x.v};}"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "e-const-parameter-in-method": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod m {pub(crate) type Pick=crate::L;} use crate::m as A; trait "
+            "Tr {type Pick;}\n"
+            "pub trait T{fn go<const A:usize>(){let _=|x:&A::Pick|x.v;}}"
+        ),
+        [("unused.field", 2, 12)],
+    ),
+    "e-lifetime-and-module": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod m {pub(crate) type Pick=crate::L;} use crate::m as A; trait "
+            "Tr {type Pick;}\n"
+            "pub fn go<'A>(x:&'A A::Pick)->i32{x.v}"
+        ),
+        [("unused.field", 2, 12)],
+    ),
+    "e-trait-required-signature": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod A{pub(crate) type Pick=crate::L;}trait Tr{type Pick;}struct "
+            "W;impl Tr for W{type Pick=R;}pub trait Api{fn out<A:Tr<Pick=R>>() "
+            "-> A::Pick;}pub fn read<P:Api>()->i32{P::out::<W>().v}"
+        ),
+        [],
+    ),
+    "e-impl-associated-type": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod A{pub(crate) type Pick=crate::L;}trait Tr{type Pick;}struct "
+            "W;impl Tr for W{type Pick=R;}trait Api{type Out;}struct "
+            "S<A>(A);impl<A:Tr> Api for S<A>{type Out=A::Pick;}type "
+            "Alias=<S<W> as Api>::Out;pub fn read(x:&Alias)->i32{x.v}"
+        ),
+        [],
+    ),
+    "e-trait-default-own-where": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod m {pub(crate) type Pick=crate::L;} use crate::m as A; trait "
+            "Tr {type Pick;}\n"
+            "pub trait U {fn go<A>() where A:Tr<Pick=R>{let "
+            "_=|x:&A::Pick|x.v;}}"
+        ),
+        [],
+    ),
+    "e-closure-where-bound": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod m {pub(crate) type Pick=crate::L;} use crate::m as A; trait "
+            "Tr {type Pick;}\n"
+            "pub fn go<A>() where A:Tr<Pick=R>{let _=||{let "
+            "_=|x:&A::Pick|x.v;};}"
+        ),
+        [],
+    ),
+    "e-nested-function-own-where": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod m {pub(crate) type Pick=crate::L;} use crate::m as A; trait "
+            "Tr {type Pick;}\n"
+            "pub fn go(){fn nested<A>() where A:Tr<Pick=R>{let "
+            "_=|x:&A::Pick|x.v;} let _=nested::<Witness>;}struct Witness;impl "
+            "Tr for Witness{type Pick=R;}"
+        ),
+        [],
+    ),
+    "e-raw-generic-identifier": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod A{pub(crate) type Pick=crate::L;}trait Tr{type Pick;}\n"
+            "pub fn go<r#A:Tr<Pick=R>>(x:&A::Pick)->i32{x.v}"
+        ),
+        [("unused.field", 2, 12)],
+    ),
+    "D-D-trait-default-method-block-mod": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod m{pub(crate) type Pick=crate::L;} use crate::m as A;\n"
+            "pub trait T2<A>{fn go(&self){mod A{pub(crate) type "
+            "Pick=crate::R;} let _=|x:&A::Pick|->i32{x.v};}}"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "D-D-nested-blocks-use": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod m{pub(crate) type Pick=crate::L;} use crate::m as A;\n"
+            "mod b{pub(crate) type Pick=crate::R;}\n"
+            "pub fn go<A>(){{{use crate::b as A;let "
+            "_=|x:&A::Pick|->i32{x.v};}}}"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "D-D-impl-method-block-use": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod b{pub(crate) type Pick=crate::R;}\n"
+            "pub struct S<A>(pub A); impl<A> S<A>{pub fn go(&self){use "
+            "crate::b as A;let _=|x:&A::Pick|->i32{x.v};}}"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "D-D-associated-const-block-mod": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "pub struct S<A>(pub A); impl<A> S<A>{pub const P: "
+            "fn(&crate::R)->i32 = {mod A{pub(crate) type Pick=crate::R;} "
+            "|x:&A::Pick|x.v};}"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "D-D-loop-block-use": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod b{pub(crate) type Pick=crate::R;}\n"
+            "pub fn go<A>(){loop{use crate::b as A;let "
+            "_=|x:&A::Pick|->i32{x.v};break;}}"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "D-D-match-arm-block-use": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod b{pub(crate) type Pick=crate::R;}\n"
+            "pub fn go<A>(k:i32){match k{_=>{use crate::b as A;let "
+            "_=|x:&A::Pick|->i32{x.v};}}}"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "D-D-signature-param-not-shadowed-by-body-mod": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "pub trait Tr{type Pick;}\n"
+            "pub fn go<A:Tr<Pick=crate::R>>(x:&A::Pick)->i32{mod A{pub(crate) "
+            "type Pick=crate::L;} x.v}"
+        ),
+        [],
+    ),
+    "D-D-sibling-block-use-not-visible": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "pub trait Tr{type Pick;}\n"
+            "mod m{pub(crate) type Pick=crate::L;}\n"
+            "pub fn go<A:Tr<Pick=crate::R>>(){{use crate::m as A;} let "
+            "_=|x:&A::Pick|->i32{x.v};}"
+        ),
+        [],
+    ),
+    "D-D-block-mod-without-parameter-control": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod m{pub(crate) type Pick=crate::L;} use crate::m as A;\n"
+            "pub fn go(){mod A{pub(crate) type Pick=crate::R;} let "
+            "_=|x:&A::Pick|->i32{x.v};}"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "D-D-trait-signature-item-gap-stable": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "pub trait Tr{type Pick;}\n"
+            "mod m{pub(crate) type Pick=crate::L;} use crate::m as A;\n"
+            "pub trait T4{fn go<A:Tr>(x:&A::Pick)->i32;}\n"
+            "pub fn read(x:&crate::R)->i32{x.v}"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "i4-19 nested double block use-as shadows param": (
+        (
+            "struct Id { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod b{pub(crate) type L=crate::R;}\n"
+            "pub fn f<A>(){{use crate::b as A;let _=|x:&A::L|->i32{x.v};}}\n"
+        ),
+        [("unused.field", 1, 13)],
+    ),
+    "i4-20 trait default method, block mod shadows trait param": (
+        (
+            "struct Id { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod b{pub(crate) type L=crate::R;}\n"
+            "pub trait T{fn d<A>(){mod A{pub(crate) type L=crate::R;}let "
+            "_=|x:&A::L|->i32{x.v};}}\n"
+        ),
+        [("unused.field", 1, 13)],
+    ),
+    "i4-21 if-block use-as shadows param": (
+        (
+            "struct Id { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod b{pub(crate) type L=crate::R;}\n"
+            "pub fn f<A>(){if true{use crate::b as A;let "
+            "_=|x:&A::L|->i32{x.v};}}\n"
+        ),
+        [("unused.field", 1, 13)],
+    ),
+    "i4-22 closure-body block mod shadows param": (
+        (
+            "struct Id { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod b{pub(crate) type L=crate::R;}\n"
+            "pub fn f<A>(){let _=||{mod A{pub(crate) type L=crate::R;}let "
+            "_=|x:&A::L|->i32{x.v};};}\n"
+        ),
+        [("unused.field", 1, 13)],
+    ),
+    "i4-23 control: signature param, body mod does not reach it": (
+        (
+            "struct Id { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod b{pub(crate) type L=crate::R;}\n"
+            "pub trait Tr{type L;}\n"
+            "pub fn f<A:Tr<L=crate::R>>(x:&A::L)->i32{x.v} mod A{pub(crate) "
+            "type L=crate::R;}\n"
+        ),
+        [],
+    ),
+    "i4-24 nested fn inside impl method, block mod resolves": (
+        (
+            "struct Id { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod b{pub(crate) type L=crate::R;}\n"
+            "pub struct S<A>(A);impl<A> S<A>{pub fn go(){fn inner(){mod "
+            "A{pub(crate) type L=crate::R;}let _=|x:&A::L|->i32{x.v};}}}\n"
+        ),
+        [("unused.field", 1, 13), ("unused.function", 4, 48)],
+    ),
+}
+
+_DISABLED_PATH_CASES: dict[str, tuple[str, list[Diagnostic]]] = {
+    "c-off-target-module-before-live": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "#[cfg(any())] mod b{pub(crate) type Pick=crate::L;} mod "
+            "b{pub(crate) type Pick=crate::R;}\n"
+            "pub fn go(){use crate::b as a;let _=|x:&a::Pick|x.v;}"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "c-off-descendant-before-live": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod a {#[cfg(any())] pub mod b{pub(crate) type Pick=crate::L;} "
+            "pub mod b{pub(crate) type Pick=crate::R;}}\n"
+            "pub fn read(x:&a::b::Pick)->i32{x.v}"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "c-off-terminal-alias-before-live": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod a {#[cfg(any())] pub(crate) type Pick=crate::L; pub(crate) "
+            "type Pick=crate::R;}\n"
+            "pub fn read(x:&a::Pick)->i32{x.v}"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "c-root-alias-off-descendant": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "#[cfg(any())] mod m{pub(crate) type Pick=crate::L;} mod "
+            "m{pub(crate) type Pick=crate::R;}\n"
+            "pub fn go(){use crate as all;let _=|x:&all::m::Pick|->i32{x.v};}"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "c-root-alias-off-terminal": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "#[cfg(any())] type Pick=L; type Pick=R;\n"
+            "pub fn go(){use crate as all;let _=|x:&all::Pick|->i32{x.v};}"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "c-root-alias-live-descendant-first": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod m{pub(crate) type Pick=crate::R;} #[cfg(any())] mod "
+            "m{pub(crate) type Pick=crate::L;}\n"
+            "pub fn go(){use crate as all;let _=|x:&all::m::Pick|->i32{x.v};}"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "c-root-alias-imports-off-in-block": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod a{pub(crate) type Pick=crate::R;}\n"
+            "pub fn go(){#[cfg(any())]use crate as a;let "
+            "_=|x:&a::Pick|->i32{x.v};}"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "c-outer-block-use-inner-disabled": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod a {pub(crate) type Pick=crate::L;} mod b {pub(crate) type "
+            "Pick=crate::R;}\n"
+            "pub fn go(){use crate::b as a; { #[cfg(any())] use crate as a; "
+            "let _=|x:&a::Pick|x.v;}}"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "c-late-disabled-decl": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod a {pub(crate) type Pick=crate::L;} mod b {pub(crate) type "
+            "Pick=crate::R;}\n"
+            "pub fn go(){let _=|x:&a::Pick|x.v; #[cfg(any())] use crate::{b as "
+            "a};}"
+        ),
+        [("unused.field", 2, 12)],
+    ),
+    "E-E-disabled-middle-module-crate-path": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "#[cfg(any())] mod m{pub mod n{pub(crate) type Pick=crate::L;}} "
+            "mod m{pub mod n{pub(crate) type Pick=crate::R;}}\n"
+            "type Alias=crate::m::n::Pick;\n"
+            "pub fn read(x:&Alias)->i32{x.v}"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "E-E-disabled-terminal-self-path": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod w{#[cfg(any())] pub(crate) type Pick=crate::L; pub(crate) "
+            "type Pick=crate::R; pub fn read(x:&self::Pick)->i32{x.v}}"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "E-E-inner-attribute-disabled-module": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod m{#![cfg(any())] pub(crate) type Pick=crate::L;} mod "
+            "m{pub(crate) type Pick=crate::R;}\n"
+            "pub fn read(x:&crate::m::Pick)->i32{x.v}"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "E-E-super-use-disabled-target": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "#[cfg(any())] mod m{pub(crate) type Pick=crate::L;} mod "
+            "m{pub(crate) type Pick=crate::R;}\n"
+            "mod w{pub fn go(){use super::m as a;let "
+            "_=|x:&a::Pick|->i32{x.v};}}"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "E-E-use-alias-disabled-descendant": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod w{#[cfg(any())] pub mod n{pub(crate) type Pick=crate::L;} pub "
+            "mod n{pub(crate) type Pick=crate::R;}}\n"
+            "pub fn go(){use crate::w as all;let "
+            "_=|x:&all::n::Pick|->i32{x.v};}"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "E-E-value-path-through-disabled-module": (
+        (
+            "#[cfg(any())] mod m{pub fn f(){}} mod m{pub fn f()->i32{1}}\n"
+            "pub fn go(){crate::m::f();}"
+        ),
+        [("unused.return", 2, 13)],
+    ),
+    "E-E-value-target-disabled-twin": (
+        (
+            "#[cfg(any())] mod m{pub(crate) fn f(){}} mod m{pub(crate) fn "
+            "f(){}}\n"
+            "pub fn go(){crate::m::f();}"
+        ),
+        [],
+    ),
+    "E-E-live-first-then-disabled-control": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod m{pub(crate) type Pick=crate::R;} #[cfg(any())] mod "
+            "m{pub(crate) type Pick=crate::L;}\n"
+            "pub fn read(x:&crate::m::Pick)->i32{x.v}"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "E-E-disabled-import-in-alias-table-known-gap": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod p{#[cfg(any())] pub(crate) use crate::L as Who; pub(crate) "
+            "type Who=crate::R; pub fn read(x:&Who)->i32{x.v}}"
+        ),
+        [("unused.field", 2, 12)],
+    ),
+    "E-E-disabled-bare-alias-later": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod w{pub(crate) type Pick=crate::R; #[cfg(any())] pub(crate) "
+            "type Pick=crate::L; pub fn read(x:&Pick)->i32{x.v}}"
+        ),
+        [("unused.field", 2, 12)],
+    ),
+}
+
+_RESULT_POSITION_CASES: dict[str, tuple[str, Policy, list[Diagnostic]]] = {
+    "B-result-position-homonym": (
+        (
+            "struct Id { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod p{pub(crate) type Id<T=crate::R>=T; pub fn mk(v:i32)->Id{crate::R{v}} pub"
+            " fn go()->i32{mk(1).v}}"
+        ),
+        Policy(),
+        [("unused.field", 2, 12)],
+    ),
+    "B-result-position-let-binding": (
+        (
+            "struct Id { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod p{pub(crate) type Id<T=crate::R>=T; pub fn mk(v:i32)->Id{crate::R{v}} pub"
+            " fn go()->i32{let y=mk(1); y.v}}"
+        ),
+        Policy(),
+        [("unused.field", 2, 12)],
+    ),
+    "B-let-annotation-homonym": (
+        (
+            "struct Id { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod p{pub(crate) type Id<T=crate::R>=T; pub fn go(r:crate::R)->i32{let y:&Id=&r;"
+            " y.v}}"
+        ),
+        Policy(),
+        [("unused.field", 2, 12)],
+    ),
+    "B-discarded-result-of-stopped-alias": (
+        (
+            "struct Id { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod p{pub(crate) type Id<T=crate::R>=T; pub fn mk()->Id{todo!()} pub fn go(){mk();}}"
+        ),
+        Policy(),
+        [("unused.field", 1, 13), ("unused.field", 2, 12), ("unused.return", 3, 78)],
+    ),
+    "B-boundary-converter-returns-stopped-alias": (
+        (
+            "struct R { v:i32 }\n"
+            "use ext::fetch;\n"
+            "type Out<T=R>=T;\n"
+            "pub fn conv(raw: ext::Value)->Out{R{v:raw.n}}\n"
+            "pub fn go()->i32{let raw=fetch(); conv(raw).v}"
+        ),
+        Policy(third_party_modules=("ext",)),
+        [],
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    list(_STOPPED_PATH_CASES.values()),
+    ids=list(_STOPPED_PATH_CASES),
+)
+def test_a_stopped_qualified_path_gives_no_type_evidence(
+    source: str, expected: list[Diagnostic]
+) -> None:
+    """A qualified path the file owns is answered only by the item list it names.
+
+    `crate`, `self` and `super` keep their meaning, a leading `::X` starts at the file
+    root when the root declares `extern crate self as X`, and every other first segment is
+    looked up in the scopes the path can see. A middle re-export, a terminal the item list
+    never declares, a first segment that is a type parameter or a `<A as Tr>::L` path
+    yields no evidence instead of falling back to the last segment, while a path that
+    leaves the file keeps that fallback (the `(2,16)`, `(1,17)` and `(2,12)` controls).
+    The rows that assert `[]` are the approved stop: the corpus also accepts the
+    Rust-correct `unused.field (1,12)`, or `(1,13)` where the first struct is the decoy,
+    because reaching it needs a re-export or a relative `use` the file never resolves.
+    """
+    assert _diagnostics(source) == expected
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    list(_STOPPED_PARAMETER_CASES.values()),
+    ids=list(_STOPPED_PARAMETER_CASES),
+)
+def test_a_stopped_parameter_annotation_gives_no_type_evidence(
+    source: str, expected: list[Diagnostic]
+) -> None:
+    """A parameter whose annotation chain stops has no type for its member reads.
+
+    The written annotation names a declaration the file never confirms, so the reads stay
+    unresolved and no in-file type of the same name answers for them; this holds for a
+    method parameter, a closure parameter and a parameter that is reassigned in the body.
+    The result position is different: it keeps the written type, because the shared result
+    contract reads the same field as proof that the function returns a value (see
+    `_RESULT_POSITION_CASES`). The rows that assert `[]` also accept the Rust-correct
+    `unused.field (1,13)`.
+    """
+    assert _diagnostics(source) == expected
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    list(_VALUE_ONLY_IMPORT_CASES.values()),
+    ids=list(_VALUE_ONLY_IMPORT_CASES),
+)
+def test_a_value_only_import_binds_no_type_first_segment(
+    source: str, expected: list[Diagnostic]
+) -> None:
+    """A `use` that binds only values leaves the type namespace to the outer scope.
+
+    A function, constant, static or macro import binds no type name, so a type path of
+    that name keeps searching outward for a module; a `use` that also binds the type
+    namespace (`{self as a, f as a}`, a module, a type item) decides the name, and the
+    declaration order of a value import and a type import does not matter. The rows that
+    assert `[]` are the approved stop for a target that is external, re-exported, globbed
+    or exported from a submodule; the corpus also accepts `unused.field (1,12)` there.
+    """
+    assert _diagnostics(source) == expected
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    list(_INNER_BLOCK_BINDING_CASES.values()),
+    ids=list(_INNER_BLOCK_BINDING_CASES),
+)
+def test_an_inner_block_binding_answers_before_an_enclosing_type_parameter(
+    source: str, expected: list[Diagnostic]
+) -> None:
+    """A first segment is looked up innermost first across blocks and type parameters.
+
+    A block item list is the anonymous module of that block and sits inside the parameters
+    of the item that owns it, so a block `mod` or `use ... as` answers before a same-named
+    type parameter; a sibling block and the body of a function whose signature is read do
+    not participate, and a signature without a body still sees no parameter.
+    """
+    assert _diagnostics(source) == expected
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    list(_DISABLED_PATH_CASES.values()),
+    ids=list(_DISABLED_PATH_CASES),
+)
+def test_a_disabled_item_neither_continues_nor_answers_a_path(
+    source: str, expected: list[Diagnostic]
+) -> None:
+    """A `cfg(any())` item is removed wherever it is written.
+
+    A disabled module neither continues a path through its middle nor answers for its
+    terminal, a disabled inner `#![cfg(any())]` module behaves the same, and a disabled
+    value item no longer hides the live one of the same name, so the value path reports
+    the discarded result of the live item. A disabled `use` still enters the alias table
+    and a disabled bare `type` written after the live one still overrides it: both are
+    pre-existing gaps of the shared tables that this rule does not reach.
+    """
+    assert _diagnostics(source) == expected
+
+
+@pytest.mark.parametrize(
+    ("source", "policy", "expected"),
+    list(_RESULT_POSITION_CASES.values()),
+    ids=list(_RESULT_POSITION_CASES),
+)
+def test_a_stopped_result_annotation_keeps_its_written_type(
+    source: str, policy: Policy, expected: list[Diagnostic]
+) -> None:
+    """A result whose alias chain stops keeps the type it writes.
+
+    The shared result contract reads the annotation both as the return type and as proof
+    that the function returns a value, so clearing it would drop the discarded-result
+    finding and turn a typed converter into an untyped one. The first three rows keep the
+    pre-existing false positive of the shared index rebinding a bare name written in a
+    result or `let` position; only a shared-layer change can separate those two readings.
+    """
+    findings = _findings(source, policy)
+    assert sorted((finding.rule, finding.line, finding.column) for finding in findings) == expected
