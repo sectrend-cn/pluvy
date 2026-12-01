@@ -1,0 +1,13 @@
+---
+import OutlineList from '../OutlineList.astro';
+
+const { toc } = Astro.locals.starlightRoute;
+---
+
+{toc && (
+  <nav aria-labelledby="docs-toc-title">
+    <h2 id="docs-toc-title">{Astro.locals.t('tableOfContents.onThisPage')}</h2>
+    <OutlineList items={toc.items} />
+  </nav>
+)}
+

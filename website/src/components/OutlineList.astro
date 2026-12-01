@@ -1,0 +1,53 @@
+---
+import type { OutlineItem } from './outline.ts';
+
+interface Props {
+  items: OutlineItem[];
+  depth?: number;
+}
+
+const { items, depth = 0 } = Astro.props;
+---
+
+<ul data-depth={depth}>
+  {items.map((item) => (
+    <li>
+      <a href={`#${item.slug}`} data-outline-heading={item.slug}><span>{item.text}</span></a>
+      {item.children.length > 0 && <Astro.self items={item.children} depth={depth + 1} />}
+    </li>
+  ))}
+</ul>
+
+<style>
+  ul {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  ul ul {
+    margin-inline-start: 0.75rem;
+    border-inline-start: 1px solid var(--sl-color-hairline-light, var(--line));
+    padding-inline-start: 0.5rem;
+  }
+
+  a {
+    display: block;
+    border-inline-start: 2px solid transparent;
+    padding: 0.25rem 0.5rem;
+    line-height: 1.25;
+    text-decoration: none;
+    transition: color 120ms ease-out, border-color 120ms ease-out;
+  }
+
+  a[aria-current='location'] {
+    border-inline-start-color: var(--sl-color-text-accent, var(--accent));
+    color: var(--sl-color-text-accent, var(--accent));
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    a {
+      transition: none;
+    }
+  }
+</style>

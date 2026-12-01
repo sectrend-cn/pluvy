@@ -1,24 +1,38 @@
 ---
 import { getCollection, render, type CollectionEntry } from 'astro:content';
+import BlogArticleEnd from '../../components/blog/BlogArticleEnd.astro';
+import BlogOutline from '../../components/blog/BlogOutline.astro';
+import { buildOutline } from '../../components/outline.ts';
+import { basePath } from '../../i18n.ts';
 import BaseLayout from '../../layouts/BaseLayout.astro';
 
 interface Props {
   post: CollectionEntry<'blog'>;
+  newer?: CollectionEntry<'blog'>;
+  older?: CollectionEntry<'blog'>;
 }
 
 export async function getStaticPaths() {
-  const posts = await getCollection('blog', ({ data }) => !data.draft);
-  return posts.map((post) => ({ params: { slug: post.id }, props: { post } }));
+  const posts = (await getCollection('blog', ({ data }) => !data.draft))
+    .sort((left, right) => right.data.pubDate.getTime() - left.data.pubDate.getTime());
+  return posts.map((post, index) => ({
+    params: { slug: post.id },
+    props: { post, newer: posts[index - 1], older: posts[index + 1] },
+  }));
 }
 
-const { post } = Astro.props;
-const { Content } = await render(post);
+const { post, newer, older } = Astro.props;
+const { Content, headings } = await render(post);
+const base = basePath();
+const postLink = (entry: CollectionEntry<'blog'>) => ({ href: `${base}blog/${entry.id}/`, label: entry.data.title });
+const prev = newer ? postLink(newer) : { href: `${base}blog/`, label: 'Blog' };
+const next = older ? postLink(older) : undefined;
 const dateFormat = new Intl.DateTimeFormat('en', { dateStyle: 'long' });
 ---
 
-<BaseLayout title={`${post.data.title} — Pluvy`} description={post.data.description}>
-  <article class="shell">
-    <header class="article-header">
+<BaseLayout title={`${post.data.title} — Pluvy`} description={post.data.description} floatingHeader>
+  <article class="shell article-layout">
+    <header class="article-header" data-page-opening>
       <div class="article-header__meta">
         <time datetime={post.data.pubDate.toISOString()}>{dateFormat.format(post.data.pubDate)}</time>
         <span>{post.data.authors.join(', ')}</span>
@@ -27,8 +41,12 @@ const dateFormat = new Intl.DateTimeFormat('en', { dateStyle: 'long' });
       <h1 class="display-title">{post.data.title}</h1>
       <p class="article-header__description">{post.data.description}</p>
     </header>
-    <div class="article-body">
-      <Content />
+    <div class="article-main">
+      <div class="article-body">
+        <Content />
+      </div>
+      <BlogArticleEnd prev={prev} next={next} />
     </div>
+    <BlogOutline items={buildOutline(headings)} />
   </article>
 </BaseLayout>

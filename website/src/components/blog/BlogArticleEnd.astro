@@ -1,0 +1,115 @@
+---
+import { helpChannels } from '../help-channels.ts';
+import { basePath } from '../../i18n.ts';
+
+/** A neighbouring page in the reading order. */
+export interface ArticleLink {
+  href: string;
+  label: string;
+}
+
+interface Props {
+  prev: ArticleLink;
+  next?: ArticleLink;
+}
+
+const { prev, next } = Astro.props;
+---
+
+<footer class="article-end">
+  <aside class="article-help" aria-labelledby="article-help-title">
+    <h2 id="article-help-title">Still need help?</h2>
+    <div class="article-help__links">
+      {helpChannels(basePath()).map((channel) => <a href={channel.href}>{channel.label}</a>)}
+    </div>
+  </aside>
+
+  <nav class="article-pagination" aria-label="More posts">
+    <a href={prev.href} rel="prev">
+      <span aria-hidden="true">←</span>
+      <span>Previous<br /><span class="article-pagination__title">{prev.label}</span></span>
+    </a>
+    {next && (
+      <a href={next.href} rel="next">
+        <span>Next<br /><span class="article-pagination__title">{next.label}</span></span>
+        <span aria-hidden="true">→</span>
+      </a>
+    )}
+  </nav>
+</footer>
+
+<style>
+  .article-end {
+    display: grid;
+    gap: 1.5rem;
+    padding-block: 1rem 7rem;
+    font-family: var(--sans);
+  }
+
+  .article-help {
+    padding: 1.25rem;
+    border: 1px solid var(--line);
+    border-radius: 4px;
+  }
+
+  .article-help h2 {
+    margin: 0 0 0.75rem;
+    font-size: 1.1rem;
+    font-weight: 600;
+  }
+
+  .article-help__links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem 1.5rem;
+  }
+
+  .article-help__links a {
+    color: var(--accent);
+    text-decoration: none;
+  }
+
+  .article-help__links a:hover {
+    text-decoration: underline;
+  }
+
+  .article-pagination {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(16rem, 100%), 1fr));
+    gap: 1rem;
+  }
+
+  .article-pagination a {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    padding: 1rem;
+    border: 1px solid var(--line);
+    border-radius: 4px;
+    color: var(--muted);
+    overflow-wrap: anywhere;
+    text-decoration: none;
+    transition: border-color 120ms ease-out;
+  }
+
+  .article-pagination a:hover {
+    border-color: var(--ink);
+  }
+
+  .article-pagination [rel='next'] {
+    justify-content: end;
+    text-align: end;
+  }
+
+  .article-pagination__title {
+    color: var(--ink);
+    font-size: 1.35rem;
+    line-height: 1.25;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .article-pagination a {
+      transition: none;
+    }
+  }
+</style>

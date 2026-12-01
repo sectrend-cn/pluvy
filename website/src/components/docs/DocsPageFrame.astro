@@ -1,0 +1,13 @@
+---
+import PageFrame from '@astrojs/starlight/components/PageFrame.astro';
+import SiteFooter from '../SiteFooter.astro';
+---
+
+<PageFrame>
+  <slot name="header" slot="header" />
+  <slot name="sidebar" slot="sidebar" />
+  <slot />
+</PageFrame>
+<div class="docs-site-footer">
+  <SiteFooter />
+</div>
