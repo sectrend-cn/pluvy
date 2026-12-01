@@ -247,12 +247,42 @@ def _self_crate_names(root: Node) -> frozenset[str]:
 
 
 def _first_segment(node: Node, name: str) -> PathScope:
-    """Resolve a plain first segment innermost first, across item lists and parameters."""
+    """Resolve a plain first segment innermost first, across item lists and parameters.
+
+    A name an item list imports as a value alone leaves the type namespace to an active
+    glob the path can see, and the file never expands a glob, so a name that meets one is
+    owned without a confirmed type source instead of naming a module of an outer scope.
+    """
+    values = False
+    globs = False
     for scope in _segment_scopes(node):
         binding = _scope_binding(scope, name)
         if binding is not None:
             return binding
+        if _item_list(scope):
+            values = values or _explicit_value_binding(scope, name)
+            globs = globs or _imports_glob(scope)
+            if values and globs:
+                return StoppedScope()
     return ExternalScope()
+
+
+def _explicit_value_binding(scope: Node, name: str) -> bool:
+    """Report an item list whose explicit imports bind a name in the value namespace only."""
+    return any(
+        not entry.wildcard and entry.name == name
+        for declaration in _active_use_declarations(scope)
+        for entry in _use_entries(declaration)
+    )
+
+
+def _imports_glob(scope: Node) -> bool:
+    """Report an item list whose active glob imports may bind any name."""
+    return any(
+        entry.wildcard
+        for declaration in _active_use_declarations(scope)
+        for entry in _use_entries(declaration)
+    )
 
 
 def _scope_binding(scope: Node, name: str) -> PathScope | None:
@@ -304,13 +334,33 @@ def _keeps_parameters(item: Node) -> bool:
 
 
 def _item_binding(scope: Node, name: str) -> PathScope | None:
-    """Decide what one item list binds a name to in the type namespace, if it binds it."""
+    """Decide what one item list binds a name to in the type namespace, if it binds it.
+
+    A module the list declares answers first, then an active ``extern crate self as name``
+    declaration of the same list names the crate root wherever it is written. A use
+    declaration decides the name when it reaches the type namespace.
+    """
     declared = _declared_module(scope, name)
     if declared is not None:
         return ResolvedScope(declared)
-    if scope.type == "source_file" and name in _self_crate_names(scope):
-        return ResolvedScope(scope)
+    if _binds_crate_root(scope, name):
+        return ResolvedScope(_tree_root(scope))
     return _strongest(_use_bindings(scope, name))
+
+
+def _binds_crate_root(scope: Node, name: str) -> bool:
+    """Report an item list whose active ``extern crate self as name`` names the crate root."""
+    return any(
+        child.type == "extern_crate_declaration"
+        and not _never_enabled(child)
+        and _self_crate_binding(child, name)
+        for child in _members(scope)
+    )
+
+
+def _self_crate_binding(item: Node, name: str) -> bool:
+    """Report one extern crate declaration that binds a name to this same crate."""
+    return any(entry.module == "self" and entry.name == name for entry in _extern_entries(item))
 
 
 def _declared_module(scope: Node, name: str) -> Node | None:
@@ -392,17 +442,41 @@ def _absolute_binding(declaration: Node, segments: tuple[str, ...]) -> PathScope
 def _target_binding(container: Node, name: str) -> PathScope | None:
     """Classify what a confirmed container binds under a name in the type namespace.
 
-    A module continues a path. Items of the value namespace alone bind no type name, so the
-    search keeps moving outward unless the same container also imports or globs the name.
-    Every other outcome binds the type name without confirming a module for it.
+    A module continues a path and an ``extern crate`` declaration binds a type of its own.
+    Items of the value namespace alone bind no type name, so the search keeps moving
+    outward unless the same container also imports or globs the name. Every other outcome
+    binds the type name without confirming a module for it.
     """
     items = _live_items(container, name)
     module = next((item for item in items if item.type == "mod_item"), None)
     if module is not None:
         return ResolvedScope(module)
+    extern = _extern_binding(container, name)
+    if extern is not None:
+        return extern
     if items and all(item.type in _VALUE_ITEMS for item in items):
         return None if not _imports_name(container, name) else StoppedScope()
     return StoppedScope()
+
+
+def _extern_binding(container: Node, name: str) -> PathScope | None:
+    """Classify an active ``extern crate`` declaration a container binds a name with.
+
+    An ``extern crate`` declaration binds the type namespace beside the value namespace,
+    so a use that names it imports a type: the same crate through ``extern crate self``
+    stays at the crate root, and any other crate leaves the file.
+    """
+    for child in _members(container):
+        if child.type != "extern_crate_declaration" or _never_enabled(child):
+            continue
+        for entry in _extern_entries(child):
+            if entry.name == name:
+                return (
+                    ResolvedScope(_tree_root(container))
+                    if entry.module == "self"
+                    else ExternalScope()
+                )
+    return None
 
 
 def _relative_module(declaration: Node, name: str) -> bool:

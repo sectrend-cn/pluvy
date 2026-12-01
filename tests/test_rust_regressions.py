@@ -6280,6 +6280,256 @@ _ABSOLUTE_USE_BINDING_CASES: dict[str, tuple[str, list[Diagnostic]]] = {
     ),
 }
 
+_GLOB_AND_EXTERN_BINDING_CASES: dict[str, tuple[str, list[Diagnostic]]] = {
+    "r4-01-extern-self-only-in-block": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod a{pub(crate) type Pick=crate::L;}pub(crate) type Pick=R; pub fn run(){extern"
+            " crate self as a; let _=|x:&a::Pick|->i32{x.v};}\n"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "r4-02-extern-self-in-module-body": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod a{pub(crate) type Pick=crate::L;}pub(crate) type Pick=R; mod w{pub(crate)"
+            " extern crate self as a; pub fn go(){let _=|x:&a::Pick|->i32{x.v};}}\n"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "r4-03-extern-self-at-root": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "extern crate self as a; pub(crate) type Pick=R; mod z{pub(crate) type"
+            " Pick=crate::L;} pub fn run(){let _=|x:&a::Pick|->i32{x.v};}\n"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "r4-04-disabled-extern-self-resolves-outward": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod a{pub(crate) type Pick=crate::R;}pub(crate) type Pick=L; fn v(){} pub fn"
+            " run(){#[cfg(any())] extern crate self as a; use crate::v as a; let"
+            " _=|x:&a::Pick|->i32{x.v};}\n"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "r4-05-active-glob-beside-disabled-value": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod a{pub(crate) type Pick=crate::L;}mod s{pub mod a{pub(crate) type"
+            " Pick=crate::R;}} fn v(){} pub fn run(){use crate::s::*; #[cfg(any())] use"
+            " crate::v as a; let _=|x:&a::Pick|->i32{x.v};}\n"
+        ),
+        [("unused.field", 2, 12)],
+    ),
+    "r4-06-disabled-glob-beside-active-value": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod a{pub(crate) type Pick=crate::R;}mod s{pub fn z(){}} fn v(){} pub fn"
+            " run(){#[cfg(any())] use crate::s::*; use crate::v as a; let"
+            " _=|x:&a::Pick|->i32{x.v};}\n"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "r4-07-block-module-beside-glob": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod s{pub mod a{pub(crate) type Pick=crate::L;}} pub fn run(){use crate::s::*;"
+            " mod a{pub(crate) type Pick=crate::R;} let _=|x:&a::Pick|->i32{x.v};}\n"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "r4-08-super-glob-in-inner-module": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod a{pub(crate) type Pick=crate::R;} mod inner{pub fn t(){use super::*; let"
+            " _=|x:&a::Pick|->i32{x.v};}}\n"
+        ),
+        [],
+    ),
+    "r4-09-extern-self-beside-glob": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod s{pub mod a{pub(crate) type Pick=crate::L;}}pub(crate) type Pick=R; fn v(){}"
+            " pub fn run(){use crate::s::*; extern crate self as a; use crate::v as a; let"
+            " _=|x:&a::Pick|->i32{x.v};}\n"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "r4-10-extern-self-in-nested-module-block": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "pub(crate) type Pick=R; mod outer{pub(crate) mod inner{pub fn go(){extern crate"
+            " self as a; let _=|x:&a::Pick|->i32{x.v};}}} mod a{pub(crate) type"
+            " Pick=crate::L;}\n"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "r4-11-extern-self-in-module-body-beside-outer-module": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "pub(crate) type Pick=R; mod w{pub(crate) extern crate self as a; pub fn go(){let"
+            " _=|x:&a::Pick|->i32{x.v};}} mod a{pub(crate) type Pick=crate::L;}\n"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "r4-12-glob-beside-value-both-typed": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod a{pub(crate) type Pick=crate::R;}mod s{pub mod a{pub(crate) type"
+            " Pick=crate::R;}} fn v(){} pub fn run(){use crate::s::*; use crate::v as a; let"
+            " _=|x:&a::Pick|->i32{x.v};}\n"
+        ),
+        [],
+    ),
+    "r4-13-glob-in-inner-block-beside-outer-value": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod a{pub(crate) type Pick=crate::R;}mod s{pub mod a{pub(crate) type"
+            " Pick=crate::R;}} fn v(){} pub fn run(){use crate::v as a; {use crate::s::*; let"
+            " _=|x:&a::Pick|->i32{x.v};}}\n"
+        ),
+        [],
+    ),
+    "r4-c-local-extern-plus-value": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod a{pub(crate) type Pick=crate::L;}pub(crate) type Pick=R; fn v(){} pub fn"
+            " run(){extern crate self as a; use crate::v as a; let _=|x:&a::Pick|->i32{x.v};}\n"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "r4-c-local-glob-at-outer-block": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod a{pub(crate) type Pick=crate::L;}mod s{pub mod a{pub(crate) type"
+            " Pick=crate::R;}} fn v(){} pub fn run(){use crate::s::*; {use crate::v as a; let"
+            " _=|x:&a::Pick|->i32{x.v};}}\n"
+        ),
+        [],
+    ),
+    "r4-c-local-glob-plus-value": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod a{pub(crate) type Pick=crate::L;}mod s{pub mod a{pub(crate) type"
+            " Pick=crate::R;}} fn v(){} pub fn run(){use crate::s::*; use crate::v as a; let"
+            " _=|x:&a::Pick|->i32{x.v};}\n"
+        ),
+        [],
+    ),
+}
+
+_EXTERN_CRATE_TARGET_CASES: dict[str, tuple[str, list[Diagnostic]]] = {
+    "r5-01-grouped-binding": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "pub(crate) type Pick=R; mod v{pub(crate) extern crate self as mixed; pub fn"
+            " mixed(){}} mod a{pub(crate) type Pick=crate::L;} pub fn accept(){use"
+            " crate::v::{mixed as a}; let _=|x:&a::Pick|->i32{x.v};}\n"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "r5-02-deeper-module": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "pub(crate) type Pick=R; mod v{pub(crate) mod w{pub(crate) extern crate self as"
+            " mixed; pub fn mixed(){}}} mod a{pub(crate) type Pick=crate::L;} pub fn"
+            " accept(){use crate::v::w::mixed as a; let _=|x:&a::Pick|->i32{x.v};}\n"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "r5-03-const-beside-extern": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "pub(crate) type Pick=R; mod v{pub(crate) extern crate self as mixed; pub const"
+            " mixed:i32=1;} mod a{pub(crate) type Pick=crate::L;} pub fn accept(){use"
+            " crate::v::mixed as a; let _=|x:&a::Pick|->i32{x.v};}\n"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "r5-04-alias-name-is-not-the-target-name": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod a{pub(crate) type Pick=crate::R;} mod v{pub(crate) extern crate self as"
+            " other; pub fn mixed(){}} pub fn accept(){use crate::v::mixed as a; let"
+            " _=|x:&a::Pick|->i32{x.v};}\n"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "r5-05-disabled-extern-crate": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod a{pub(crate) type Pick=crate::R;} mod v{#[cfg(any())] pub(crate) extern crate"
+            " self as mixed; pub fn mixed(){}} pub fn accept(){use crate::v::mixed as a; let"
+            " _=|x:&a::Pick|->i32{x.v};}\n"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "r5-06-extern-beside-value-beside-glob": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "pub(crate) type Pick=R; mod v{pub(crate) extern crate self as mixed; pub fn"
+            " mixed(){}} mod s{pub fn z(){}} mod a{pub(crate) type Pick=crate::L;} pub fn"
+            " accept(){use crate::s::*; use crate::v::mixed as a; let"
+            " _=|x:&a::Pick|->i32{x.v};}\n"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "r5-07-extern-target-through-relative-use": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "pub(crate) type Pick=R; mod v{pub(crate) extern crate self as mixed; pub fn"
+            " mixed(){}} mod a{pub(crate) type Pick=crate::L;} mod w{pub fn go(){use"
+            " super::v::mixed as a; let _=|x:&a::Pick|->i32{x.v};}}\n"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "r5-c-mixed-extern": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "pub(crate) type Pick=R; mod v{pub(crate) extern crate self as mixed; pub fn"
+            " mixed(){}} mod a{pub(crate) type Pick=crate::L;} pub fn accept(){use"
+            " crate::v::mixed as a; {let _=|x:&a::Pick|->i32{x.v};}}\n"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "r5-c-mixed-extern-root": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "pub(crate) type Pick=R; extern crate self as mixed; fn mixed(){} mod a{pub(crate)"
+            " type Pick=crate::L;} pub fn accept(){use crate::mixed as a; {let"
+            " _=|x:&a::Pick|->i32{x.v};}}\n"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+}
+
 
 @pytest.mark.parametrize(
     ("source", "expected"),
@@ -6297,5 +6547,43 @@ def test_an_explicit_absolute_use_leaves_the_file_unless_the_root_aliases_it(
     name of the annotation. Only a root `extern crate self as X` makes `::X` this same
     crate, and then the binding starts at the crate root, in a block or in the item list
     of the file alike. The relative control still follows the file's own module.
+    """
+    assert _diagnostics(source) == expected
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    list(_GLOB_AND_EXTERN_BINDING_CASES.values()),
+    ids=list(_GLOB_AND_EXTERN_BINDING_CASES),
+)
+def test_a_glob_or_an_extern_crate_at_the_use_site_may_bind_the_type_name(
+    source: str, expected: list[Diagnostic]
+) -> None:
+    """A value-only import does not settle the type namespace while a glob may fill it.
+
+    An active `extern crate self as X` in the same item list names the crate root and
+    answers before the value import, and so do a block module and the glob an explicit
+    import shadows. A glob the file cannot expand leaves the name owned without a
+    confirmed type source, so the search stops instead of reading an outer module of that
+    name; a disabled glob, extern crate or value import counts as absent, and a glob on
+    its own keeps resolving outward.
+    """
+    assert _diagnostics(source) == expected
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    list(_EXTERN_CRATE_TARGET_CASES.values()),
+    ids=list(_EXTERN_CRATE_TARGET_CASES),
+)
+def test_an_extern_crate_in_the_import_target_binds_the_type_name_too(
+    source: str, expected: list[Diagnostic]
+) -> None:
+    """A container that declares an `extern crate` under a name binds that name as a type.
+
+    `extern crate self as mixed` beside `fn mixed` makes one import reach both namespaces,
+    at the file root and in a module body, so the binding names the crate root instead of
+    dropping out as a value-only import. An alias of another name, a disabled declaration
+    and a declaration of another crate keep the value-only reading.
     """
     assert _diagnostics(source) == expected
