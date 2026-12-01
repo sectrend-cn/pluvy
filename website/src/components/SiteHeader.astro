@@ -6,9 +6,10 @@ interface Props {
   landing?: boolean;
   languagePicker?: boolean;
   lang?: Language;
+  floating?: boolean;
 }
 
-const { landing = false, languagePicker = false, lang = 'en' } = Astro.props;
+const { landing = false, languagePicker = false, lang = 'en', floating = false } = Astro.props;
 const content = headerContent[lang];
 const base = basePath();
 const languageHref = lang === 'zh-CN' ? base : `${base}zh/`;
@@ -16,7 +17,8 @@ const languageLabel = lang === 'zh-CN' ? 'EN' : '中文';
 const languageAria = lang === 'zh-CN' ? 'Switch to English' : '切换到简体中文';
 ---
 
-<header class="site-header">
+<header class:list={['site-header', { 'site-header--float-ready': floating }]} data-floating-header={floating ? '' : undefined}>
+  <div class="site-header__bar">
   <div class:list={['site-header__inner', { 'landing-shell': landing }]}>
     <a class="brand" href={lang === 'zh-CN' ? `${base}zh/` : base} aria-label={lang === 'zh-CN' ? 'Pluvy 首页' : 'Pluvy home'}>
       <img src={logo.src} width="44" height="44" alt="" />
@@ -47,9 +49,17 @@ const languageAria = lang === 'zh-CN' ? 'Switch to English' : '切换到简体�
       </button>
     </nav>
   </div>
+  </div>
 </header>
 
 <script>
+  import { createFloatingHeader } from '../navigation/floating-header.ts';
+  import { runOnScrollFrame } from '../navigation/scroll-frame.ts';
+
+  const floatingHeader = document.querySelector<HTMLElement>('.site-header[data-floating-header]');
+  const pageOpening = document.querySelector<HTMLElement>('[data-page-opening]');
+  if (floatingHeader && pageOpening) runOnScrollFrame([createFloatingHeader(floatingHeader, pageOpening, 'site-header')]);
+
   type Theme = 'light' | 'dark';
 
   const themeToggle = document.querySelector<HTMLButtonElement>('[data-theme-toggle]');
@@ -231,9 +241,73 @@ const languageAria = lang === 'zh-CN' ? 'Switch to English' : '切换到简体�
     transform-origin: left;
   }
 
+  .site-header--float-ready {
+    --site-header-height: 6rem;
+    min-height: calc(var(--site-header-height) + 1px);
+    background: transparent;
+  }
+
+  .site-header--float-ready .site-header__inner {
+    min-height: var(--site-header-height);
+  }
+
+  .site-header--floating .site-header__bar {
+    position: fixed;
+    inset: 0 0 auto;
+    z-index: 30;
+    border-bottom: 1px solid var(--line);
+    background: color-mix(in srgb, var(--paper-bright) 78%, transparent);
+    box-shadow: 0 6px 24px rgb(0 0 0 / 0.07);
+    -webkit-backdrop-filter: blur(18px);
+    backdrop-filter: blur(18px);
+  }
+
+  .site-header--entering .site-header__bar {
+    animation: site-header-in 320ms ease-out both;
+  }
+
+  .site-header--exiting .site-header__bar {
+    animation: site-header-out 120ms ease-in both;
+  }
+
+  @keyframes site-header-in {
+    from {
+      opacity: 0;
+      filter: blur(8px);
+      transform: translateY(-24px);
+    }
+    to {
+      opacity: 1;
+      filter: blur(0);
+      transform: translateY(0);
+    }
+  }
+
+  @keyframes site-header-out {
+    from {
+      opacity: 1;
+      transform: translateY(0);
+    }
+    to {
+      opacity: 0;
+      transform: translateY(-12px);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .site-header--entering .site-header__bar,
+    .site-header--exiting .site-header__bar {
+      animation: none;
+    }
+  }
+
   @media (max-width: 540px) {
     .site-header__inner {
       min-height: 5rem;
+    }
+
+    .site-header--float-ready {
+      --site-header-height: 5rem;
     }
 
     .brand {

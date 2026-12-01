@@ -12,9 +12,10 @@ const dateFormat = new Intl.DateTimeFormat('en', { dateStyle: 'medium' });
 <BaseLayout
   title="Blog — Pluvy"
   description="Design decisions and engineering essays from the Pluvy project."
+  floatingHeader
 >
   <div class="blog-index shell">
-    <div class="blog-index__heading">
+    <div class="blog-index__heading" data-page-opening>
       <div>
         <h1 class="display-title">Blog</h1>
       </div>

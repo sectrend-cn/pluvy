@@ -70,6 +70,9 @@ export default defineConfig({
         Head: './src/components/docs/TypographyHead.astro',
         PageTitle: './src/components/docs/TypographyPageTitle.astro',
         Pagination: './src/components/docs/DocsPagination.astro',
+        PageFrame: './src/components/docs/DocsPageFrame.astro',
+        TableOfContents: './src/components/docs/DocsTableOfContents.astro',
+        MobileTableOfContents: './src/components/docs/DocsMobileTableOfContents.astro',
       },
       disable404Route: true,
       sidebar: [

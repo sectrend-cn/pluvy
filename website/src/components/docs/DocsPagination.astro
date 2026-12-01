@@ -1,5 +1,6 @@
 ---
 import DocsMobileNav from './DocsMobileNav.astro';
+import { helpChannels } from '../help-channels.ts';
 import { basePath } from '../../i18n.ts';
 
 const { dir, pagination } = Astro.locals.starlightRoute;
@@ -11,9 +12,7 @@ const base = basePath();
 <aside class="docs-help" aria-labelledby="docs-help-title">
   <h2 id="docs-help-title">Still need help?</h2>
   <div class="docs-help__links">
-    <a href="https://github.com/sectrend-cn/pluvy/issues">Open an issue</a>
-    <a href="https://github.com/sectrend-cn/pluvy/issues/new?template=false-positive.md">Report a false positive</a>
-    <a href={`${base}llms.txt`}>llms.txt</a>
+    {helpChannels(base).map((channel) => <a href={channel.href}>{channel.label}</a>)}
   </div>
 </aside>
 
@@ -36,7 +35,7 @@ const base = basePath();
 
 <style>
   .docs-help {
-    margin-bottom: 1.5rem;
+    margin-block: 3rem 1.5rem;
     padding: 1.25rem;
     border: 1px solid var(--sl-color-gray-5);
     border-radius: 0.5rem;
@@ -51,6 +50,15 @@ const base = basePath();
     display: flex;
     flex-wrap: wrap;
     gap: 0.75rem 1.5rem;
+  }
+
+  .docs-help__links a {
+    color: var(--sl-color-text-accent);
+    text-decoration: none;
+  }
+
+  .docs-help__links a:hover {
+    text-decoration: underline;
   }
 
   .pagination-links {
