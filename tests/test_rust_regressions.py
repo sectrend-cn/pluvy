@@ -6530,6 +6530,162 @@ _EXTERN_CRATE_TARGET_CASES: dict[str, tuple[str, list[Diagnostic]]] = {
     ),
 }
 
+_CONFINED_PATH_CASES: dict[str, tuple[str, list[Diagnostic]]] = {
+    "r6-01-disabled-module-around-the-call": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "#[cfg(any())] mod off{pub fn work(){}} #[cfg(any())] mod carrier{fn"
+            " inner(){crate::off::work();}} mod live{fn work(){}}\n"
+        ),
+        [
+            ("unused.field", 1, 12),
+            ("unused.field", 2, 12),
+            ("unused.function", 3, 69),
+            ("unused.function", 3, 111),
+        ],
+    ),
+    "r6-02-disabled-function-with-nested-blocks": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "#[cfg(any())] mod off{pub fn work(){}} #[cfg(any())] fn ghost(){if"
+            " true{crate::off::work();} {crate::off::work();}} mod live{fn work(){}}\n"
+        ),
+        [("unused.field", 1, 12), ("unused.field", 2, 12), ("unused.function", 3, 129)],
+    ),
+    "r6-03-disabled-impl-block": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "#[cfg(any())] mod off{pub fn work(){}} #[cfg(any())] struct G; #[cfg(any())] impl"
+            " G{fn go(){crate::off::work();}} mod live{fn work(){}}\n"
+        ),
+        [
+            ("unused.field", 1, 12),
+            ("unused.field", 2, 12),
+            ("unused.function", 3, 88),
+            ("unused.function", 3, 127),
+        ],
+    ),
+    "r6-04-disabled-use-inside-a-live-module": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "#[cfg(any())] mod off{pub fn work(){}} mod m{#[cfg(any())] use crate::off::work;}"
+            " mod live{fn work(){}}\n"
+        ),
+        [("unused.field", 1, 12), ("unused.field", 2, 12), ("unused.function", 3, 95)],
+    ),
+    "r6-05-reexport-terminal-outside-its-container": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod orig{pub fn work(){}} mod p{pub use crate::orig::work;} mod elsewhere{fn"
+            " work(){}} pub fn go(){crate::p::work();}\n"
+        ),
+        [("unused.field", 1, 12), ("unused.field", 2, 12), ("unused.function", 3, 78)],
+    ),
+    "r6-06-live-path-keeps-its-target-reachable": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod live{pub fn work(){}} pub fn go(){crate::live::work();}\n"
+        ),
+        [("unused.field", 1, 12), ("unused.field", 2, 12)],
+    ),
+    "r6-07-live-path-beside-a-disabled-twin": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod live{pub fn work(){}} #[cfg(any())] fn ghost(){crate::live::work();} pub fn"
+            " go(){crate::live::work();}\n"
+        ),
+        [("unused.field", 1, 12), ("unused.field", 2, 12)],
+    ),
+    "r6-08-disabled-terminal-beside-live-terminal": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod m{#[cfg(any())] pub fn work(){} pub fn work(){}} mod live{pub fn work(){}}"
+            " pub fn go(){crate::m::work();}\n"
+        ),
+        [("unused.field", 1, 12), ("unused.field", 2, 12)],
+    ),
+    "r6-09-reexport-const-terminal": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod orig{pub const WORK:i32=1;} mod p{pub use crate::orig::WORK;} mod"
+            " elsewhere{fn WORK(){}} pub fn go(){let _=crate::p::WORK;}\n"
+        ),
+        [("unused.field", 1, 12), ("unused.field", 2, 12), ("unused.function", 3, 84)],
+    ),
+    "r6-10-macro-terminal": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "#[macro_export] macro_rules! work{()=>{}} mod p{pub(crate) use crate::work;} mod"
+            " elsewhere{fn work(){}} pub fn go(){crate::p::work!();}\n"
+        ),
+        [("unused.field", 1, 12), ("unused.field", 2, 12), ("unused.function", 3, 95)],
+    ),
+    "r6-11-reexport-of-nested-target": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod orig{pub mod deep{pub fn work(){}}} mod p{pub use crate::orig::deep::work;}"
+            " mod outer{mod elsewhere{fn work(){}} pub fn go(){crate::p::work();}}\n"
+        ),
+        [("unused.field", 1, 12), ("unused.field", 2, 12), ("unused.function", 3, 108)],
+    ),
+    "r6-12-reexport-terminal-in-nested-container": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod orig{pub fn work(){}} mod outer{mod p{pub use crate::orig::work;} mod side{fn"
+            " work(){}} pub fn go(){crate::outer::p::work();}}\n"
+        ),
+        [("unused.field", 1, 12), ("unused.field", 2, 12), ("unused.function", 3, 83)],
+    ),
+    "r6-e-active-reexport-disabled-twin": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod orig{pub fn work()->i32{3}} mod p{#[cfg(any())] pub fn work(){} pub use"
+            " crate::orig::work;} mod elsewhere {fn work(){}} pub fn go(){crate::p::work();}\n"
+        ),
+        [("unused.field", 1, 12), ("unused.field", 2, 12), ("unused.function", 3, 115)],
+    ),
+    "r6-e-disabled-function-target": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod src{#[cfg(any())] pub fn work(){}} #[cfg(any())] fn"
+            " ghost(){crate::src::work();} mod elsewhere {fn work(){}}\n"
+        ),
+        [("unused.field", 1, 12), ("unused.field", 2, 12), ("unused.function", 3, 104)],
+    ),
+    "r6-e-disabled-path-masks-unused": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "#[cfg(any())] mod off{pub fn work(){}} #[cfg(any())] fn"
+            " ghost(){crate::off::work();} mod live {fn work(){}}\n"
+        ),
+        [("unused.field", 1, 12), ("unused.field", 2, 12), ("unused.function", 3, 99)],
+    ),
+    "r6-e-disabled-use-masks-unused": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "#[cfg(any())] mod off{pub fn work(){}} #[cfg(any())] use crate::off::work; mod"
+            " live {fn work(){}}\n"
+        ),
+        [("unused.field", 1, 12), ("unused.field", 2, 12), ("unused.function", 3, 89)],
+    ),
+}
+
 
 @pytest.mark.parametrize(
     ("source", "expected"),
@@ -6585,5 +6741,24 @@ def test_an_extern_crate_in_the_import_target_binds_the_type_name_too(
     at the file root and in a module body, so the binding names the crate root instead of
     dropping out as a value-only import. An alias of another name, a disabled declaration
     and a declaration of another crate keep the value-only reading.
+    """
+    assert _diagnostics(source) == expected
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    list(_CONFINED_PATH_CASES.values()),
+    ids=list(_CONFINED_PATH_CASES),
+)
+def test_a_path_confirms_a_container_without_confirming_its_terminal(
+    source: str, expected: list[Diagnostic]
+) -> None:
+    """A path that reaches a container keeps only that container's names alive.
+
+    A path written inside a `cfg(any())` item is removed with it, so it no longer keeps a
+    same-named live function of another module reachable. A live path whose container the
+    file confirms but whose terminal it does not (a re-export, a macro or a disabled twin)
+    confines the terminal to the declarations of that container instead of the whole file,
+    while a live path that does reach a declaration keeps it reachable.
     """
     assert _diagnostics(source) == expected

@@ -43,6 +43,7 @@ class ModuleUses:
 
     unresolved: frozenset[str]
     external: bool
+    confined: frozenset[tuple[int, str]]
 
 
 @dataclass(frozen=True)
@@ -66,11 +67,24 @@ type PathScope = ResolvedScope | StoppedScope | ExternalScope
 
 
 def _module_reachable(node: Node, uses: ModuleUses) -> bool:
-    """Report whether a declaration is reached by an in-file path or an external module."""
+    """Report whether a declaration is reached by an in-file path or an external module.
+
+    A name no path resolves stays reachable for the whole file, while a path whose
+    container this file confirms but whose terminal it does not confines the name to the
+    declarations of that item list.
+    """
     if uses.external and _module_level(node):
         return True
     name = field(node, "name")
-    return name is not None and node_text(name) in uses.unresolved
+    if name is None:
+        return False
+    text = node_text(name)
+    return text in uses.unresolved or _confined_name(node, text, uses)
+
+
+def _confined_name(node: Node, name: str, uses: ModuleUses) -> bool:
+    """Report a declaration of the item list a path confirmed before an unconfirmed terminal."""
+    return node.parent is not None and (node.parent.id, name) in uses.confined
 
 
 def _module_level(node: Node) -> bool:
@@ -89,17 +103,37 @@ def _module_level(node: Node) -> bool:
 
 
 def _module_uses(root: Node) -> ModuleUses:
-    """Resolve each in-file keyword-rooted path against the file's own module tree."""
+    """Resolve each in-file keyword-rooted path against the file's own module tree.
+
+    A path written inside a ``cfg(any())`` item is removed from the file with it, so it
+    neither reaches a declaration nor keeps a same-named live one reachable. A path whose
+    container this file confirms but whose terminal it does not confines the terminal to
+    that container instead of keeping every same-named declaration of the file alive.
+    """
     unresolved: set[str] = set()
+    confined: set[tuple[int, str]] = set()
     for node in walk(root):
-        if node.type not in PATHS:
+        if node.type not in PATHS or _removed(node):
             continue
         segments = _segments(node)
         if len(segments) < 2 or segments[0] not in MODULES:
             continue
-        if _target(node, segments) is None:
+        scope = _path_container(node, segments)
+        if not isinstance(scope, ResolvedScope):
             unresolved.add(segments[-1])
-    return ModuleUses(frozenset(unresolved), _external_module(root))
+        elif not _items(scope.container, segments[-1]):
+            confined.add((_item_list_node(scope.container).id, segments[-1]))
+    return ModuleUses(frozenset(unresolved), _external_module(root), frozenset(confined))
+
+
+def _removed(node: Node) -> bool:
+    """Report a node that a ``cfg(any())`` ancestor removes from the file."""
+    current: Node | None = node
+    while current is not None:
+        if _never_enabled(current):
+            return True
+        current = current.parent
+    return False
 
 
 def _module_rooted(node: Node) -> bool:
@@ -531,8 +565,13 @@ def _bound_entries(declaration: Node, name: str) -> tuple[UseEntry, ...]:
 
 def _members(container: Node) -> tuple[Node, ...]:
     """Collect the children of the item list one container declares its items in."""
+    return tuple(_item_list_node(container).named_children)
+
+
+def _item_list_node(container: Node) -> Node:
+    """Return the item list one container declares its items in."""
     body = field(container, "body") if container.type == "mod_item" else None
-    return tuple((body or container).named_children)
+    return body or container
 
 
 def _module_scopes(node: Node) -> tuple[Node, ...]:
