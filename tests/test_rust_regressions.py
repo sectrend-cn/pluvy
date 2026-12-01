@@ -7683,6 +7683,11 @@ def test_an_inner_active_glob_may_bind_ahead_of_an_outer_crate_source(
     and a whole-root alias keep resolving outward, a disabled glob or `extern crate` counts
     as absent, and an explicit inner import answers ahead of the glob. The rows are the
     advance check's `S1`...`S8` fixtures.
+
+    `r4g-02` (an outer `use crate::b as a`) and `r4g-03` (an outer `use crate as a`) are
+    known-limit controls, not the expected behavior: Rust lets the inner glob's `bag::a`
+    answer first, so the unread field is `R.v` at `2:12`, while an older source of the
+    first segment keeps resolving through the outer binding.
     """
     assert _diagnostics(source) == expected
 
