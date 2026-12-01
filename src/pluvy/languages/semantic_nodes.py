@@ -103,6 +103,10 @@ class SemanticNodes(ABC):
     def result_annotation(self, node: Node) -> Node | None:
         return field(node, "return_type") or field(node, "result")
 
+    def result_type(self, node: Node, declared: Node) -> Node | None:
+        """A declared result is its own type evidence by default."""
+        return declared
+
     def parameter_annotation(self, node: Node, stop: Node) -> Node | None:
         current: Node | None = node
         while current is not None and current != stop:

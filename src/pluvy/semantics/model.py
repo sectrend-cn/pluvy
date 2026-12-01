@@ -16,7 +16,13 @@ type SymbolKind = Literal["parameter", "function", "field", "variable", "class",
 
 @dataclass
 class Symbol:
-    """A lexical declaration, its observed reads, writes, external escape and element conflict."""
+    """A lexical declaration, its observed reads, writes, external escape and element conflict.
+
+    A function's ``annotation`` is the result it declares, which result contracts read as the
+    proof that a call yields a value. ``result_type`` is the part of that declaration the index
+    may read as type evidence; it is ``None`` when nothing is declared or when the declared
+    result names no type the snapshot can confirm.
+    """
 
     name: str
     node: Node
@@ -31,10 +37,15 @@ class Symbol:
     value: Node | None = None
     annotation: Node | None = None
     annotation_text: str = ""
+    result_type: Node | None = None
     element_conflict: Node | None = None
     class_scope: "Scope | None" = None
     target: "Symbol | None" = None
     binds_value: bool = True
+
+    def type_evidence(self) -> Node | None:
+        """Return the annotation the index derives this declaration's type from."""
+        return self.result_type if self.kind == "function" else self.annotation
 
 
 @dataclass
@@ -92,6 +103,7 @@ class BindingSyntax(Protocol):
     def value(self, node: Node) -> Node | None: ...
     def function_name(self, node: Node) -> Node | None: ...
     def result_annotation(self, node: Node) -> Node | None: ...
+    def result_type(self, node: Node, declared: Node) -> Node | None: ...
     def parameter_annotation(self, node: Node, stop: Node) -> Node | None: ...
     def parameter_property(self, node: Node, function: Node, context: TreeContext) -> bool: ...
     def narrowed_instances(self, node: Node) -> tuple[tuple[Node, Node], ...]: ...

@@ -186,9 +186,11 @@ class SemanticIndex:
             symbol = self._bind(name, "function", named, self.syntax.static_member(node))
             symbol.binds_value = self.syntax.binds_value(node)
             symbol.value = node
-            symbol.annotation = self.syntax.result_annotation(node)
-            symbol.annotation_text = (
-                self.text(symbol.annotation) if symbol.annotation is not None else ""
+            declared = self.syntax.result_annotation(node)
+            symbol.annotation = declared
+            symbol.annotation_text = self.text(declared) if declared is not None else ""
+            symbol.result_type = (
+                self.syntax.result_type(node, declared) if declared is not None else None
             )
             symbol.exported = self.syntax.exported(node, symbol.name, self.context)
             self.functions[node.id] = symbol
@@ -234,8 +236,9 @@ class SemanticIndex:
     def _refresh_symbol_type(self, symbol: Symbol) -> None:
         """Evaluate a symbol's annotation in the snapshot that declares it."""
         owner = self.owner_index(symbol.node)
-        symbol.type_name = symbol.type_name or owner._declared_type(symbol.annotation)
-        symbol.class_scope = symbol.class_scope or owner._annotation_scope(symbol.annotation)
+        evidence = symbol.type_evidence()
+        symbol.type_name = symbol.type_name or owner._declared_type(evidence)
+        symbol.class_scope = symbol.class_scope or owner._annotation_scope(evidence)
 
     def _implicit_receiver(self, scope_id: int, scope: Scope) -> None:
         parent = self.scopes[scope.parent] if scope.parent is not None else None
@@ -309,10 +312,9 @@ class SemanticIndex:
             if symbol.kind != "function":
                 symbol.value = value
                 symbol.annotation = annotation or symbol.annotation
-            symbol.type_name = self._declared_type(symbol.annotation) or self._value_type(value)
-            symbol.class_scope = self._annotation_scope(symbol.annotation) or self.value_scope(
-                value
-            )
+            evidence = symbol.type_evidence()
+            symbol.type_name = self._declared_type(evidence) or self._value_type(value)
+            symbol.class_scope = self._annotation_scope(evidence) or self.value_scope(value)
             self._kept_element_conflict(symbol, value)
 
     def _element_write(self, symbol: Symbol, value: Node | None) -> None:
