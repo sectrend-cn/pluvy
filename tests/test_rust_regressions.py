@@ -7392,6 +7392,16 @@ _ABSOLUTE_VALUE_IMPORT_CASES: dict[str, tuple[str, list[Diagnostic]]] = {
         ),
         [],
     ),
+    "r2x-08-outer-glob-with-no-explicit-binding": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod s{pub mod a{pub(crate) type L=crate::R;}}\n"
+            "use crate::s::*;\n"
+            "pub fn run(){use ::api::provide as a; let _=|x:&a::L|->i32{x.v};}\n"
+        ),
+        [],
+    ),
 }
 
 
