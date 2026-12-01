@@ -5,7 +5,14 @@ from dataclasses import dataclass
 from tree_sitter import Node
 
 from pluvy.languages.rust.attributes import _never_enabled
-from pluvy.languages.rust.imports import MODULES, PATHS, UseEntry, _expand_use, _extern_entries
+from pluvy.languages.rust.imports import (
+    MODULES,
+    PATHS,
+    UseEntry,
+    _expand_use,
+    _extern_entries,
+    _item_absolute,
+)
 from pluvy.parsing.treesitter import field, node_text, walk
 
 _ITEMS = frozenset(
@@ -184,6 +191,11 @@ def _path_container(node: Node, segments: tuple[str, ...]) -> PathScope:
     unconfirmed, so the caller never reads it as a declaration of its own.
     """
     scope, first = _path_start(node, segments)
+    return _descend_all(scope, segments, first)
+
+
+def _descend_all(scope: PathScope, segments: tuple[str, ...], first: int) -> PathScope:
+    """Descend the middle segments of a path from an already classified start."""
     for name in segments[first:-1]:
         if not isinstance(scope, ResolvedScope):
             return scope
@@ -341,17 +353,37 @@ def _strongest(bindings: tuple[PathScope, ...]) -> PathScope | None:
 def _use_binding(declaration: Node, entry: UseEntry) -> PathScope | None:
     """Classify one use binding, keeping a value-only binding out of the type namespace.
 
-    An externally rooted ``use`` leaves the file. A relative path names a module only
-    through the scope that writes it, so it is owned by the file without an in-file module
-    the file confirms; the file never resolves it. A keyword-rooted path follows the same
-    item lists the type path itself would.
+    A ``use`` written with a leading ``::`` leaves the file unless the file's root declares
+    that name for its own crate, where the alias names the crate root. A relative path
+    names a module only through the scope that writes it, so it is owned by the file
+    without an in-file module the file confirms; the file never resolves it. A
+    keyword-rooted path follows the same item lists the type path itself would.
     """
     segments = tuple(entry.module.split("::"))
+    if _item_absolute(entry.node):
+        return _absolute_binding(declaration, segments)
     if segments[0] not in MODULES:
         return StoppedScope() if _relative_module(declaration, segments[0]) else ExternalScope()
     if len(segments) == 1:
         return _keyword_scope(declaration, segments[0])
     scope = _path_container(declaration, segments)
+    if not isinstance(scope, ResolvedScope):
+        return StoppedScope()
+    return _target_binding(scope.container, segments[-1])
+
+
+def _absolute_binding(declaration: Node, segments: tuple[str, ...]) -> PathScope | None:
+    """Resolve an explicitly absolute use binding through the crate alias its root declares.
+
+    ``::X`` names the external crate ``X`` unless the file's root binds ``X`` to this same
+    crate, and only then does the binding stay inside the file at the crate root.
+    """
+    root = _tree_root(declaration)
+    if not segments or segments[0] not in _self_crate_names(root):
+        return ExternalScope()
+    if len(segments) == 1:
+        return ResolvedScope(root)
+    scope = _descend_all(ResolvedScope(root), segments, 1)
     if not isinstance(scope, ResolvedScope):
         return StoppedScope()
     return _target_binding(scope.container, segments[-1])

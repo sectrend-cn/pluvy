@@ -6137,3 +6137,165 @@ def test_a_stopped_result_annotation_keeps_its_written_type(
     """
     findings = _findings(source, policy)
     assert sorted((finding.rule, finding.line, finding.column) for finding in findings) == expected
+
+
+_ABSOLUTE_USE_BINDING_CASES: dict[str, tuple[str, list[Diagnostic]]] = {
+    "r2-01-group-beside-local-module": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod api { pub struct Bucket; }\n"
+            "use ::{api::src as b};\n"
+            "pub fn read(x:&b::L)->i32{x.v}\n"
+        ),
+        [("unused.field", 2, 12)],
+    ),
+    "r2-02-scoped-list-leading-marker": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod api { pub struct Bucket; }\n"
+            "use ::api::{src as b};\n"
+            "pub fn read(x:&b::L)->i32{x.v}\n"
+        ),
+        [("unused.field", 2, 12)],
+    ),
+    "r2-03-whole-external-crate": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod api { pub struct Bucket; }\n"
+            "use ::api as b;\n"
+            "pub fn read(x:&b::L)->i32{x.v}\n"
+        ),
+        [("unused.field", 2, 12)],
+    ),
+    "r2-04-block-absolute-use": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod api { pub struct Bucket; }\n"
+            "pub fn go(){use ::api::src as b; let _=|x:&b::L|->i32{x.v};}\n"
+        ),
+        [("unused.field", 2, 12)],
+    ),
+    "r2-05-local-module-with-src-stays-external": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod api { pub(crate) mod src { pub(crate) type L = crate::R; } }\n"
+            "use ::api::src as b;\n"
+            "pub fn read(x:&b::L)->i32{x.v}\n"
+        ),
+        [("unused.field", 2, 12)],
+    ),
+    "r2-06-disabled-local-module": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "#[cfg(any())] mod api { pub struct Bucket; }\n"
+            "use ::api::src as b;\n"
+            "pub fn read(x:&b::L)->i32{x.v}\n"
+        ),
+        [("unused.field", 2, 12)],
+    ),
+    "r2-07-root-alias-single-item": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "extern crate self as api;\n"
+            "pub mod src { pub(crate) type L = crate::R; }\n"
+            "use ::api::src as b;\n"
+            "pub fn read(x:&b::L)->i32{x.v}\n"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "r2-08-root-alias-scoped-list": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "extern crate self as api;\n"
+            "pub mod src { pub(crate) type L = crate::R; }\n"
+            "use ::api::{src as b};\n"
+            "pub fn read(x:&b::L)->i32{x.v}\n"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "r2-09-root-alias-group": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "extern crate self as api;\n"
+            "pub mod src { pub(crate) type L = crate::R; }\n"
+            "use ::{api::src as b}; pub fn read(x:&b::L)->i32{x.v}\n"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "r2-10-root-alias-whole-module": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "extern crate self as api;\n"
+            "pub mod src { pub(crate) type L = crate::R; }\n"
+            "pub fn go(){use ::api as b; let _=|x:&b::src::L|->i32{x.v};}\n"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "r2-11-root-alias-in-block": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "extern crate self as api;\n"
+            "pub mod src { pub(crate) type L = crate::R; }\n"
+            "pub fn go(){use ::api::src as b; {let _=|x:&b::L|->i32{x.v};}}\n"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "r2-12-relative-control": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod api { pub(crate) mod src { pub(crate) type L = crate::R; } }\n"
+            "use crate::api::src as b;\n"
+            "pub fn read(x:&b::L)->i32{x.v}\n"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "r2-a08-original": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod api {} use ::api::src as binding; type P=binding::L; pub fn"
+            " read(x:&P)->i32{x.v}\n"
+        ),
+        [("unused.field", 2, 12)],
+    ),
+    "r2-a09-original": (
+        (
+            "struct L { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod api {} use ::{api::src as binding}; pub fn read(x:&binding::L)->i32{x.v}\n"
+        ),
+        [("unused.field", 2, 12)],
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    list(_ABSOLUTE_USE_BINDING_CASES.values()),
+    ids=list(_ABSOLUTE_USE_BINDING_CASES),
+)
+def test_an_explicit_absolute_use_leaves_the_file_unless_the_root_aliases_it(
+    source: str, expected: list[Diagnostic]
+) -> None:
+    """An explicit `::` on a `use` names another crate before any local module of that name.
+
+    A leading `::` is dropped from the expanded module identity, so the binding is read
+    from the use item itself: an absolute binding leaves the file even when the file
+    declares a module of the same first name, and the external fallback keeps the terminal
+    name of the annotation. Only a root `extern crate self as X` makes `::X` this same
+    crate, and then the binding starts at the crate root, in a block or in the item list
+    of the file alike. The relative control still follows the file's own module.
+    """
+    assert _diagnostics(source) == expected
