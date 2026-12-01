@@ -30,6 +30,8 @@ from pluvy.languages.rust.imports import (
 )
 from pluvy.languages.rust.modules import (
     ModuleUses,
+    ResolvedScope,
+    StoppedScope,
     _declares_type_parameter,
     _module_reachable,
     _module_rooted,
@@ -389,35 +391,55 @@ class RustSemanticSyntax(SemanticNodes):
         return next((child for child in parameters.named_children if _receiver(child)), None)
 
     def result_annotation(self, node: Node) -> Node | None:
-        """Spell a bare Self result as the type of the impl that declares it."""
-        return _self_type(node, self._alias_type(node, super().result_annotation(node)))
+        """Spell a bare Self result as the type of the impl that declares it.
+
+        A result whose alias chain stops keeps the type it writes: the shared result
+        contract reads the same annotation as the proof that the function returns a value,
+        so only the parameter position can report a stopped chain as no evidence.
+        """
+        written = super().result_annotation(node)
+        return _self_type(node, self._alias_type(node, written, written))
 
     def parameter_annotation(self, node: Node, stop: Node) -> Node | None:
-        return _self_type(node, self._alias_type(node, super().parameter_annotation(node, stop)))
+        """Report a parameter whose alias chain stops inside the file as untyped.
 
-    def _alias_type(self, node: Node, annotation: Node | None) -> Node | None:
-        """Replace a type alias visible at the node with the type it finally names."""
+        The written type names a declaration the file never confirms, so it is no evidence
+        for the parameter; the shared index then records the reads of its members as
+        unresolved instead of binding them to a same-named in-file type.
+        """
+        written = super().parameter_annotation(node, stop)
+        return _self_type(node, self._alias_type(node, written, None))
+
+    def _alias_type(self, node: Node, annotation: Node | None, stopped: Node | None) -> Node | None:
+        """Replace a type alias visible at the node with the type it finally names.
+
+        ``stopped`` is the answer a chain that stops inside the file gives: a parameter
+        position passes ``None`` and a result position passes its own written type.
+        """
         base = _annotation_base(annotation)
         if annotation is None or base is None:
             return annotation
         target = self._alias_chain(node, annotation, base)
         if target is None:
             return annotation
+        if isinstance(target, StoppedScope):
+            return stopped
         named = _annotation_base(target)
         if named is None or not _declared_type(_tree_root(node), node_text(named)):
             return annotation
         return target
 
-    def _alias_chain(self, node: Node, annotation: Node, base: Node) -> Node | None:
+    def _alias_chain(self, node: Node, annotation: Node, base: Node) -> Node | StoppedScope | None:
         """Follow a type annotation through its alias chain in one iterative walk.
 
         Each hop advances one cursor. A qualified path resolves from the module its own
         root names, while a bare name resolves from the item lists that are visible where
         the alias is declared. Both cursors record the declaration item they enter, so a
         chain that returns to an item it already passed is a cycle and yields no evidence.
-        A hop the file itself owns never falls back to the name it ends with: when its own
-        item list confirms no declaration, the annotation keeps its own evidence. A
-        right-hand side that is the alias's own type parameter names no type in the file.
+        A hop that leaves the file keeps the final-segment reading its own target never
+        confirmed. A hop the file itself owns but no declaration confirms stops the chain
+        without evidence, and so does a right-hand side that names the alias's own type
+        parameter or no name at all.
         """
         aliases = self._alias_scopes(node)
         seen: set[int] = set()
@@ -426,15 +448,15 @@ class RustSemanticSyntax(SemanticNodes):
         while True:
             item = _alias_target(aliases, step)
             if item is None:
-                return None if _in_file_target(step) else target
-            if item.id in seen:
-                return None
+                return target
+            if isinstance(item, StoppedScope) or item.id in seen:
+                return StoppedScope()
             seen.add(item.id)
             if item.type != "type_item":
                 return field(item, "name")
             next_step = _alias_step(field(item, "type"))
             if next_step is None or _own_type_parameter(item, next_step):
-                return None
+                return StoppedScope()
             target = (
                 next_step.name if next_step.name is not None else _annotation_base(next_step.path)
             )
@@ -1228,7 +1250,10 @@ def _declared_outer(node: Node, annotation: Node) -> bool:
         return False
     if outer.type == "scoped_type_identifier":
         scope = _type_path_scope(outer)
-        return scope is not None and _type_item_target(outer, scope) is not None
+        return (
+            isinstance(scope, ResolvedScope)
+            and _type_item_target(outer, scope.container) is not None
+        )
     base = field(outer, "type") if outer.type == "generic_type" else None
     return base is not None and _declared_type(_tree_root(node), node_text(base))
 
@@ -1334,17 +1359,21 @@ def _alias_step(value: Node | None) -> _AliasStep | None:
     return _AliasStep(None, base, _module_scopes(value))
 
 
-def _alias_target(aliases: RustTypeAliases, step: _AliasStep) -> Node | None:
-    """Resolve one cursor to the declaration item that owns the type name it spells."""
+def _alias_target(aliases: RustTypeAliases, step: _AliasStep) -> Node | StoppedScope | None:
+    """Resolve one cursor to the declaration item that owns the type name it spells.
+
+    A qualified cursor whose in-file target scope confirms no declaration stops the chain,
+    while one that leaves the file keeps its last segment as the only name it reached.
+    """
     if step.path is not None:
         scope = _type_path_scope(step.path)
         base = _annotation_base(step.path)
-        if scope is None or base is None:
-            return None
-        item = _type_item_target(step.path, scope)
-        if item is not None:
-            return item
-        return _declaration_item(_alias_in_scope(aliases, (scope,), node_text(base)))
+        if not isinstance(scope, ResolvedScope) or base is None:
+            return scope if isinstance(scope, StoppedScope) else None
+        item = _type_item_target(step.path, scope.container) or _declaration_item(
+            _alias_in_scope(aliases, (scope.container,), node_text(base))
+        )
+        return item if item is not None else StoppedScope()
     if step.name is None:
         return None
     return _declaration_item(_alias_in_scope(aliases, step.scopes, node_text(step.name)))
@@ -1368,16 +1397,6 @@ def _alias_in_scope(aliases: RustTypeAliases, scopes: tuple[Node, ...], name: st
         if name in aliases.declared.get(scope.id, frozenset()):
             return None
     return None
-
-
-def _in_file_target(step: _AliasStep) -> bool:
-    """Report a qualified step whose target scope the file owns but does not declare.
-
-    The item list such a path names is the sole authority for the type it reaches, so a
-    same-named declaration written elsewhere in the file is no evidence for it. A path
-    that leaves the file keeps the final-segment reading its own target never confirmed.
-    """
-    return step.path is not None and _type_path_scope(step.path) is not None
 
 
 def _own_type_parameter(item: Node, step: _AliasStep) -> bool:

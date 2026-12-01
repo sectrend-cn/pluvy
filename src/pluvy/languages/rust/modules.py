@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from tree_sitter import Node
 
 from pluvy.languages.rust.attributes import _never_enabled
-from pluvy.languages.rust.imports import MODULES, PATHS, UseEntry, _expand_use
+from pluvy.languages.rust.imports import MODULES, PATHS, UseEntry, _expand_use, _extern_entries
 from pluvy.parsing.treesitter import field, node_text, walk
 
 _ITEMS = frozenset(
@@ -24,6 +24,8 @@ _ITEMS = frozenset(
 _MODULE_OWNERS = frozenset({"mod_item", "impl_item", "trait_item"})
 _TYPE_ITEMS = frozenset({"struct_item", "enum_item", "union_item", "trait_item", "type_item"})
 _METHOD_OWNERS = frozenset({"impl_item", "trait_item"})
+_PARAMETER_OWNERS = _TYPE_ITEMS | {"impl_item", "function_item"}
+_NAMED_ROOTS = frozenset({"identifier", "type_identifier", "crate", "self", "super"})
 _ABSOLUTE = ""
 
 
@@ -36,16 +38,23 @@ class ModuleUses:
 
 
 @dataclass(frozen=True)
-class _ItemBinding:
-    """The module one item list binds under a name, and whether it binds it at all.
+class ResolvedScope:
+    """A qualified path whose container is an item list this file declares."""
 
-    A block item list or an inline module can bind a name without the file declaring a
-    module for it, so binding and resolution stay separate: a bound name ends the outward
-    search even when no module answers for it.
-    """
+    container: Node
 
-    module: Node | None
-    bound: bool
+
+@dataclass(frozen=True)
+class StoppedScope:
+    """A qualified path the file owns but no in-file declaration confirms."""
+
+
+@dataclass(frozen=True)
+class ExternalScope:
+    """A qualified path whose first segment leaves the file."""
+
+
+type PathScope = ResolvedScope | StoppedScope | ExternalScope
 
 
 def _module_reachable(node: Node, uses: ModuleUses) -> bool:
@@ -111,21 +120,36 @@ def _type_item_target(path: Node, scope: Node) -> Node | None:
     )
 
 
-def _type_path_scope(path: Node) -> Node | None:
+def _type_path_scope(path: Node) -> PathScope:
     """Resolve the item list one type path names a declaration in.
 
     ``crate`` starts at the file, ``super`` at the module around the path and ``self`` at
-    the module that contains it; any other first segment names a module in the item lists
-    visible at the path, or a module the enclosing module declares. A path outside those
-    inline modules reaches no in-file declaration.
+    the module that contains it; any other first segment names a module in the scopes the
+    path can see, or a module the enclosing module declares. A path whose first segment is
+    a type parameter, or a qualified or generic type rather than a name, is owned by the
+    file without a declaration to confirm it, and a path outside those inline modules
+    leaves the file.
     """
     segments = _segments(path)
     if len(segments) < 2:
-        return None
-    container = _path_container(path, segments)
-    if container is None:
-        return None
-    return field(container, "body") or container
+        return ExternalScope()
+    if not _named_root(path):
+        return StoppedScope()
+    scope = _path_container(path, segments)
+    if isinstance(scope, ResolvedScope):
+        return ResolvedScope(field(scope.container, "body") or scope.container)
+    return scope
+
+
+def _named_root(path: Node) -> bool:
+    """Report a path whose first segment is a name rather than a qualified or generic type."""
+    root = path
+    while root.type in PATHS:
+        inner = field(root, "path")
+        if inner is None:
+            return True
+        root = inner
+    return root.type in _NAMED_ROOTS
 
 
 def _target(node: Node, segments: tuple[str, ...]) -> Node | None:
@@ -138,69 +162,147 @@ def _targets(node: Node, segments: tuple[str, ...]) -> tuple[Node, ...]:
     """Resolve every declaration one keyword-rooted path reaches by its last name.
 
     The type and the value namespace keep separate declarations, so one final segment
-    can name two items in the same container.
+    can name two items in the same container. A path that leaves the file, or that the
+    file owns without a declaration to confirm it, reaches no item at all.
     """
-    container = _path_container(node, segments)
-    if container is None:
+    scope = _path_container(node, segments)
+    if not isinstance(scope, ResolvedScope):
         return ()
     return tuple(
         name
-        for item in _items(container, segments[-1])
+        for item in _items(scope.container, segments[-1])
         for name in (field(item, "name"),)
         if name is not None
     )
 
 
-def _path_container(node: Node, segments: tuple[str, ...]) -> Node | None:
-    """Resolve the container a path reaches before its final segment."""
-    container, first = _path_start(node, segments)
+def _path_container(node: Node, segments: tuple[str, ...]) -> PathScope:
+    """Resolve the container a path reaches before its final segment.
+
+    A middle segment no in-file module answers for leaves the path owned by the file but
+    unconfirmed, so the caller never reads it as a declaration of its own.
+    """
+    scope, first = _path_start(node, segments)
     for name in segments[first:-1]:
-        container = _descend(container, name)
-        if container is None:
-            return None
-    return container
+        if not isinstance(scope, ResolvedScope):
+            return scope
+        container = _descend(scope.container, name)
+        scope = ResolvedScope(container) if container is not None else StoppedScope()
+    return scope
 
 
-def _path_start(node: Node, segments: tuple[str, ...]) -> tuple[Node | None, int]:
-    """Resolve the container a path's first segment names, and the segments it accounts for.
+def _path_start(node: Node, segments: tuple[str, ...]) -> tuple[PathScope, int]:
+    """Classify a path's first segment, and count the segments it accounts for.
 
-    ``crate``, ``self`` and ``super`` keep their own meaning. A leading ``::`` can only name
-    an external crate, and a type parameter visible at the use site is not a module at all,
-    so neither enters the item list search. Every remaining first segment names a module in
-    the item lists the use site can see, so a block-local module or a use alias answers ahead
+    ``crate``, ``self`` and ``super`` keep their own meaning, while a leading ``::`` either
+    names this same crate through the alias its root declares for it or leaves the file.
+    Every remaining first segment names a module in the item lists and the type parameters
+    the path can see, innermost first, so a block-local module or a use alias answers ahead
     of the module that encloses the path.
     """
     keyword = segments[0]
     if keyword in MODULES:
-        return _start_container(node, keyword), 1
-    if keyword == _ABSOLUTE or _visible_type_parameter(node, keyword):
-        return None, 1
-    return _use_site_module(node, keyword).module, 1
+        return _keyword_scope(node, keyword), 1
+    if keyword == _ABSOLUTE:
+        return _absolute_start(node, segments)
+    return _first_segment(node, keyword), 1
 
 
-def _use_site_module(node: Node, name: str) -> _ItemBinding:
-    """Resolve a plain first segment to the module the path's own item lists name.
+def _keyword_scope(node: Node, keyword: str) -> PathScope:
+    """Resolve ``crate``, ``self`` or ``super`` to the module scope it names."""
+    container = _start_container(node, keyword)
+    return ResolvedScope(container) if container is not None else StoppedScope()
 
-    A block item list, an inline module body and the file each bind the names their items
-    use, and a module does not inherit the names of the module that declares it, so the
-    innermost item list that binds the name decides it.
-    """
-    for scope in _module_scopes(node):
-        binding = _item_module(scope, name)
-        if binding.bound:
+
+def _absolute_start(node: Node, segments: tuple[str, ...]) -> tuple[PathScope, int]:
+    """Resolve a leading ``::`` through the file's own crate alias, or leave the file."""
+    root = _tree_root(node)
+    if len(segments) > 2 and segments[1] in _self_crate_names(root):
+        return ResolvedScope(root), 2
+    return ExternalScope(), 1
+
+
+def _self_crate_names(root: Node) -> frozenset[str]:
+    """Collect the names an active root ``extern crate self as name`` gives the crate."""
+    return frozenset(
+        entry.name
+        for child in root.named_children
+        if child.type == "extern_crate_declaration" and not _never_enabled(child)
+        for entry in _extern_entries(child)
+        if entry.module == "self"
+    )
+
+
+def _first_segment(node: Node, name: str) -> PathScope:
+    """Resolve a plain first segment innermost first, across item lists and parameters."""
+    for scope in _segment_scopes(node):
+        binding = _scope_binding(scope, name)
+        if binding is not None:
             return binding
-    return _ItemBinding(None, False)
+    return ExternalScope()
 
 
-def _item_module(scope: Node, name: str) -> _ItemBinding:
-    """Find the module one item list binds under a name.
+def _scope_binding(scope: Node, name: str) -> PathScope | None:
+    """Decide what one scope says about a name, or ``None`` to keep searching outward."""
+    if scope.type not in _PARAMETER_OWNERS:
+        return _item_binding(scope, name)
+    return StoppedScope() if _declares_type_parameter(scope, name) else None
 
-    A nested module declares the name itself, while a use declaration binds it to a module
-    the file declares, including the ``use path as name`` and ``use path::{self as name}``
-    forms. A disabled item binds nothing, and the first active binding decides the name even
-    when the file declares no module for it.
+
+def _segment_scopes(node: Node) -> tuple[Node, ...]:
+    """Collect the scopes a plain first segment is looked up in, innermost first.
+
+    A block item list is the anonymous module of that block, and a block sits inside the
+    type parameters of the item that owns it, so a block binding answers before those
+    parameters. A function's own parameters are visible in its signature and body but a
+    nested function declares its own, while a method also sees the parameters of the impl
+    or trait that declares it. A struct, enum, union, type alias, impl or trait body sees
+    only its own parameters, and a module boundary hides everything the enclosing item
+    declared.
     """
-    declared = next(
+    scopes: list[Node] = []
+    parameters = True
+    current = node.parent
+    while current is not None:
+        if _module_body_list(current):
+            return (*scopes, current)
+        if _item_list(current):
+            scopes.append(current)
+        elif parameters and current.type in _PARAMETER_OWNERS:
+            scopes.append(current)
+            parameters = _keeps_parameters(current)
+        current = current.parent
+    return tuple(scopes)
+
+
+def _item_list(node: Node) -> bool:
+    """Report a node whose named children are items of a scope a name can be declared in."""
+    return node.type in {"block", "source_file"} or _module_body_list(node)
+
+
+def _module_body_list(node: Node) -> bool:
+    """Report the item list of a module, which is also where an outward search ends."""
+    return node.type == "source_file" or (node.type == "declaration_list" and _module_body(node))
+
+
+def _keeps_parameters(item: Node) -> bool:
+    """Report an item whose enclosing type parameters stay visible inside it."""
+    return item.type == "function_item" and _method_owner(item)
+
+
+def _item_binding(scope: Node, name: str) -> PathScope | None:
+    """Decide what one item list binds a name to in the type namespace, if it binds it."""
+    declared = _declared_module(scope, name)
+    if declared is not None:
+        return ResolvedScope(declared)
+    if scope.type == "source_file" and name in _self_crate_names(scope):
+        return ResolvedScope(scope)
+    return _strongest(_use_bindings(scope, name))
+
+
+def _declared_module(scope: Node, name: str) -> Node | None:
+    """Return the module one item list declares under a name."""
+    return next(
         (
             child
             for child in scope.named_children
@@ -208,15 +310,74 @@ def _item_module(scope: Node, name: str) -> _ItemBinding:
         ),
         None,
     )
-    if declared is not None:
-        return _ItemBinding(declared, True)
-    for child in scope.named_children:
-        if child.type != "use_declaration" or _never_enabled(child):
-            continue
-        entries = _bound_entries(child, name)
-        if entries:
-            return _ItemBinding(_use_module(child, entries), True)
-    return _ItemBinding(None, False)
+
+
+def _use_bindings(scope: Node, name: str) -> tuple[PathScope, ...]:
+    """Classify every active use binding of a name."""
+    return tuple(
+        _use_binding(child, entry)
+        for child in scope.named_children
+        if child.type == "use_declaration" and not _never_enabled(child)
+        for entry in _bound_entries(child, name)
+    )
+
+
+def _strongest(bindings: tuple[PathScope, ...]) -> PathScope | None:
+    """Pick the type-namespace binding one item list makes.
+
+    Rust allows one type-namespace binding per name and item list, so a confirmed module
+    decides; otherwise an unconfirmed in-file binding stops ahead of an external one.
+    """
+    for kind in (ResolvedScope, StoppedScope, ExternalScope):
+        found = next((binding for binding in bindings if isinstance(binding, kind)), None)
+        if found is not None:
+            return found
+    return None
+
+
+def _use_binding(declaration: Node, entry: UseEntry) -> PathScope:
+    """Classify one use binding.
+
+    An externally rooted ``use`` leaves the file. A relative path names a module only
+    through the scope that writes it, so it is owned by the file without an in-file module
+    the file confirms; the file never resolves it. A keyword-rooted path follows the same
+    item lists the type path itself would.
+    """
+    segments = tuple(entry.module.split("::"))
+    if segments[0] not in MODULES:
+        return StoppedScope() if _relative_module(declaration, segments[0]) else ExternalScope()
+    if len(segments) == 1:
+        return _keyword_scope(declaration, segments[0])
+    scope = _path_container(declaration, segments)
+    if not isinstance(scope, ResolvedScope):
+        return StoppedScope()
+    return _target_binding(scope.container, segments[-1])
+
+
+def _target_binding(container: Node, name: str) -> PathScope:
+    """Classify what a confirmed container binds under a name in the type namespace.
+
+    A module continues a path, while any other item the container declares under the name
+    binds it without confirming a module, so the path cannot continue in the file.
+    """
+    module = next((item for item in _live_items(container, name) if item.type == "mod_item"), None)
+    return ResolvedScope(module) if module is not None else StoppedScope()
+
+
+def _relative_module(declaration: Node, name: str) -> bool:
+    """Report a relative use path rooted at a module the use declaration can see."""
+    return any(_declared_module(scope, name) is not None for scope in _module_scopes(declaration))
+
+
+def _live_items(container: Node, name: str) -> tuple[Node, ...]:
+    """Collect every active item and macro one container declares under a name."""
+    return tuple(
+        child
+        for child in _members(container)
+        if child.type in _ITEMS | {"macro_definition"}
+        and _named(child, name)
+        and not _never_enabled(child)
+    )
 
 
 def _bound_entries(declaration: Node, name: str) -> tuple[UseEntry, ...]:
@@ -229,32 +390,10 @@ def _bound_entries(declaration: Node, name: str) -> tuple[UseEntry, ...]:
     )
 
 
-def _use_module(declaration: Node, entries: tuple[UseEntry, ...]) -> Node | None:
-    """Resolve the in-file module one use declaration's bindings name, if any is one.
-
-    One final segment can name a module and a value item of the same name, so every target
-    is inspected and only the item a module owns answers. A bare ``crate``, ``self`` or
-    ``super`` names a whole module scope instead of an item inside one.
-    """
-    for entry in entries:
-        segments = tuple(entry.module.split("::"))
-        if len(segments) == 1 and segments[0] in MODULES:
-            return _start_container(declaration, segments[0])
-        if segments[0] not in MODULES:
-            continue
-        module = _module_owner(_targets(declaration, segments))
-        if module is not None:
-            return module
-    return None
-
-
-def _module_owner(targets: tuple[Node, ...]) -> Node | None:
-    """Return the module one path's target list names, if it names one at all."""
-    for target in targets:
-        parent = target.parent
-        if parent is not None and parent.type == "mod_item":
-            return parent
-    return None
+def _members(container: Node) -> tuple[Node, ...]:
+    """Collect the children of the item list one container declares its items in."""
+    body = field(container, "body") if container.type == "mod_item" else None
+    return tuple((body or container).named_children)
 
 
 def _module_scopes(node: Node) -> tuple[Node, ...]:
@@ -278,29 +417,6 @@ def _module_scopes(node: Node) -> tuple[Node, ...]:
 def _module_body(node: Node) -> bool:
     """Report the item list an inline module declares its own scope with."""
     return node.parent is not None and node.parent.type == "mod_item"
-
-
-def _visible_type_parameter(node: Node, name: str) -> bool:
-    """Report whether a name is a type parameter visible where the path is written.
-
-    A function's own parameters are visible in its signature and body but a nested
-    function declares its own, while a method also sees the parameters of the impl or trait
-    that declares it. A struct, enum, union, type alias, impl or trait body sees only its
-    own parameters, and a module boundary hides everything the enclosing item declared.
-    """
-    current = node.parent
-    while current is not None:
-        if current.type == "function_item":
-            if _declares_type_parameter(current, name):
-                return True
-            if not _method_owner(current):
-                return False
-        elif current.type in _TYPE_ITEMS | {"impl_item"}:
-            return _declares_type_parameter(current, name)
-        elif current.type in {"mod_item", "source_file"}:
-            return False
-        current = current.parent
-    return False
 
 
 def _method_owner(node: Node) -> bool:
@@ -377,11 +493,9 @@ def _items(container: Node, name: str) -> tuple[Node, ...]:
     A ``cfg(any())`` item is removed from the file wherever it is written, so it neither
     continues a path nor answers for the name a path ends with.
     """
-    body = field(container, "body") if container.type == "mod_item" else None
-    members = (body or container).named_children
     return tuple(
         child
-        for child in members
+        for child in _members(container)
         if child.type in _ITEMS and _named(child, name) and not _never_enabled(child)
     )
 

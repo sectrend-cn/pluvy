@@ -3935,26 +3935,6 @@ _TYPE_PARAMETER_FIRST_SEGMENT_CASES: dict[str, tuple[str, list[Diagnostic]]] = {
 
 
 _ABSOLUTE_FIRST_SEGMENT_CASES: dict[str, tuple[str, list[Diagnostic]]] = {
-    "III-absolute-extern-self": (
-        (
-            "struct L { v:i32 }\n"
-            "struct R { v:i32 }\n"
-            "extern crate self as api; pub mod actual {pub(crate) type Pick=crate::R;} mod"
-            " shim{pub mod actual{pub(crate) type Pick=crate::L;}}\n"
-            "pub fn run(){use crate::shim as api; let _=|x:&::api::actual::Pick|x.v;}"
-        ),
-        [],
-    ),
-    "p19 f01": (
-        (
-            "struct L { v:i32 }\n"
-            "struct R { v:i32 }\n"
-            "extern crate self as api; pub mod actual {pub(crate) type Pick=crate::R;} mod"
-            " shim{pub mod actual{pub(crate) type Pick=crate::L;}}\n"
-            "pub fn run(){use crate::shim as api; let _=|x:&::api::actual::Pick|x.v;}"
-        ),
-        [],
-    ),
     "p19 f02": (
         (
             "struct L { v:i32 }\n"
@@ -3964,16 +3944,6 @@ _ABSOLUTE_FIRST_SEGMENT_CASES: dict[str, tuple[str, list[Diagnostic]]] = {
             "pub fn run(){use crate::shim as api; let _=|x:&api::actual::Pick|x.v;}"
         ),
         [("unused.field", 2, 12)],
-    ),
-    "p19 f04": (
-        (
-            "struct L { v:i32 }\n"
-            "struct R { v:i32 }\n"
-            "extern crate self as api; pub mod actual {pub(crate) type Pick=crate::R;}\n"
-            "pub fn run(){mod api{pub mod actual{pub(crate) type Pick=crate::L;}} let"
-            " _=|x:&::api::actual::Pick|x.v;}"
-        ),
-        [],
     ),
     "p19 f05": (
         (
@@ -4007,16 +3977,6 @@ _ABSOLUTE_FIRST_SEGMENT_CASES: dict[str, tuple[str, list[Diagnostic]]] = {
             "pub fn mk() -> String { String { n: 1 } }"
         ),
         [("unused.field", 1, 17)],
-    ),
-    "p19 f09": (
-        (
-            "struct L { v:i32 }\n"
-            "struct R { v:i32 }\n"
-            "extern crate self as api; pub mod actual {pub(crate) type Pick=crate::R;} mod"
-            " shim{pub mod actual{pub(crate) type Pick=crate::L;}}\n"
-            "pub fn run(){use crate::shim as api; {let _=|x:&::api::actual::Pick|x.v;}}"
-        ),
-        [],
     ),
     "p19 f10": (
         (
@@ -4082,6 +4042,50 @@ def test_visible_type_parameter_is_not_a_module_first_segment(
     assert _diagnostics(source) == expected
 
 
+_CRATE_SELF_ALIAS_CASES: dict[str, tuple[str, list[Diagnostic]]] = {
+    "III-absolute-extern-self": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "extern crate self as api; pub mod actual {pub(crate) type Pick=crate::R;} mod"
+            " shim{pub mod actual{pub(crate) type Pick=crate::L;}}\n"
+            "pub fn run(){use crate::shim as api; let _=|x:&::api::actual::Pick|x.v;}"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "p19 f01": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "extern crate self as api; pub mod actual {pub(crate) type Pick=crate::R;} mod"
+            " shim{pub mod actual{pub(crate) type Pick=crate::L;}}\n"
+            "pub fn run(){use crate::shim as api; let _=|x:&::api::actual::Pick|x.v;}"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "p19 f04": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "extern crate self as api; pub mod actual {pub(crate) type Pick=crate::R;}\n"
+            "pub fn run(){mod api{pub mod actual{pub(crate) type Pick=crate::L;}} let"
+            " _=|x:&::api::actual::Pick|x.v;}"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "p19 f09": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "extern crate self as api; pub mod actual {pub(crate) type Pick=crate::R;} mod"
+            " shim{pub mod actual{pub(crate) type Pick=crate::L;}}\n"
+            "pub fn run(){use crate::shim as api; {let _=|x:&::api::actual::Pick|x.v;}}"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+}
+
+
 @pytest.mark.parametrize(
     ("source", "expected"),
     list(_ABSOLUTE_FIRST_SEGMENT_CASES.values()),
@@ -4090,12 +4094,29 @@ def test_visible_type_parameter_is_not_a_module_first_segment(
 def test_absolute_first_segment_leaves_the_file_before_any_lookup(
     source: str, expected: list[Diagnostic]
 ) -> None:
-    """A leading `::` names an external crate, so no block or module binding answers it.
+    """A leading `::` names a crate outside this file, so no block or module binding answers it.
 
     The relative control still follows the block alias, and a local struct of the same
     name keeps its own unused field because the absolute path never reaches it. The
     external rows assert the approved stop; the Rust-correct value would be an equally
     accepted alternative.
+    """
+    assert _diagnostics(source) == expected
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    list(_CRATE_SELF_ALIAS_CASES.values()),
+    ids=list(_CRATE_SELF_ALIAS_CASES),
+)
+def test_absolute_first_segment_through_the_crate_self_alias_starts_at_the_root(
+    source: str, expected: list[Diagnostic]
+) -> None:
+    """A leading `::X` starts at the crate root when an `extern crate self as X` declares X.
+
+    The path then reaches the root module of that name instead of a block alias of the
+    same name, so the struct the root alias names keeps its field while the struct the
+    block alias names loses it. A block binding still never answers a leading `::`.
     """
     assert _diagnostics(source) == expected
 
