@@ -348,7 +348,8 @@ def _first_segment(node: Node, name: str) -> PathScope:
     name: both name a crate item the glob may bind ahead of, so the path stops there too.
     An explicitly absolute use whose root is not this file's crate leaves the file, and a
     binding an outer item list adds for the name makes the name's type source unknown
-    instead, while a type parameter of an outer item stays shadowed by the use itself.
+    instead, while a type parameter of an outer item is not a competing binding: the path
+    keeps the external reading and its final-segment fallback, which stays a known limit.
     """
     values = False
     globs = False
@@ -371,8 +372,9 @@ def _binding_decision(
 
     An explicitly absolute external use leaves the file but keeps the search going, because
     an outer item list may bind the name as well. A binding an outer item list adds then
-    makes the type source unknown, while a type parameter of an outer item stays shadowed by
-    the use itself. Any binding found with no such use ahead of it answers for the name.
+    makes the type source unknown, while a type parameter of an outer item is not a
+    competing binding, so the path keeps the external reading. Any binding found with no such
+    use ahead of it answers for the name.
     """
     if isinstance(binding, ExternalScope) and _absolute_external(scope, name):
         return binding, None
