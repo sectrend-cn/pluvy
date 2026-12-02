@@ -21,6 +21,7 @@ _WRAPPERS = frozenset(
 )
 TRANSPARENT_CALLS = {"unwrap": 0, "expect": 1}
 _COMMENTS = COMMENTS
+_SPELLING_STEPS = 64
 
 
 class RustPathNames(GrammarNames):
@@ -60,28 +61,30 @@ def _transparent_call(node: Node) -> bool:
     return _argument_count(field(node, "arguments")) == TRANSPARENT_CALLS[node_text(member)]
 
 
-def _qualified_path(
-    node: Node | None, names: QualifiedNames, seen: frozenset[int] = frozenset()
-) -> str:
-    """Spell a callee or type path such as serde_json::to_string from its bindings."""
-    if node is None or node.id in seen:
+def _qualified_path(node: Node | None, names: QualifiedNames, steps: int = 0) -> str:
+    """Spell a callee or type path such as serde_json::to_string from its bindings.
+
+    Each syntax or alias step counts against a fixed budget, so a cycle or an alias chain
+    longer than the budget yields no spelling instead of exhausting the interpreter stack.
+    """
+    if node is None or steps >= _SPELLING_STEPS:
         return ""
     transparent = names.syntax.transparent(node)
     if transparent is not None:
-        return _qualified_path(transparent, names, seen | {node.id})
+        return _qualified_path(transparent, names, steps + 1)
     if node.type == "call_expression":
-        return _callee(node, names, seen | {node.id})
+        return _callee(node, names, steps + 1)
     if node.type in _WRAPPERS:
-        return _qualified_path(_unique(node), names, seen | {node.id})
+        return _qualified_path(_unique(node), names, steps + 1)
     if node.type in _PATHS:
-        return _scoped(node, names, seen | {node.id})
+        return _scoped(node, names, steps + 1)
     if node.type == "field_expression":
-        return _member(node, names, seen | {node.id})
-    return _root(node, names, seen | {node.id})
+        return _member(node, names, steps + 1)
+    return _root(node, names, steps + 1)
 
 
-def _scoped(node: Node, names: QualifiedNames, seen: frozenset[int]) -> str:
-    prefix = _qualified_path(field(node, "path"), names, seen)
+def _scoped(node: Node, names: QualifiedNames, steps: int) -> str:
+    prefix = _qualified_path(field(node, "path"), names, steps)
     name = field(node, "name")
     if name is None:
         return prefix
@@ -97,22 +100,22 @@ def _unique(node: Node) -> Node | None:
     return children[0] if len(children) == 1 else None
 
 
-def _member(node: Node, names: QualifiedNames, seen: frozenset[int]) -> str:
-    prefix = _qualified_path(field(node, "value"), names, seen)
+def _member(node: Node, names: QualifiedNames, steps: int) -> str:
+    prefix = _qualified_path(field(node, "value"), names, steps)
     member = field(node, "field")
     return f"{prefix}.{node_text(member)}" if prefix and member is not None else ""
 
 
-def _callee(call: Node, names: QualifiedNames, seen: frozenset[int]) -> str:
+def _callee(call: Node, names: QualifiedNames, steps: int) -> str:
     """Spell a call, keeping a transparent unwrap or expect wrapper out of the identity."""
     callee = field(call, "function")
     if callee is not None and callee.type == "field_expression" and _transparent_call(call):
-        return _qualified_path(field(callee, "value"), names, seen | {call.id})
-    path = _qualified_path(callee, names, seen)
+        return _qualified_path(field(callee, "value"), names, steps + 1)
+    path = _qualified_path(callee, names, steps)
     return f"{path}()" if path else ""
 
 
-def _root(node: Node, names: QualifiedNames, seen: frozenset[int]) -> str:
+def _root(node: Node, names: QualifiedNames, steps: int) -> str:
     """Resolve a root segment, choosing the imported entry that owns this binding."""
     symbol = names.index.resolve(node)
     if symbol is None:
@@ -124,7 +127,7 @@ def _root(node: Node, names: QualifiedNames, seen: frozenset[int]) -> str:
     if imported is not None:
         return names.syntax.imported(imported)
     value = names.assigned(node)
-    return _qualified_path(value, names, seen) if value is not None else ""
+    return _qualified_path(value, names, steps) if value is not None else ""
 
 
 def _imported_entry(names: QualifiedNames, node_id: int, name: str) -> ImportedName | None:

@@ -2740,6 +2740,29 @@ def test_alias_chain_of_thousands_of_hops_ends_at_its_concrete_type(
     assert _diagnostics(source) == [("unused.field", line, 16)]
 
 
+def _encoder_alias_source(hops: int) -> str:
+    """Spell a chain of value aliases that ends at a recognized serializer call."""
+    aliases = "".join(f"let a{index} = a{index - 1};" for index in range(1, hops))
+    return (
+        "pub fn go() {\nlet a0 = serde_json::to_string;\n"
+        + aliases
+        + f"\nlet p = a{hops - 1}(&1);\n}}\n"
+    )
+
+
+def test_value_alias_chain_spends_a_fixed_spelling_budget() -> None:
+    """A long value alias chain yields no path spelling, while a short chain keeps it.
+
+    The spelling walk counts alias and syntax steps against a fixed budget, so 1042 hops
+    reach "unknown" instead of exhausting the interpreter stack. Unknown serializers are
+    never reported, so the long chain keeps only the metric findings.
+    """
+    assert _diagnostics(_encoder_alias_source(3)) == [("type.broad", 4, 9)]
+    long_chain = _diagnostics(_encoder_alias_source(1042))
+    assert long_chain
+    assert [finding for finding in long_chain if finding[0].startswith("type.")] == []
+
+
 @pytest.mark.parametrize(
     "source",
     [
