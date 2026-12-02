@@ -380,8 +380,9 @@ def _absolute_external(scope: Node, name: str) -> bool:
 def _explicit_value_binding(scope: Node, name: str) -> bool:
     """Report an item list whose explicit imports name a name.
 
-    ``_first_segment`` asks only for an item list that bound no type to the name, so such
-    an import binds the value namespace alone.
+    Such an import may bind the value namespace alone, so a type path cannot take it as a
+    type source. An explicitly absolute external use counts too, because the file cannot
+    tell which namespace the imported item occupies.
     """
     return any(
         not entry.wildcard and entry.name == name

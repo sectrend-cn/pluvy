@@ -7962,18 +7962,25 @@ def test_a_container_glob_confinement_records_a_known_limit(
 
     Each file confines a terminal to the container it confirms even when that container
     imports a glob that re-exports the name from elsewhere, so a root function reached
-    through `use super::*` + `self::f()` is reported unused although rustc reports nothing,
-    and a dead private function behind a glob chain or a target re-export is kept alive.
-    Rows whose value equals rustc's own coordinates are controls the reverted rule answers
-    correctly: `r6-06` (`1:81`), `r6-14` (`3:4`), `r6-07`, `r6-08`, `r6-15` and `r6-16`
-    report what rustc reports, `gc-01`...`gc-05` name `2:4`, `2:4`, `2:4`, `1:4` and
-    `1:4 + 2:54`, `gc-10` names `2:4`, `gc-11` names `2:108`, and `ag-01`...`ag-08` name
-    `2:78`, `2:89`, `2:80`, `1:22`, `1:22`, `3:4`, `3:4` and `2:4`.
-    The limit rows are `r6-01`...`r6-05` and `r6-09`...`r6-13`, which add a function rustc
-    never reports (`r6-13` keeps rustc's `2:4` as well), `gc-06`...`gc-09`, which add `1:4`
-    beside rustc's `2:42`, `2:90`, `2:93` and `2:81`, and `ag-09`, which reports `2:4` for a
-    function reached through the container's own `use crate::*` chain while rustc reports
-    only `1:39`. `r6-04` matches rustc's `1:4`, but its sibling `go` at `1:72` stays
-    unreported. The checker documentation carries the same limit for users.
+    through `use super::*` + `self::f()` is reported unused although rustc reports nothing;
+    a function that is really dead behind such a glob is still reported.
+    Rows whose value equals rustc's coordinates for the candidates (items without a
+    visibility modifier) are controls the reverted rule answers correctly: `r6-06`
+    (`1:81`), `r6-14` (`3:4`), `r6-07`, `r6-08`, `r6-15` and `r6-16` report what rustc
+    reports, `gc-01`...`gc-05` name `2:4`, `2:4`, `2:4`, `1:4` and `1:4 + 2:54`, `gc-10`
+    names `2:4`, `gc-11` names `2:108`, and `ag-01`...`ag-08` name `2:78`, `2:89`, `2:80`,
+    `1:22`, `1:22`, `3:4`, `3:4` and `2:4`; `ag-06`...`ag-08` also carry a `pub(crate)`
+    local function that rustc reports at `1:26`, `1:26` and `1:39`.
+    `r6-04` coincides with rustc's `1:4` because its only caller `go` is itself dead; `go`
+    at `1:72` carries a visibility modifier and is not a candidate.
+    The limit rows are `r6-01`...`r6-03`, `r6-05` and `r6-09`...`r6-13`, which add a
+    function rustc never reports (`r6-13` keeps rustc's `2:4` as well), `gc-06`...`gc-09`,
+    which add `1:4` beside rustc's `2:42`, `2:90`, `2:93` and `2:81`, and `ag-09`, which
+    reports `2:4` for a function reached through the container's own `use crate::*` chain
+    while rustc reports only `1:39`.
+    `ag-04` and `ag-05` need an external `api` crate with `pub fn work`, `ag-06`...`ag-08`
+    an external `live` crate with `run_task`, and `ag-09` an external `live` crate without
+    `run_task`, which its glob would otherwise import ambiguously. The checker
+    documentation carries the same limit for users.
     """
     assert _diagnostics(source) == expected
