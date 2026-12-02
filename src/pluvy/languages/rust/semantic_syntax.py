@@ -1379,8 +1379,8 @@ def _alias_step(value: Node | None) -> _AliasStep | None:
 def _alias_target(aliases: RustTypeAliases, step: _AliasStep) -> Node | StoppedScope | None:
     """Resolve one cursor to the declaration item that owns the type name it spells.
 
-    A qualified cursor whose in-file target scope confirms no declaration stops the chain,
-    while one that leaves the file keeps its last segment as the only name it reached.
+    A qualified cursor whose container the file does not confirm stops the chain, and so
+    does one whose in-file target scope confirms no declaration.
     """
     if step.path is not None:
         scope = _type_path_scope(step.path)

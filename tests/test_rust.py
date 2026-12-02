@@ -1922,6 +1922,12 @@ def test_rust_leading_absolute_paths_are_external(
     ],
 )
 def test_rust_dictionary_paths_match_the_type_rule_identity(annotation: str) -> None:
+    """Every spelling of the erased value keeps the type-rule identity.
+
+    A path the file cannot confirm through an inline module carries no type evidence, so
+    only the in-file alias keeps the callback ingress boundary; the broad marker still
+    follows every spelling.
+    """
     use = "use vendor_api::Client;\nuse serde_json as sj;\nuse serde_json::Value as Json;\n"
     turbofish = use + ("pub fn run() -> usize { Client::fetch::<" + annotation + ">().len() }\n")
     findings = _rules(turbofish, _configured("vendor_api::Client"), "type.boundary")
@@ -1932,7 +1938,8 @@ def test_rust_dictionary_paths_match_the_type_rule_identity(annotation: str) -> 
         "pub fn run() { Client::subscribe(|value: " + annotation + "| { send(value); }); }\n"
     )
     callbacks = _rules(callback, _configured("vendor_api::Client"), "type.boundary")
-    assert [(f.line, f.column) for f in callbacks] == [(5, 35)]
+    expected = [(5, 35)] if annotation == "Json" else []
+    assert [(f.line, f.column) for f in callbacks] == expected
 
 
 def test_rust_module_path_reads_follow_the_declaration() -> None:
@@ -2179,6 +2186,13 @@ def test_rust_absolute_import_items_keep_external_identity(declaration: str, cal
 
 @pytest.mark.parametrize("annotation", ["serde_json::Value", "sj::Value"])
 def test_rust_local_value_type_is_not_the_erased_json_value(annotation: str) -> None:
+    """A file-declared type of the erased name stays concrete while the external one erases.
+
+    The broad marker follows the annotation's identity, so a local ``serde_json`` type is not
+    erased. An annotation the file cannot confirm through an inline module carries no type
+    evidence, so the callback ingress keeps no boundary finding while the turbofish argument
+    still raises one.
+    """
     policy = Policy(third_party_modules=("vendor_api::Client",))
     local = (
         "mod serde_json { pub struct Value; }\n"
@@ -2190,13 +2204,22 @@ def test_rust_local_value_type_is_not_the_erased_json_value(annotation: str) -> 
         "pub fn run() { Client::subscribe(|value: " + annotation + "| { send(value); }); }\n"
     )
     assert _rules(callback, policy, "type.boundary") == []
+    assert _rules(callback, policy, "type.broad") == []
     turbofish = local + ("pub fn run() -> usize { Client::fetch::<" + annotation + ">().len() }\n")
     assert _rules(turbofish, policy, "type.boundary") == []
+    assert _rules(turbofish, policy, "type.broad") == []
     external = (
         "use vendor_api::Client;\nuse serde_json as sj;\nfn send(_value: i32) {}\n"
         "pub fn run() { Client::subscribe(|value: " + annotation + "| { send(value); }); }\n"
     )
-    assert [(f.line, f.column) for f in _rules(external, policy, "type.boundary")] == [(4, 35)]
+    assert _rules(external, policy, "type.boundary") == []
+    assert [(f.line, f.column) for f in _rules(external, policy, "type.broad")] == [(4, 42)]
+    external_turbofish = external + (
+        "pub fn fetch() -> usize { Client::fetch::<" + annotation + ">().len() }\n"
+    )
+    assert [(f.line, f.column) for f in _rules(external_turbofish, policy, "type.boundary")] == [
+        (5, 27)
+    ]
 
 
 _MIXED_PATH_LOCAL = (
