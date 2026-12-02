@@ -127,8 +127,11 @@ crate root: a bare `name::…` or `::name::…` path, and the imports
 `extern crate self as name;` makes `::name::…` and the root's own `name::…`
 start at the crate root, but a plain `name::…` written inside a nested module
 that does not declare it is treated as leaving the file, although Rust also
-finds it through the extern prelude; a `use` re-export in the middle or at the
-end of a qualified path is not followed (a type path stops there); glob imports
+finds it through the extern prelude; a type path stops at a middle `use`
+re-export and at a chained or unconfirmed final re-export, whereas a single
+in-file `use` re-export at the final segment is followed
+(`struct L { v: bool } struct R { v: i32 } mod via { pub(crate) use crate::R as L; } pub fn read(x: &crate::via::L) -> i32 { x.v }`
+reads `R.v`); glob imports
 are never expanded or followed (a glob alone binds no type first segment,
 together with a value-only explicit import of the same name along the lookup it
 makes the path stop, and an inner glob makes an outer crate-item binding
@@ -165,9 +168,11 @@ resolves the path to the outer type parameter;
 and a trait method signature without a body (`function_signature_item`) does
 not see the method's own type parameters (looking up their first segment as a
 module name in the enclosing item lists) while the enclosing `trait`'s type
-parameters remain visible, whereas an associated `type` declaration inside an
-`impl` or `trait` body does not see either its own or the enclosing item's type
-parameters and looks up its first segment in the enclosing item lists.
+parameters remain visible, whereas an associated `type` declaration inside a
+trait body (`associated_type`) does not see its own type parameters while the
+enclosing trait's type parameters remain visible, and an associated `type`
+inside an `impl` body (`type_item`) sees its own type parameters but not the
+enclosing `impl`'s.
 
 ## Configuration
 

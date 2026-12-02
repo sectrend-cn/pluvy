@@ -347,10 +347,15 @@ checker pages):
    module that does not declare it is treated as leaving the file, although
    Rust also finds it through the extern prelude.
 7. **Re-exports in qualified paths**: a `use` re-export in the middle of a
-   qualified value path leaves the container unconfirmed, so the final name
-   stays reachable across the file; a `use` re-export as the final segment of a
-   path whose container the file confirms confines the name to that container.
-   A type path stops at either.
+   keyword-rooted qualified value path (`crate::via::hop::work()`) leaves the
+   container unconfirmed, so the final name stays reachable across the file; a
+   plain-rooted path (`via::hop::work()`) is not read as module evidence and
+   reports the root function. A `use` re-export as the final segment of a path
+   whose container the file confirms confines the name to that container. A
+   type path stops at a middle re-export and at a chained or unconfirmed final
+   re-export; a single in-file `use` re-export at the final segment is followed
+   (`struct L { v: bool } struct R { v: i32 } mod via { pub(crate) use crate::R as L; } pub fn read(x: &crate::via::L) -> i32 { x.v }`
+   reads `R.v`).
 8. **Glob imports**: glob imports are never expanded or followed: a glob alone
    binds no type first segment; together with a value-only explicit import of
    the same name along the lookup it makes the path stop; an inner glob makes
@@ -426,10 +431,11 @@ checker pages):
     signature without a body (`function_signature_item`) does not see the
     method's own type parameters (their first segment is looked up as a module
     name in the enclosing item lists), while the enclosing `trait`'s type
-    parameters remain visible; an associated `type` declaration inside an
-    `impl` or `trait` body does not see either its own or the enclosing item's
-    type parameters, so its first segment is looked up as a module name in the
-    enclosing item lists.
+    parameters remain visible; an associated `type` declaration inside a trait
+    body (`associated_type`) does not see its own type parameters while the
+    enclosing trait's type parameters remain visible, whereas an associated
+    `type` inside an `impl` body (`type_item`) sees its own type parameters but
+    not the enclosing `impl`'s.
 19. **Outer-binding scope boundaries (existing behavior)**: when an outer item
     list binds a first segment through another explicitly absolute external
     import, a direct `extern crate other as name;` for another crate, or a

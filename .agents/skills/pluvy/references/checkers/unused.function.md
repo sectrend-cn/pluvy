@@ -145,8 +145,10 @@ reports `unused.function` on `h`); only an empty `cfg(any())` (an outer
 attribute, or an inner `#![cfg(any())]` that starts a module) marks an item as
 never enabled, while every other predicate, including `not(...)`, `all()` and
 features, is not evaluated and counts as enabled; a `use` re-export in the
-middle of a qualified value path leaves the container unconfirmed, so the final
-name stays reachable across the file, whereas a `use` re-export as the final
+middle of a keyword-rooted qualified value path (`crate::via::hop::work()`)
+leaves the container unconfirmed, so the final name stays reachable across the
+file, while a plain-rooted path (`via::hop::work()`) is not read as module
+evidence and reports the root function, and a `use` re-export as the final
 segment of a path whose container the file confirms confines the name to that
 container; the file
 never follows a glob of that container, so the same holds when the container
