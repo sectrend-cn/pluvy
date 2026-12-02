@@ -2625,40 +2625,29 @@ def test_tuple_struct_import_keeps_its_value_constructor() -> None:
     assert _diagnostics(source) == [("unused.function", 2, 4)]
 
 
-_CFG_ATTR_MODULE = (
-    "#[cfg_attr(any(), macro_use)]\nmod m { " + _MACRO_USE_PRINT + " }\npub fn f(p: i32) { "
-)
+def test_known_limit_03_conditional_compilation_is_not_evaluated() -> None:
+    """Every ``cfg`` and ``cfg_attr`` item stays enabled instead of being evaluated.
 
-
-@pytest.mark.parametrize(
-    ("source", "expected"),
-    [
-        (_CFG_ATTR_MODULE + _LABEL + " }\n", [("unused.parameter", 3, 10)]),
-        (_CFG_ATTR_MODULE + _LABEL + " }\n", [("unused.parameter", 3, 10)]),
-        (
-            "#[cfg(any())]\nmod m { "
-            + _MACRO_USE_PRINT
-            + " }\npub fn f(p: i32) { "
-            + _LABEL
-            + " }\n",
-            [("unused.parameter", 3, 10)],
-        ),
-        (
-            "#[cfg_attr(any(), allow(dead_code))]\nmod m { " + _MACRO_USE_PRINT + " }\n"
-            "pub fn f(p: i32) { " + _LABEL + " }\n",
-            [("type.suppression", 1, 1), ("unused.parameter", 3, 10)],
-        ),
-    ],
-    ids=["Z-D2", "Y-E01", "Y-E04", "Y-E03"],
-)
-def test_never_active_cfg_attr_keeps_the_module_from_exporting(
-    source: str, expected: list[Diagnostic]
-) -> None:
-    """``any()`` with no predicate is false, so its ``cfg_attr`` applies no attribute.
-
-    Z-D2 and Y-E01 spell the same fixture: both keep the ``macro_use`` inactive.
+    A call written under ``#[cfg(any())]`` keeps counting as a read, so the private function
+    it calls is not reported. A same-named duplicate written beside a live one competes like
+    any other declaration: the first module answers ``crate::m::f``, so the discarded result
+    of its ``i32`` function is reported. A ``cfg_attr`` still contributes the suppression it
+    lists.
     """
-    assert _diagnostics(source) == expected
+    disabled_reader = "mod live{fn work(){}}\n#[cfg(any())] fn ghost(){crate::live::work();}\n"
+    assert _diagnostics(disabled_reader) == []
+    duplicate = (
+        "#[cfg(any())] mod m{pub fn f()->i32{1}} mod m{pub fn f(){}}\npub fn go(){crate::m::f();}\n"
+    )
+    assert _diagnostics(duplicate) == [("unused.return", 2, 13)]
+    suppression = (
+        "#[cfg_attr(any(), allow(dead_code))]\nmod m { "
+        + _MACRO_USE_PRINT
+        + " }\npub fn f(p: i32) { "
+        + _LABEL
+        + " }\n"
+    )
+    assert _diagnostics(suppression) == [("type.suppression", 1, 1), ("unused.parameter", 3, 10)]
 
 
 @pytest.mark.parametrize(
@@ -3209,190 +3198,6 @@ _EPRINT_EMIT = 'pub fn emit(){let p=serde_json::to_string(&2).unwrap(); eprint!(
     ("source", "expected"),
     [
         (
-            "mod layer0 {#![cfg(any())] #![macro_use] " + _EPRINT_MACRO + "}\n" + _EPRINT_CALL,
-            [("unused.parameter", 2, 13)],
-        ),
-        (
-            "mod layer0 {#![macro_use]#[cfg(any())] " + _EPRINT_MACRO + "}\n" + _EPRINT_CALL,
-            [("unused.parameter", 2, 13)],
-        ),
-        (
-            "#[cfg(any())]mod layer0 {#![macro_use] " + _EPRINT_MACRO + "}\n" + _EPRINT_CALL,
-            [("unused.parameter", 2, 13)],
-        ),
-        (
-            "#[macro_use] mod layer0 {mod layer1 {#![cfg(any())] #![macro_use] "
-            + _EPRINT_MACRO
-            + "}}\n"
-            + _EPRINT_CALL,
-            [("unused.parameter", 2, 13)],
-        ),
-        (
-            "mod layer0 {#![macro_use]#[cfg(any())] #[macro_use]mod layer1 {"
-            + _EPRINT_MACRO
-            + "}}\n"
-            + _EPRINT_CALL,
-            [("unused.parameter", 2, 13)],
-        ),
-        (
-            "#[cfg(any())] #[macro_use]mod layer0 {" + _EPRINT_MACRO + "}\n" + _EPRINT_CALL,
-            [("unused.parameter", 2, 13)],
-        ),
-        (
-            "#[macro_use] #[cfg(any())]mod layer0 {" + _EPRINT_MACRO + "}\n" + _EPRINT_CALL,
-            [("unused.parameter", 2, 13)],
-        ),
-        (
-            "#[macro_use]mod layer0 {#[cfg(any())] " + _EPRINT_MACRO + "}\n" + _EPRINT_CALL,
-            [("unused.parameter", 2, 13)],
-        ),
-        (
-            "#[macro_use]mod layer0 {#![cfg(any())] " + _EPRINT_MACRO + "}\n" + _EPRINT_CALL,
-            [("unused.parameter", 2, 13)],
-        ),
-        (
-            "mod layer0 {#![cfg(any())] #![macro_use]" + _EPRINT_PAYLOAD + "}\n" + _EPRINT_EMIT,
-            [],
-        ),
-        (
-            "mod layer0 {#![macro_use] #[cfg(any())]" + _EPRINT_PAYLOAD + "}\n" + _EPRINT_EMIT,
-            [],
-        ),
-        (
-            "#[cfg(any())] #[macro_use]mod layer0 {" + _EPRINT_PAYLOAD + "}\n" + _EPRINT_EMIT,
-            [],
-        ),
-    ],
-    ids=["C06", "F01", "F03", "S06", "S07", "C04", "C05", "F02", "F04", "E01", "E02", "E04"],
-)
-def test_cfg_any_disabled_module_exports_no_macro(source: str, expected: list[Diagnostic]) -> None:
-    """`cfg(any())` is the empty disjunction, so the item it marks is removed from the file.
-
-    The attribute can sit on the exporter, on a nested exporter or on the macro itself; the
-    standard macro keeps its own identity, and an `eprint!` payload reaching the output is
-    no longer consumed by a macro of the same name.
-    """
-    assert _diagnostics(source) == expected
-
-
-@pytest.mark.parametrize(
-    ("source", "expected"),
-    [
-        (
-            "#[cfg(any())] #[macro_use] mod layer0 { #[macro_use] mod layer1 { "
-            + _EPRINT_MACRO
-            + " } }\n"
-            + _EPRINT_CALL,
-            [("unused.parameter", 2, 13)],
-        ),
-        (
-            "#[macro_use] mod layer0 { #[cfg(any())] #[macro_use] mod layer1 { "
-            + _EPRINT_MACRO
-            + " } }\n"
-            + _EPRINT_CALL,
-            [("unused.parameter", 2, 13)],
-        ),
-        (
-            "#[macro_use] mod layer0 { #[macro_use] mod layer1 { #![cfg(any())] "
-            + _EPRINT_MACRO
-            + " } }\n"
-            + _EPRINT_CALL,
-            [("unused.parameter", 2, 13)],
-        ),
-        (
-            "#[macro_use] mod layer0 { #![macro_use] #[cfg(any())] macro_rules! println { "
-            "($s:literal,$v:ident=$e:expr) => {{let _=&$v;}}; } }\n"
-            'pub fn show(p:i32){println!("{p}",p=7);}',
-            [("unused.parameter", 2, 13)],
-        ),
-        (
-            "mod layer0 { #![macro_use] #[cfg(any())] "
-            + _EPRINT_MACRO
-            + " "
-            + _PRINT_MACRO
-            + " }\n"
-            + _EPRINT_CALL,
-            [("unused.parameter", 2, 13)],
-        ),
-        (
-            "/// doc\n#[macro_use]\n#[cfg(any())]\nmod layer0 { "
-            + _EPRINT_MACRO
-            + " }\n"
-            + _EPRINT_CALL,
-            [("unused.parameter", 5, 13)],
-        ),
-        (
-            "mod layer0 { #![macro_use] mod layer1 { #![cfg(any())] #![macro_use] "
-            + _EPRINT_MACRO
-            + " } }\n"
-            + _EPRINT_CALL,
-            [("unused.parameter", 2, 13)],
-        ),
-        (
-            "#[macro_use] mod l0 { #[macro_use] mod l1 { #[cfg(any())] #[macro_use] mod l2 { "
-            + _EPRINT_MACRO
-            + " } } }\n"
-            + _EPRINT_CALL,
-            [("unused.parameter", 2, 13)],
-        ),
-        (
-            "#[cfg(any())] #[macro_use] mod off { "
-            + _EPRINT_MACRO
-            + " } #[macro_use] mod on { "
-            + _PRINT_MACRO
-            + " }\n"
-            + _EPRINT_CALL,
-            [("unused.parameter", 2, 13)],
-        ),
-        (
-            "mod layer0 { #![cfg(any())] #![macro_use] "
-            + _EPRINT_MACRO
-            + ' pub fn inner(p:i32){eprintln!("{p}",p=7);} }\n'
-            + _EPRINT_CALL,
-            [("unused.parameter", 2, 13)],
-        ),
-        (
-            "#[cfg(any())] " + _EPRINT_MACRO + "\n" + _EPRINT_CALL,
-            [("unused.parameter", 2, 13)],
-        ),
-        (
-            "mod m { #[cfg(any())] "
-            + _EPRINT_MACRO
-            + ' pub fn inner(p:i32){eprintln!("{p}",p=7);} }\n'
-            + _EPRINT_CALL,
-            [("unused.parameter", 1, 111), ("unused.parameter", 2, 13)],
-        ),
-    ],
-    ids=[
-        "UC01",
-        "UC02",
-        "UC03",
-        "UC04",
-        "UC05a",
-        "UC07",
-        "UC08",
-        "UC09",
-        "UC13",
-        "UC14",
-        "UC15",
-        "UC16",
-    ],
-)
-def test_nested_exporter_and_macro_attributes_are_removed_together(
-    source: str, expected: list[Diagnostic]
-) -> None:
-    """A disabled nested exporter, macro or block keeps its own text order.
-
-    The preprocessor removes the disabled item wherever it sits, while a call inside a
-    removed module still sees the macro written ahead of it as plain text.
-    """
-    assert _diagnostics(source) == expected
-
-
-@pytest.mark.parametrize(
-    ("source", "expected"),
-    [
-        (
             "mod layer0 {#![macro_use]" + _EPRINT_PAYLOAD + "}\n" + _EPRINT_EMIT,
             [("type.broad", 2, 21)],
         ),
@@ -3418,211 +3223,6 @@ def test_active_exporters_keep_consuming_the_payload(
 ) -> None:
     """An active exporter, `all()` and a text-scope macro ahead of the call still shadow it."""
     assert _diagnostics(source) == expected
-
-
-_DISABLED_BINDING_CASES: dict[str, tuple[str, list[Diagnostic]]] = {
-    "III-off-use": (
-        (
-            "struct L { v:i32 }\n"
-            "struct R { v:i32 }\n"
-            "mod a {pub(crate) type Pick=crate::L;}\n"
-            "mod b {pub(crate) type Pick=crate::R;}\n"
-            "pub fn run(){#[cfg(any())]use crate::b as a;let _=|x:&a::Pick|x.v;}"
-        ),
-        [("unused.field", 2, 12)],
-    ),
-    "III-off-mod": (
-        (
-            "struct L { v:i32 }\n"
-            "struct R { v:i32 }\n"
-            "mod a {pub(crate) type Pick=crate::L;}\n"
-            "pub fn run(){#[cfg(any())]mod a {pub(crate) type Pick=crate::R;}let"
-            " _=|x:&a::Pick|x.v;}"
-        ),
-        [("unused.field", 2, 12)],
-    ),
-    "III-off-inner-mod": (
-        (
-            "struct L { v:i32 }\n"
-            "struct R { v:i32 }\n"
-            "mod a {pub(crate) type Pick=crate::L;}\n"
-            "pub fn run(){mod a {#![cfg(any())] pub(crate) type Pick=crate::R;}let"
-            " _=|x:&a::Pick|x.v;}"
-        ),
-        [("unused.field", 2, 12)],
-    ),
-    "III-disabled-root-use": (
-        (
-            "struct L { v:i32 }\n"
-            "struct R { v:i32 }\n"
-            "mod b{pub(crate) type Pick=crate::L;} mod c{pub(crate) type Pick=crate::R;}"
-            " #[cfg(any())]use crate::b as a;use crate::c as a;pub fn run(){let"
-            " _=|x:&a::Pick|x.v;}"
-        ),
-        [("unused.field", 1, 12)],
-    ),
-    "III-off-then-live": (
-        (
-            "struct L { v:i32 }\n"
-            "struct R { v:i32 }\n"
-            "mod a {pub(crate) type Pick=crate::L;}\n"
-            "mod b {pub(crate) type Pick=crate::R;}\n"
-            "pub fn run(){#[cfg(any())]use crate::a as a;use crate::b as a;let"
-            " _=|x:&a::Pick|x.v;}"
-        ),
-        [("unused.field", 1, 12)],
-    ),
-    "III-off-mod-live-use": (
-        (
-            "struct L { v:i32 }\n"
-            "struct R { v:i32 }\n"
-            "mod a {pub(crate) type Pick=crate::L;}\n"
-            "mod b {pub(crate) type Pick=crate::R;}\n"
-            "pub fn run(){#[cfg(any())]mod a {pub(crate) type Pick=crate::L;}use crate::b"
-            " as a;let _=|x:&a::Pick|x.v;}"
-        ),
-        [("unused.field", 1, 12)],
-    ),
-    "p19 c01": (
-        (
-            "struct L { v:i32 }\n"
-            "struct R { v:i32 }\n"
-            "mod a {pub(crate) type Pick=crate::L;}\n"
-            "mod b {pub(crate) type Pick=crate::R;}\n"
-            "pub fn run(){#[cfg(any())]use crate::b as a;let _=|x:&a::Pick|x.v;}"
-        ),
-        [("unused.field", 2, 12)],
-    ),
-    "p19 c02": (
-        (
-            "struct L { v:i32 }\n"
-            "struct R { v:i32 }\n"
-            "mod a {pub(crate) type Pick=crate::L;}\n"
-            "pub fn run(){#[cfg(any())]mod a {pub(crate) type Pick=crate::R;}let"
-            " _=|x:&a::Pick|x.v;}"
-        ),
-        [("unused.field", 2, 12)],
-    ),
-    "p19 c03": (
-        (
-            "struct L { v:i32 }\n"
-            "struct R { v:i32 }\n"
-            "mod a {pub(crate) type Pick=crate::L;}\n"
-            "pub fn run(){mod a {#![cfg(any())] pub(crate) type Pick=crate::R;}let"
-            " _=|x:&a::Pick|x.v;}"
-        ),
-        [("unused.field", 2, 12)],
-    ),
-    "p19 c04": (
-        (
-            "struct L { v:i32 }\n"
-            "struct R { v:i32 }\n"
-            "mod b{pub(crate) type Pick=crate::L;} mod c{pub(crate) type Pick=crate::R;}"
-            " #[cfg(any())]use crate::b as a;use crate::c as a;pub fn run(){let"
-            " _=|x:&a::Pick|x.v;}"
-        ),
-        [("unused.field", 1, 12)],
-    ),
-    "p19 c05": (
-        (
-            "struct L { v:i32 }\n"
-            "struct R { v:i32 }\n"
-            "mod a {pub(crate) type Pick=crate::L;}\n"
-            "mod b {pub(crate) type Pick=crate::R;}\n"
-            "pub fn run(){#[cfg(any())]use crate::a as a;use crate::b as a;let"
-            " _=|x:&a::Pick|x.v;}"
-        ),
-        [("unused.field", 1, 12)],
-    ),
-    "p19 c06": (
-        (
-            "struct L { v:i32 }\n"
-            "struct R { v:i32 }\n"
-            "mod a {pub(crate) type Pick=crate::L;}\n"
-            "mod b {pub(crate) type Pick=crate::R;}\n"
-            "pub fn run(){use crate::b as a;#[cfg(any())]use crate::a as a;let"
-            " _=|x:&a::Pick|x.v;}"
-        ),
-        [("unused.field", 1, 12)],
-    ),
-    "p19 c07": (
-        (
-            "struct L { v:i32 }\n"
-            "struct R { v:i32 }\n"
-            "mod b {pub(crate) type Pick=crate::R;}\n"
-            "pub fn run(){#[cfg(any())]mod a {pub(crate) type Pick=crate::L;}use crate::b"
-            " as a;let _=|x:&a::Pick|x.v;}"
-        ),
-        [("unused.field", 1, 12)],
-    ),
-    "p19 c08": (
-        (
-            "struct L { v:i32 }\n"
-            "struct R { v:i32 }\n"
-            "mod b {pub(crate) type Pick=crate::R;}\n"
-            "pub fn run(){use crate::b as a;#[cfg(any())]mod a {pub(crate) type"
-            " Pick=crate::L;}let _=|x:&a::Pick|x.v;}"
-        ),
-        [("unused.field", 1, 12)],
-    ),
-    "p19 c09": (
-        (
-            "struct L { v:i32 }\n"
-            "struct R { v:i32 }\n"
-            "mod a {pub(crate) type Pick=crate::L;}\n"
-            "mod b {pub(crate) type Pick=crate::R;}\n"
-            "pub fn run(){mod a {pub(crate) type Pick=crate::L;}#[cfg(any())]use crate::b"
-            " as a;let _=|x:&a::Pick|x.v;}"
-        ),
-        [("unused.field", 2, 12)],
-    ),
-    "p19 c10": (
-        (
-            "struct L { v:i32 }\n"
-            "struct R { v:i32 }\n"
-            "mod a {pub(crate) type Pick=crate::L;}\n"
-            "mod b {pub(crate) type Pick=crate::R;}\n"
-            "pub fn run(){#[cfg(any())]use crate::b as a;#[cfg(any())]use crate::b as"
-            " a;let _=|x:&a::Pick|x.v;}"
-        ),
-        [("unused.field", 2, 12)],
-    ),
-    "p19 c11": (
-        (
-            "struct L { v:i32 }\n"
-            "struct R { v:i32 }\n"
-            "mod a {pub(crate) type Pick=crate::L;}\n"
-            "mod b {pub(crate) type Pick=crate::R;}\n"
-            "mod o {#[cfg(any())] use super::b as a; use super::a; pub(crate) fn f(){let"
-            " _=|x:&a::Pick|x.v;}}\n"
-        ),
-        [("unused.field", 2, 12)],
-    ),
-    "p19 c12": (
-        (
-            "struct L { v:i32 }\n"
-            "struct R { v:i32 }\n"
-            "mod a {pub(crate) type Pick=crate::L;}\n"
-            "mod b {pub(crate) type Pick=crate::R;}\n"
-            "pub fn run(){\n"
-            "/// doc\n"
-            "#[cfg(any())]\n"
-            "use crate::b as a;\n"
-            "let _=|x:&a::Pick|x.v;}"
-        ),
-        [("unused.field", 2, 12)],
-    ),
-    "p19 c13": (
-        (
-            "struct L { v:i32 }\n"
-            "struct R { v:i32 }\n"
-            "mod a {pub(crate) type Pick=crate::L;}\n"
-            "mod b {pub(crate) type Pick=crate::R;}\n"
-            "pub fn run(){#[cfg(any())]use crate::R as a;let _=|x:&a::Pick|x.v;}"
-        ),
-        [("unused.field", 2, 12)],
-    ),
-}
 
 
 _BOUND_FIRST_SEGMENT_CASES: dict[str, tuple[str, list[Diagnostic]]] = {
@@ -3780,15 +3380,6 @@ _BOUND_FIRST_SEGMENT_CASES: dict[str, tuple[str, list[Diagnostic]]] = {
             "struct R { v:i32 }\n"
             "type Pick=R;mod b{pub(crate) type Pick=crate::L;} pub fn run(){use crate::b"
             " as a;{use crate as a;let _=|x:&a::Pick|x.v;}}"
-        ),
-        [("unused.field", 1, 12)],
-    ),
-    "p19 d12": (
-        (
-            "struct L { v:i32 }\n"
-            "struct R { v:i32 }\n"
-            "type Pick=R;mod b{pub(crate) type Pick=crate::L;} pub fn"
-            " run(){#[cfg(any())]use crate::b as a;use crate as a;let _=|x:&a::Pick|x.v;}"
         ),
         [("unused.field", 1, 12)],
     ),
@@ -4011,22 +3602,6 @@ _ABSOLUTE_FIRST_SEGMENT_CASES: dict[str, tuple[str, list[Diagnostic]]] = {
         [("unused.field", 1, 12), ("unused.field", 2, 12)],
     ),
 }
-
-
-@pytest.mark.parametrize(
-    ("source", "expected"),
-    list(_DISABLED_BINDING_CASES.values()),
-    ids=list(_DISABLED_BINDING_CASES),
-)
-def test_disabled_item_binding_never_names_the_first_segment(
-    source: str, expected: list[Diagnostic]
-) -> None:
-    """A `cfg(any())` item binds nothing, so it never answers for a plain first segment.
-
-    The item list keeps searching outward for the module that does bind the name, and
-    among the active candidates a nested module still answers before a use declaration.
-    """
-    assert _diagnostics(source) == expected
 
 
 @pytest.mark.parametrize(
@@ -5797,194 +5372,6 @@ _INNER_BLOCK_BINDING_CASES: dict[str, tuple[str, list[Diagnostic]]] = {
     ),
 }
 
-_DISABLED_PATH_CASES: dict[str, tuple[str, list[Diagnostic]]] = {
-    "c-off-target-module-before-live": (
-        (
-            "struct L { v:i32 }\n"
-            "struct R { v:i32 }\n"
-            "#[cfg(any())] mod b{pub(crate) type Pick=crate::L;} mod "
-            "b{pub(crate) type Pick=crate::R;}\n"
-            "pub fn go(){use crate::b as a;let _=|x:&a::Pick|x.v;}"
-        ),
-        [("unused.field", 1, 12)],
-    ),
-    "c-off-descendant-before-live": (
-        (
-            "struct L { v:i32 }\n"
-            "struct R { v:i32 }\n"
-            "mod a {#[cfg(any())] pub mod b{pub(crate) type Pick=crate::L;} "
-            "pub mod b{pub(crate) type Pick=crate::R;}}\n"
-            "pub fn read(x:&a::b::Pick)->i32{x.v}"
-        ),
-        [("unused.field", 1, 12)],
-    ),
-    "c-off-terminal-alias-before-live": (
-        (
-            "struct L { v:i32 }\n"
-            "struct R { v:i32 }\n"
-            "mod a {#[cfg(any())] pub(crate) type Pick=crate::L; pub(crate) "
-            "type Pick=crate::R;}\n"
-            "pub fn read(x:&a::Pick)->i32{x.v}"
-        ),
-        [("unused.field", 1, 12)],
-    ),
-    "c-root-alias-off-descendant": (
-        (
-            "struct L { v:bool }\n"
-            "struct R { v:i32 }\n"
-            "#[cfg(any())] mod m{pub(crate) type Pick=crate::L;} mod "
-            "m{pub(crate) type Pick=crate::R;}\n"
-            "pub fn go(){use crate as all;let _=|x:&all::m::Pick|->i32{x.v};}"
-        ),
-        [("unused.field", 1, 12)],
-    ),
-    "c-root-alias-off-terminal": (
-        (
-            "struct L { v:bool }\n"
-            "struct R { v:i32 }\n"
-            "#[cfg(any())] type Pick=L; type Pick=R;\n"
-            "pub fn go(){use crate as all;let _=|x:&all::Pick|->i32{x.v};}"
-        ),
-        [("unused.field", 1, 12)],
-    ),
-    "c-root-alias-live-descendant-first": (
-        (
-            "struct L { v:bool }\n"
-            "struct R { v:i32 }\n"
-            "mod m{pub(crate) type Pick=crate::R;} #[cfg(any())] mod "
-            "m{pub(crate) type Pick=crate::L;}\n"
-            "pub fn go(){use crate as all;let _=|x:&all::m::Pick|->i32{x.v};}"
-        ),
-        [("unused.field", 1, 12)],
-    ),
-    "c-root-alias-imports-off-in-block": (
-        (
-            "struct L { v:bool }\n"
-            "struct R { v:i32 }\n"
-            "mod a{pub(crate) type Pick=crate::R;}\n"
-            "pub fn go(){#[cfg(any())]use crate as a;let "
-            "_=|x:&a::Pick|->i32{x.v};}"
-        ),
-        [("unused.field", 1, 12)],
-    ),
-    "c-outer-block-use-inner-disabled": (
-        (
-            "struct L { v:i32 }\n"
-            "struct R { v:i32 }\n"
-            "mod a {pub(crate) type Pick=crate::L;} mod b {pub(crate) type "
-            "Pick=crate::R;}\n"
-            "pub fn go(){use crate::b as a; { #[cfg(any())] use crate as a; "
-            "let _=|x:&a::Pick|x.v;}}"
-        ),
-        [("unused.field", 1, 12)],
-    ),
-    "c-late-disabled-decl": (
-        (
-            "struct L { v:i32 }\n"
-            "struct R { v:i32 }\n"
-            "mod a {pub(crate) type Pick=crate::L;} mod b {pub(crate) type "
-            "Pick=crate::R;}\n"
-            "pub fn go(){let _=|x:&a::Pick|x.v; #[cfg(any())] use crate::{b as "
-            "a};}"
-        ),
-        [("unused.field", 2, 12)],
-    ),
-    "E-E-disabled-middle-module-crate-path": (
-        (
-            "struct L { v:bool }\n"
-            "struct R { v:i32 }\n"
-            "#[cfg(any())] mod m{pub mod n{pub(crate) type Pick=crate::L;}} "
-            "mod m{pub mod n{pub(crate) type Pick=crate::R;}}\n"
-            "type Alias=crate::m::n::Pick;\n"
-            "pub fn read(x:&Alias)->i32{x.v}"
-        ),
-        [("unused.field", 1, 12)],
-    ),
-    "E-E-disabled-terminal-self-path": (
-        (
-            "struct L { v:bool }\n"
-            "struct R { v:i32 }\n"
-            "mod w{#[cfg(any())] pub(crate) type Pick=crate::L; pub(crate) "
-            "type Pick=crate::R; pub fn read(x:&self::Pick)->i32{x.v}}"
-        ),
-        [("unused.field", 1, 12)],
-    ),
-    "E-E-inner-attribute-disabled-module": (
-        (
-            "struct L { v:bool }\n"
-            "struct R { v:i32 }\n"
-            "mod m{#![cfg(any())] pub(crate) type Pick=crate::L;} mod "
-            "m{pub(crate) type Pick=crate::R;}\n"
-            "pub fn read(x:&crate::m::Pick)->i32{x.v}"
-        ),
-        [("unused.field", 1, 12)],
-    ),
-    "E-E-super-use-disabled-target": (
-        (
-            "struct L { v:bool }\n"
-            "struct R { v:i32 }\n"
-            "#[cfg(any())] mod m{pub(crate) type Pick=crate::L;} mod "
-            "m{pub(crate) type Pick=crate::R;}\n"
-            "mod w{pub fn go(){use super::m as a;let "
-            "_=|x:&a::Pick|->i32{x.v};}}"
-        ),
-        [("unused.field", 1, 12)],
-    ),
-    "E-E-use-alias-disabled-descendant": (
-        (
-            "struct L { v:bool }\n"
-            "struct R { v:i32 }\n"
-            "mod w{#[cfg(any())] pub mod n{pub(crate) type Pick=crate::L;} pub "
-            "mod n{pub(crate) type Pick=crate::R;}}\n"
-            "pub fn go(){use crate::w as all;let "
-            "_=|x:&all::n::Pick|->i32{x.v};}"
-        ),
-        [("unused.field", 1, 12)],
-    ),
-    "E-E-value-path-through-disabled-module": (
-        (
-            "#[cfg(any())] mod m{pub fn f(){}} mod m{pub fn f()->i32{1}}\n"
-            "pub fn go(){crate::m::f();}"
-        ),
-        [("unused.return", 2, 13)],
-    ),
-    "E-E-value-target-disabled-twin": (
-        (
-            "#[cfg(any())] mod m{pub(crate) fn f(){}} mod m{pub(crate) fn "
-            "f(){}}\n"
-            "pub fn go(){crate::m::f();}"
-        ),
-        [],
-    ),
-    "E-E-live-first-then-disabled-control": (
-        (
-            "struct L { v:bool }\n"
-            "struct R { v:i32 }\n"
-            "mod m{pub(crate) type Pick=crate::R;} #[cfg(any())] mod "
-            "m{pub(crate) type Pick=crate::L;}\n"
-            "pub fn read(x:&crate::m::Pick)->i32{x.v}"
-        ),
-        [("unused.field", 1, 12)],
-    ),
-    "E-E-disabled-import-in-alias-table-known-gap": (
-        (
-            "struct L { v:bool }\n"
-            "struct R { v:i32 }\n"
-            "mod p{#[cfg(any())] pub(crate) use crate::L as Who; pub(crate) "
-            "type Who=crate::R; pub fn read(x:&Who)->i32{x.v}}"
-        ),
-        [("unused.field", 2, 12)],
-    ),
-    "E-E-disabled-bare-alias-later": (
-        (
-            "struct L { v:bool }\n"
-            "struct R { v:i32 }\n"
-            "mod w{pub(crate) type Pick=crate::R; #[cfg(any())] pub(crate) "
-            "type Pick=crate::L; pub fn read(x:&Pick)->i32{x.v}}"
-        ),
-        [("unused.field", 2, 12)],
-    ),
-}
 
 _RESULT_POSITION_CASES: dict[str, tuple[str, Policy, list[Diagnostic]]] = {
     "B-result-position-homonym": (
@@ -6117,26 +5504,6 @@ def test_an_inner_block_binding_answers_before_an_enclosing_type_parameter(
     of the item that owns it, so a block `mod` or `use ... as` answers before a same-named
     type parameter; a sibling block and the body of a function whose signature is read do
     not participate, and a signature without a body still sees no parameter.
-    """
-    assert _diagnostics(source) == expected
-
-
-@pytest.mark.parametrize(
-    ("source", "expected"),
-    list(_DISABLED_PATH_CASES.values()),
-    ids=list(_DISABLED_PATH_CASES),
-)
-def test_a_disabled_item_neither_continues_nor_answers_a_path(
-    source: str, expected: list[Diagnostic]
-) -> None:
-    """A `cfg(any())` item is removed wherever it is written.
-
-    A disabled module neither continues a path through its middle nor answers for its
-    terminal, a disabled inner `#![cfg(any())]` module behaves the same, and a disabled
-    value item no longer hides the live one of the same name, so the value path reports
-    the discarded result of the live item. A disabled `use` still enters the alias table
-    and a disabled bare `type` written after the live one still overrides it: both are
-    pre-existing gaps of the shared tables that this rule does not reach.
     """
     assert _diagnostics(source) == expected
 
@@ -6473,36 +5840,6 @@ _GLOB_AND_EXTERN_BINDING_CASES: dict[str, tuple[str, list[Diagnostic]]] = {
         ),
         [("unused.field", 1, 12)],
     ),
-    "r4-04-disabled-extern-self-resolves-outward": (
-        (
-            "struct L { v:bool }\n"
-            "struct R { v:i32 }\n"
-            "mod a{pub(crate) type Pick=crate::R;}pub(crate) type Pick=L; fn v(){} pub fn"
-            " run(){#[cfg(any())] extern crate self as a; use crate::v as a; let"
-            " _=|x:&a::Pick|->i32{x.v};}\n"
-        ),
-        [("unused.field", 1, 12)],
-    ),
-    "r4-05-active-glob-beside-disabled-value": (
-        (
-            "struct L { v:bool }\n"
-            "struct R { v:i32 }\n"
-            "mod a{pub(crate) type Pick=crate::L;}mod s{pub mod a{pub(crate) type"
-            " Pick=crate::R;}} fn v(){} pub fn run(){use crate::s::*; #[cfg(any())] use"
-            " crate::v as a; let _=|x:&a::Pick|->i32{x.v};}\n"
-        ),
-        [("unused.field", 2, 12), ("unused.function", 3, 90)],
-    ),
-    "r4-06-disabled-glob-beside-active-value": (
-        (
-            "struct L { v:bool }\n"
-            "struct R { v:i32 }\n"
-            "mod a{pub(crate) type Pick=crate::R;}mod s{pub fn z(){}} fn v(){} pub fn"
-            " run(){#[cfg(any())] use crate::s::*; use crate::v as a; let"
-            " _=|x:&a::Pick|->i32{x.v};}\n"
-        ),
-        [("unused.field", 1, 12)],
-    ),
     "r4-07-block-module-beside-glob": (
         (
             "struct L { v:bool }\n"
@@ -6638,16 +5975,6 @@ _EXTERN_CRATE_TARGET_CASES: dict[str, tuple[str, list[Diagnostic]]] = {
             "struct R { v:i32 }\n"
             "mod a{pub(crate) type Pick=crate::R;} mod v{pub(crate) extern crate self as"
             " other; pub fn mixed(){}} pub fn accept(){use crate::v::mixed as a; let"
-            " _=|x:&a::Pick|->i32{x.v};}\n"
-        ),
-        [("unused.field", 1, 12)],
-    ),
-    "r5-05-disabled-extern-crate": (
-        (
-            "struct L { v:bool }\n"
-            "struct R { v:i32 }\n"
-            "mod a{pub(crate) type Pick=crate::R;} mod v{#[cfg(any())] pub(crate) extern crate"
-            " self as mixed; pub fn mixed(){}} pub fn accept(){use crate::v::mixed as a; let"
             " _=|x:&a::Pick|->i32{x.v};}\n"
         ),
         [("unused.field", 1, 12)],
@@ -6930,153 +6257,6 @@ def test_a_path_confirms_a_container_without_confirming_its_terminal(
     assert _diagnostics(source) == expected
 
 
-_DISABLED_CONSUMER_CASES: dict[str, tuple[str, list[Diagnostic]]] = {
-    "consumed-disabled-01-depth1-call": (
-        (
-            "struct L { v:bool }\n"
-            "struct R { v:i32 }\n"
-            "mod live{fn work(){}} #[cfg(any())] fn ghost(){crate::live::work();}\n"
-        ),
-        [("unused.field", 1, 12), ("unused.field", 2, 12), ("unused.function", 3, 13)],
-    ),
-    "consumed-disabled-02-depth2-modules": (
-        (
-            "struct L { v:bool }\n"
-            "struct R { v:i32 }\n"
-            "mod live{fn work(){}} #[cfg(any())] mod off{pub mod inner{pub fn"
-            " g(){crate::live::work();}}}\n"
-        ),
-        [("unused.field", 1, 12), ("unused.field", 2, 12), ("unused.function", 3, 13)],
-    ),
-    "consumed-disabled-03-depth3-modules": (
-        (
-            "struct L { v:bool }\n"
-            "struct R { v:i32 }\n"
-            "mod live{fn work(){}} #[cfg(any())] mod a{mod b{mod c{pub fn"
-            " g(){crate::live::work();}}}}\n"
-        ),
-        [("unused.field", 1, 12), ("unused.field", 2, 12), ("unused.function", 3, 13)],
-    ),
-    "consumed-disabled-04-super-path": (
-        (
-            "struct L { v:bool }\n"
-            "struct R { v:i32 }\n"
-            "mod live{fn work(){}} mod m{#[cfg(any())] fn ghost(){super::live::work();} pub fn"
-            " other(){}}\n"
-        ),
-        [("unused.field", 1, 12), ("unused.field", 2, 12), ("unused.function", 3, 13)],
-    ),
-    "consumed-disabled-05-self-path": (
-        (
-            "struct L { v:bool }\n"
-            "struct R { v:i32 }\n"
-            "mod live{fn work(){}} mod m{fn helper(){} #[cfg(any())] fn"
-            " ghost(){self::helper();}}\n"
-        ),
-        [
-            ("unused.field", 1, 12),
-            ("unused.field", 2, 12),
-            ("unused.function", 3, 13),
-            ("unused.function", 3, 32),
-        ],
-    ),
-    "consumed-disabled-06-nested-block-and-if": (
-        (
-            "struct L { v:bool }\n"
-            "struct R { v:i32 }\n"
-            "mod live{fn work(){}} #[cfg(any())] fn ghost(){if true{crate::live::work();}"
-            " {{crate::live::work();}}}\n"
-        ),
-        [("unused.field", 1, 12), ("unused.field", 2, 12), ("unused.function", 3, 13)],
-    ),
-    "consumed-disabled-07-closure-body": (
-        (
-            "struct L { v:bool }\n"
-            "struct R { v:i32 }\n"
-            "mod live{fn work(){}} #[cfg(any())] fn ghost(){let f=||{crate::live::work();};"
-            " f();}\n"
-        ),
-        [("unused.field", 1, 12), ("unused.field", 2, 12), ("unused.function", 3, 13)],
-    ),
-    "consumed-disabled-08-impl-block": (
-        (
-            "struct L { v:bool }\n"
-            "struct R { v:i32 }\n"
-            "mod live{fn work(){}} #[cfg(any())] struct G; #[cfg(any())] impl G{fn"
-            " go(){crate::live::work();}}\n"
-        ),
-        [
-            ("unused.field", 1, 12),
-            ("unused.field", 2, 12),
-            ("unused.function", 3, 13),
-            ("unused.function", 3, 71),
-        ],
-    ),
-    "consumed-disabled-09-trait-default-method": (
-        (
-            "struct L { v:bool }\n"
-            "struct R { v:i32 }\n"
-            "mod live{fn work(){}} #[cfg(any())] trait T{fn go(){crate::live::work();}}\n"
-        ),
-        [("unused.field", 1, 12), ("unused.field", 2, 12), ("unused.function", 3, 13)],
-    ),
-    "consumed-disabled-10-use-alias": (
-        (
-            "struct L { v:bool }\n"
-            "struct R { v:i32 }\n"
-            "mod live{fn work(){}} #[cfg(any())] use crate::live::work as w;\n"
-        ),
-        [("unused.field", 1, 12), ("unused.field", 2, 12), ("unused.function", 3, 13)],
-    ),
-    "consumed-disabled-11-use-plain": (
-        (
-            "struct L { v:bool }\n"
-            "struct R { v:i32 }\n"
-            "mod live{fn work(){}} #[cfg(any())] use crate::live::work;\n"
-        ),
-        [("unused.field", 1, 12), ("unused.field", 2, 12), ("unused.function", 3, 13)],
-    ),
-    "consumed-disabled-12-turbofish": (
-        (
-            "struct L { v:bool }\n"
-            "struct R { v:i32 }\n"
-            "mod live{fn work<T>(){}} #[cfg(any())] fn ghost(){crate::live::work::<i32>();}\n"
-        ),
-        [("unused.field", 1, 12), ("unused.field", 2, 12), ("unused.function", 3, 13)],
-    ),
-    "consumed-disabled-13-active-caller-control": (
-        (
-            "struct L { v:bool }\n"
-            "struct R { v:i32 }\n"
-            "mod live{pub fn work(){}} pub fn go(){crate::live::work();}\n"
-        ),
-        [("unused.field", 1, 12), ("unused.field", 2, 12)],
-    ),
-}
-
-
-@pytest.mark.parametrize(
-    ("source", "expected"),
-    list(_DISABLED_CONSUMER_CASES.values()),
-    ids=list(_DISABLED_CONSUMER_CASES),
-)
-def test_a_disabled_item_neither_consumes_nor_names_a_declaration(
-    source: str, expected: list[Diagnostic]
-) -> None:
-    """A path inside a `cfg(any())` item consumes nothing, so the target stays unused.
-
-    Reference evidence: every row except the `active-caller` control compiles with rustc
-    1.91.1 (edition 2024, default warnings) and prints `function ... is never used` for the
-    declaration the disabled path names; the control row keeps a live caller, so rustc
-    reports nothing for it. A disabled `call` path, a disabled `use` (with or without an
-    alias), a `crate::`, `self::` or `super::` root, nesting one to three items deep, a
-    block, an `if` branch, a closure body, an `impl` body, a trait default method and a
-    turbofish call all lose their consumption. The two `mod live` field rows are unchanged
-    by this rule.
-    """
-    assert _diagnostics(source) == expected
-
-
 _ABSOLUTE_VALUE_IMPORT_CASES: dict[str, tuple[str, list[Diagnostic]]] = {
     "r2-01-external-function": (
         (
@@ -7295,19 +6475,6 @@ _SHADOWING_GLOB_CASES: dict[str, tuple[str, list[Diagnostic]]] = {
         ),
         [],
     ),
-    "r4-04-disabled-block-glob": (
-        (
-            "struct L { v:bool }\n"
-            "struct R { v:i32 }\n"
-            "mod a{pub(crate) type Pick=crate::R;} type Pick=L; mod bag{pub mod a{pub(crate) type P"
-            "ick=crate::R;}} pub fn value(){}\n"
-            "pub fn run(){extern crate self as a; {#[cfg(any())] use crate::bag::*; let _=|x:&a::Pi"
-            "ck|->bool{x.v};}}\n"
-        ),
-        [
-            ("unused.field", 2, 12),
-        ],
-    ),
     "r4-05-block-glob-and-target-extern-crate": (
         (
             "struct L { v:bool }\n"
@@ -7424,19 +6591,6 @@ _SHADOWING_GLOB_CASES: dict[str, tuple[str, list[Diagnostic]]] = {
             ";}}}\n"
         ),
         [],
-    ),
-    "r4g-07-disabled-extern-crate-beside-a-block-glob": (
-        (
-            "struct L { v:bool }\n"
-            "struct R { v:i32 }\n"
-            "mod a{pub(crate) type Pick=crate::R;} type Pick=L; mod bag{pub mod a{pub(crate) type P"
-            "ick=crate::R;}} pub fn value(){}\n"
-            "pub fn run(){#[cfg(any())] extern crate self as a; {use crate::bag::*; let _=|x:&a::Pi"
-            "ck|->i32{x.v};}}\n"
-        ),
-        [
-            ("unused.field", 1, 12),
-        ],
     ),
     "r4g-08-inner-explicit-module-declaration-beside-a-glob": (
         (

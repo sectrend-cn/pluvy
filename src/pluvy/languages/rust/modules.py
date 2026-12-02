@@ -4,7 +4,6 @@ from dataclasses import dataclass
 
 from tree_sitter import Node
 
-from pluvy.languages.rust.attributes import _never_enabled
 from pluvy.languages.rust.imports import (
     MODULES,
     PATHS,
@@ -118,15 +117,14 @@ def _module_level(node: Node) -> bool:
 def _module_uses(root: Node) -> ModuleUses:
     """Resolve each in-file keyword-rooted path against the file's own module tree.
 
-    A path written inside a ``cfg(any())`` item is removed from the file with it, so it
-    neither reaches a declaration nor keeps a same-named live one reachable. A path whose
-    container this file confirms but whose terminal it does not confines the terminal to
-    that container instead of keeping every same-named declaration of the file alive.
+    A path whose container this file confirms but whose terminal it does not confines the
+    terminal to that container instead of keeping every same-named declaration of the file
+    alive.
     """
     unresolved: set[str] = set()
     confined: set[tuple[int, str]] = set()
     for node in walk(root):
-        if node.type not in PATHS or _removed(node):
+        if node.type not in PATHS:
             continue
         segments = _segments(node)
         if len(segments) < 2 or segments[0] not in MODULES:
@@ -137,16 +135,6 @@ def _module_uses(root: Node) -> ModuleUses:
         elif not _items(scope.container, segments[-1]):
             confined.add((_item_list_node(scope.container).id, segments[-1]))
     return ModuleUses(frozenset(unresolved), _external_module(root), frozenset(confined))
-
-
-def _removed(node: Node) -> bool:
-    """Report a node that a ``cfg(any())`` ancestor removes from the file."""
-    current: Node | None = node
-    while current is not None:
-        if _never_enabled(current):
-            return True
-        current = current.parent
-    return False
 
 
 def _module_rooted(node: Node) -> bool:
@@ -283,11 +271,11 @@ def _absolute_start(node: Node, segments: tuple[str, ...]) -> tuple[PathScope, i
 
 
 def _self_crate_names(root: Node) -> frozenset[str]:
-    """Collect the names an active root ``extern crate self as name`` gives the crate."""
+    """Collect the names a root ``extern crate self as name`` gives the crate."""
     return frozenset(
         entry.name
         for child in root.named_children
-        if child.type == "extern_crate_declaration" and not _never_enabled(child)
+        if child.type == "extern_crate_declaration"
         for entry in _extern_entries(child)
         if entry.module == "self"
     )
@@ -469,11 +457,9 @@ def _item_binding(scope: Node, name: str, shadowed: bool) -> PathScope | None:
 
 
 def _binds_crate_root(scope: Node, name: str) -> bool:
-    """Report an item list whose active ``extern crate self as name`` names the crate root."""
+    """Report an item list whose ``extern crate self as name`` names the crate root."""
     return any(
-        child.type == "extern_crate_declaration"
-        and not _never_enabled(child)
-        and _self_crate_binding(child, name)
+        child.type == "extern_crate_declaration" and _self_crate_binding(child, name)
         for child in _members(scope)
     )
 
@@ -489,17 +475,17 @@ def _declared_module(scope: Node, name: str) -> Node | None:
         (
             child
             for child in scope.named_children
-            if child.type == "mod_item" and not _never_enabled(child) and _named(child, name)
+            if child.type == "mod_item" and _named(child, name)
         ),
         None,
     )
 
 
 def _use_bindings(scope: Node, name: str) -> tuple[UseBinding, ...]:
-    """Classify every active use binding of a name; value-only bindings drop out."""
+    """Classify every use binding of a name; value-only bindings drop out."""
     bindings: list[UseBinding] = []
     for child in scope.named_children:
-        if child.type != "use_declaration" or _never_enabled(child):
+        if child.type != "use_declaration":
             continue
         for entry in _bound_entries(child, name):
             binding = _use_binding(child, entry)
@@ -590,14 +576,14 @@ def _target_binding(container: Node, name: str) -> UseBinding | None:
 
 
 def _extern_binding(container: Node, name: str) -> PathScope | None:
-    """Classify an active ``extern crate`` declaration a container binds a name with.
+    """Classify an ``extern crate`` declaration a container binds a name with.
 
     An ``extern crate`` declaration binds the type namespace beside the value namespace,
     so a use that names it imports a type: the same crate through ``extern crate self``
     stays at the crate root, and any other crate leaves the file.
     """
     for child in _members(container):
-        if child.type != "extern_crate_declaration" or _never_enabled(child):
+        if child.type != "extern_crate_declaration":
             continue
         for entry in _extern_entries(child):
             if entry.name == name:
@@ -615,18 +601,16 @@ def _relative_module(declaration: Node, name: str) -> bool:
 
 
 def _live_items(container: Node, name: str) -> tuple[Node, ...]:
-    """Collect every active item and macro one container declares under a name."""
+    """Collect every item and macro one container declares under a name."""
     return tuple(
         child
         for child in _members(container)
-        if child.type in _ITEMS | {"macro_definition"}
-        and _named(child, name)
-        and not _never_enabled(child)
+        if child.type in _ITEMS | {"macro_definition"} and _named(child, name)
     )
 
 
 def _imports_name(container: Node, name: str) -> bool:
-    """Report a container whose active use declarations may bind a name, globs included."""
+    """Report a container whose use declarations may bind a name, globs included."""
     return any(
         entry.wildcard or entry.name == name
         for declaration in _active_use_declarations(container)
@@ -636,11 +620,7 @@ def _imports_name(container: Node, name: str) -> bool:
 
 def _active_use_declarations(container: Node) -> tuple[Node, ...]:
     """Collect the use declarations one container keeps, in source order."""
-    return tuple(
-        child
-        for child in _members(container)
-        if child.type == "use_declaration" and not _never_enabled(child)
-    )
+    return tuple(child for child in _members(container) if child.type == "use_declaration")
 
 
 def _use_entries(declaration: Node) -> tuple[UseEntry, ...]:
@@ -762,15 +742,9 @@ def _segments(node: Node) -> tuple[str, ...]:
 
 
 def _items(container: Node, name: str) -> tuple[Node, ...]:
-    """Collect every active item one container declares under a name, in source order.
-
-    A ``cfg(any())`` item is removed from the file wherever it is written, so it neither
-    continues a path nor answers for the name a path ends with.
-    """
+    """Collect every item one container declares under a name, in source order."""
     return tuple(
-        child
-        for child in _members(container)
-        if child.type in _ITEMS and _named(child, name) and not _never_enabled(child)
+        child for child in _members(container) if child.type in _ITEMS and _named(child, name)
     )
 
 

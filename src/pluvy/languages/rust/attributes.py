@@ -10,8 +10,6 @@ _SKIPPED = frozenset({"attribute_item", "line_comment", "block_comment"})
 _ATTRIBUTE_PATHS = frozenset({"identifier", "scoped_identifier"})
 _COMMENTS = COMMENTS
 _CONDITIONAL = "cfg_attr"
-_CFG = "cfg"
-_EMPTY_ANY = "any"
 
 
 def _attribute_paths(node: Node) -> tuple[str, ...]:
@@ -26,12 +24,10 @@ def _module_attribute_paths(node: Node) -> tuple[str, ...]:
     """Return the paths of every attribute that applies to one module.
 
     A module carries the outer attributes written ahead of it and the inner attributes its
-    own item list starts with. ``cfg(any())`` with no predicate is false, so the attributes
-    a ``cfg_attr(any(), ..)`` applies never take effect, while every other predicate keeps
-    the expansion the remaining attribute readers use.
+    own item list starts with.
     """
     items = _attribute_items_ahead(node) + _inner_attribute_items(node)
-    return tuple(path for item in items for path in _applied_paths(item))
+    return tuple(path for item in items for path in _expanded_paths(item))
 
 
 def _attribute_items_ahead(node: Node) -> tuple[Node, ...]:
@@ -57,50 +53,6 @@ def _inner_attribute_items(node: Node) -> tuple[Node, ...]:
         elif child.type not in _COMMENTS:
             break
     return tuple(items)
-
-
-def _applied_paths(item: Node) -> tuple[str, ...]:
-    """Return the paths one attribute item applies, skipping a never-active ``cfg_attr``."""
-    if _attribute_path(item) == _CONDITIONAL and _never_active(_arguments(item)):
-        return ()
-    return _expanded_paths(item)
-
-
-def _never_enabled(node: Node) -> bool:
-    """Report an item that a ``cfg(any())`` attribute removes from the file.
-
-    ``any()`` with no predicate is the empty disjunction, which is false wherever it is
-    written: an outer attribute applies to every item, while a module also carries the
-    inner attributes its own item list starts with. No other predicate is evaluated.
-    """
-    items = _attribute_items_ahead(node)
-    if node.type == "mod_item":
-        items += _inner_attribute_items(node)
-    return any(_removes_item(item) for item in items)
-
-
-def _removes_item(item: Node) -> bool:
-    """Report one ``cfg`` attribute whose predicate is the empty disjunction."""
-    return _attribute_path(item) == _CFG and _never_active(_arguments(item))
-
-
-def _never_active(arguments: Node | None) -> bool:
-    """Report a ``cfg`` or ``cfg_attr`` predicate that is false without evaluating any cfg.
-
-    ``any()`` with no predicate is the empty disjunction, which is false. Every other
-    predicate stays unevaluated, so the attributes it applies still count.
-    """
-    groups = _groups(arguments) if arguments is not None else ()
-    if not groups:
-        return False
-    head = groups[0]
-    return (
-        len(head) == 2
-        and head[0].type == "identifier"
-        and node_text(head[0]) == _EMPTY_ANY
-        and head[1].type == "token_tree"
-        and not any(child.type not in _COMMENTS for child in head[1].named_children)
-    )
 
 
 def _attribute_path(item: Node) -> str:
