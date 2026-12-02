@@ -35,7 +35,6 @@ _PARAMETER_OWNERS = _TYPE_ITEMS | {"impl_item", "function_item"}
 _VALUE_ITEMS = frozenset({"function_item", "const_item", "static_item", "macro_definition"})
 _NAMED_ROOTS = frozenset({"identifier", "type_identifier", "crate", "self", "super"})
 _ABSOLUTE = ""
-_GLOB_SEGMENT = "*"
 
 
 @dataclass(frozen=True)
@@ -83,12 +82,9 @@ class UseBinding:
 def _module_reachable(node: Node, uses: ModuleUses) -> bool:
     """Report whether a declaration is reached by an in-file path or an external module.
 
-    A path whose container the file does not confirm keeps its final name reachable across
-    the whole file, while a path whose container this file confirms but whose terminal it
-    does not confines the name to that item list, or to the glob targets that declare it
-    visibly to the container when the container imports a glob, and to the whole file when
-    no such target does; an explicit import of the name in that container keeps the name
-    confined to the container instead.
+    A name no path resolves stays reachable for the whole file, while a path whose
+    container this file confirms but whose terminal it does not confines the name to the
+    declarations of that item list.
     """
     if uses.external and _module_level(node):
         return True
@@ -125,10 +121,7 @@ def _module_uses(root: Node) -> ModuleUses:
     A path written inside a ``cfg(any())`` item is removed from the file with it, so it
     neither reaches a declaration nor keeps a same-named live one reachable. A path whose
     container this file confirms but whose terminal it does not confines the terminal to
-    that container instead of keeping every same-named declaration of the file alive; a
-    container that imports a glob re-exports the declarations its target makes visible to
-    it, so the terminal stays confined to the targets that declare it that way and stays
-    reachable across the whole file when no target does.
+    that container instead of keeping every same-named declaration of the file alive.
     """
     unresolved: set[str] = set()
     confined: set[tuple[int, str]] = set()
@@ -142,98 +135,8 @@ def _module_uses(root: Node) -> ModuleUses:
         if not isinstance(scope, ResolvedScope):
             unresolved.add(segments[-1])
         elif not _items(scope.container, segments[-1]):
-            _confine_terminal(scope.container, segments[-1], unresolved, confined)
+            confined.add((_item_list_node(scope.container).id, segments[-1]))
     return ModuleUses(frozenset(unresolved), _external_module(root), frozenset(confined))
-
-
-def _confine_terminal(
-    container: Node, name: str, unresolved: set[str], confined: set[tuple[int, str]]
-) -> None:
-    """Record where a terminal its confirmed container does not declare stays reachable.
-
-    A container that names the terminal in an explicit import answers with that import ahead
-    of its globs, and a container without an active glob keeps the name itself, so both
-    confine the terminal to that item list. Otherwise the container's globs re-export the
-    declarations of their own targets, and the file never expands one, so the terminal
-    belongs to every target that declares it visibly to the container. When no target does,
-    a container whose globs all leave the file confines the name, because they import no
-    in-file declaration, while an unconfirmed target keeps the name reachable across the
-    whole file.
-    """
-    if not _imports_glob(container) or _explicit_value_binding(container, name):
-        confined.add((_item_list_node(container).id, name))
-        return
-    targets = _glob_targets(container, name)
-    if targets:
-        for target in targets:
-            confined.add((_item_list_node(target).id, name))
-    elif _globs_leave_file(container):
-        confined.add((_item_list_node(container).id, name))
-    else:
-        unresolved.add(name)
-
-
-def _globs_leave_file(container: Node) -> bool:
-    """Report a container whose every active glob imports from outside the file."""
-    scopes = tuple(
-        _glob_scope(declaration, entry)
-        for declaration in _active_use_declarations(container)
-        for entry in _use_entries(declaration)
-        if entry.wildcard
-    )
-    return bool(scopes) and all(isinstance(scope, ExternalScope) for scope in scopes)
-
-
-def _glob_targets(container: Node, name: str) -> tuple[Node, ...]:
-    """Collect the item lists a container's active globs re-export a name from."""
-    return tuple(
-        target
-        for declaration in _active_use_declarations(container)
-        for entry in _use_entries(declaration)
-        if entry.wildcard
-        for target in (_glob_container(declaration, entry),)
-        if target is not None and _glob_visible(target, container, name)
-    )
-
-
-def _glob_visible(target: Node, container: Node, name: str) -> bool:
-    """Report a glob target that declares a name its importing container can re-export.
-
-    A glob imports the target's items carrying a visibility modifier, and every item when
-    the importing item list sits inside the target. A finer ``pub(self)`` or ``pub(in
-    path)`` restriction is not read, so such an item counts as visible.
-    """
-    items = _items(target, name)
-    if _inside_item_list(container, target):
-        return bool(items)
-    return any(child.type == "visibility_modifier" for item in items for child in item.children)
-
-
-def _inside_item_list(container: Node, target: Node) -> bool:
-    """Report an item list nested inside another one."""
-    enclosing = _item_list_node(target).id
-    current: Node | None = _item_list_node(container)
-    while current is not None:
-        if current.id == enclosing:
-            return True
-        current = current.parent
-    return False
-
-
-def _glob_scope(declaration: Node, entry: UseEntry) -> PathScope:
-    """Classify where one glob import re-exports its items from.
-
-    The expanded module identity carries no leading ``::``, so the absolute marker of the
-    use item itself decides whether the first segment names an external crate.
-    """
-    absolute = (_ABSOLUTE,) if _item_absolute(entry.node) else ()
-    return _path_container(declaration, (*absolute, *entry.module.split("::"), _GLOB_SEGMENT))
-
-
-def _glob_container(declaration: Node, entry: UseEntry) -> Node | None:
-    """Resolve one glob import to the in-file item list it re-exports its items from."""
-    scope = _glob_scope(declaration, entry)
-    return scope.container if isinstance(scope, ResolvedScope) else None
 
 
 def _removed(node: Node) -> bool:
@@ -477,10 +380,8 @@ def _absolute_external(scope: Node, name: str) -> bool:
 def _explicit_value_binding(scope: Node, name: str) -> bool:
     """Report an item list whose explicit imports name a name.
 
-    Such an import may bind the value namespace alone, so a type path cannot take it as a
-    type source, while it still answers ahead of a glob of the same item list. An
-    explicitly absolute external use counts too, because the file cannot tell which
-    namespace the imported item occupies.
+    ``_first_segment`` asks only for an item list that bound no type to the name, so such
+    an import binds the value namespace alone.
     """
     return any(
         not entry.wildcard and entry.name == name

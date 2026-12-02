@@ -7054,218 +7054,6 @@ def test_a_disabled_item_neither_consumes_nor_names_a_declaration(
     assert _diagnostics(source) == expected
 
 
-_GLOB_REEXPORT_CASES: dict[str, tuple[str, list[Diagnostic]]] = {
-    "r6-01-super-glob-in-module": (
-        (
-            "fn run_task(){}\n"
-            "mod portal{use super::*; pub fn go(){self::run_task()}}\n"
-            "pub fn entry(){portal::go()}\n"
-        ),
-        [],
-    ),
-    "r6-02-reexport-glob-called-from-root": (
-        (
-            "fn run_task(){}\n"
-            "mod portal{pub(super) use super::*;}\n"
-            "pub fn entry(){crate::portal::run_task()}\n"
-        ),
-        [],
-    ),
-    "r6-03-glob-in-nested-module": (
-        (
-            "mod area{fn run_task(){} pub mod portal{use super::*; pub fn go(){self::run_task()}}} "
-            "pub fn entry(){area::portal::go()}\n"
-        ),
-        [],
-    ),
-    "r6-04-glob-reached-through-a-sibling": (
-        (
-            "fn run_task(){} mod portal{pub(super) use super::*;} mod second{pub fn go(){super::por"
-            "tal::run_task()}}\n"
-        ),
-        [],
-    ),
-    "r6-05-grouped-called": (
-        (
-            "fn run_task(){} mod portal{pub(super) use super::*;} mod second{pub fn go(){super::por"
-            "tal::run_task()}} pub fn entry(){second::go()}\n"
-        ),
-        [],
-    ),
-    "r6-06-root-function-stays-unused-R6-8": (
-        (
-            "mod portal{pub(super) mod live{pub fn run_task(){}} pub(super) use live::*;} fn run_ta"
-            "sk(){} pub fn entry(){crate::portal::run_task()}\n"
-        ),
-        [
-            ("unused.function", 1, 81),
-        ],
-    ),
-    "r6-07-impl-method-homonym-R6-5": (
-        (
-            "pub struct Wrap; impl Wrap{fn run_task(){}} mod portal{pub(super) use crate::Wrap as W"
-            ";} pub fn entry(){crate::portal::W::run_task()}\n"
-        ),
-        [],
-    ),
-    "r6-08-glob-through-outer-module-R6-7": (
-        (
-            "mod outer{pub(super) fn run_task(){}} mod portal{pub(super) use super::outer::*;} pub "
-            "fn entry(){crate::portal::run_task()}\n"
-        ),
-        [],
-    ),
-    "r6-09-arch-c03-glob-reexport": (
-        ("fn k() -> i32 { 1 }\nmod b { pub use super::*; }\npub fn f() -> i32 { crate::b::k() }\n"),
-        [],
-    ),
-    "r6-10-arch-c07-glob-via-use-alias": (
-        (
-            "fn k() -> i32 { 1 }\n"
-            "mod b { pub(crate) use super::*; }\n"
-            "pub fn f() -> i32 { use crate::b::k as m; m() }\n"
-        ),
-        [],
-    ),
-    "r6-11-arch-c08-glob-through-sibling-module": (
-        (
-            "fn k() -> i32 { 1 }\n"
-            "mod b { pub(crate) use super::*; }\n"
-            "mod c { pub(crate) fn g() -> i32 { super::b::k() } }\n"
-            "pub fn f() -> i32 { c::g() }\n"
-        ),
-        [],
-    ),
-    "r6-12-arch-c13-glob-in-nested-module": (
-        (
-            "mod a {\n"
-            "    fn k() -> i32 { 1 }\n"
-            "    pub(crate) mod b { pub(crate) use super::*; }\n"
-            "    pub(crate) fn g() -> i32 { self::b::k() }\n"
-            "}\n"
-            "pub fn f() -> i32 { a::g() }\n"
-        ),
-        [],
-    ),
-    "r6-13-arch-c14-glob-and-another-dead-function": (
-        (
-            "fn k() -> i32 { 1 }\n"
-            "fn j() -> i32 { 2 }\n"
-            "mod b { pub(crate) use super::*; }\n"
-            "pub fn f() -> i32 { crate::b::k() }\n"
-        ),
-        [
-            ("unused.function", 2, 4),
-        ],
-    ),
-    "r6-14-arch-c99-explicit-reexport": (
-        (
-            "mod a { pub type Both = u16; pub fn Both() {} }\n"
-            "mod b { pub use crate::a::Both as k; }\n"
-            "fn k() -> i32 { 17 }\n"
-            "pub fn f() { use crate::b::k as m; m(); }\n"
-        ),
-        [
-            ("unused.function", 3, 4),
-        ],
-    ),
-    "r6-15-arch-c01-explicit-reexport-control": (
-        (
-            "fn k() -> i32 { 1 }\n"
-            "mod b { pub(crate) use crate::k; }\n"
-            "pub fn f() -> i32 { crate::b::k() }\n"
-        ),
-        [],
-    ),
-    "r6-16-arch-c04-glob-to-public-target": (
-        (
-            "mod a { pub(crate) fn k() -> i32 { 1 } }\n"
-            "mod b { pub(crate) use crate::a::*; }\n"
-            "pub fn f() -> i32 { crate::b::k() }\n"
-        ),
-        [],
-    ),
-    "r6g-01-self-root-inside-a-module": (
-        (
-            "mod m{fn k()->i32{1} pub(crate) mod b{pub(crate) use super::*;} pub(crate) fn g()->i32"
-            "{self::b::k()}} pub fn f()->i32{m::g()}\n"
-        ),
-        [],
-    ),
-    "r6g-02-super-root": (
-        (
-            "mod m{fn k()->i32{1} pub(crate) mod b{pub(crate) use super::*;} pub(crate) fn g()->i32"
-            "{super::m::b::k()}} pub fn f()->i32{m::g()}\n"
-        ),
-        [],
-    ),
-    "r6g-03-glob-seen-from-a-block": (
-        ("fn k()->i32{1} mod b{pub(crate) use super::*;} pub fn f()->i32{{crate::b::k()}}\n"),
-        [],
-    ),
-    "r6g-04-two-level-glob-chain": (
-        (
-            "mod a{pub(crate) fn k()->i32{1}} mod b{pub(crate) use crate::a::*;} mod c{pub(crate) u"
-            "se super::b::*;} pub fn f()->i32{crate::c::k()}\n"
-        ),
-        [],
-    ),
-    "r6g-05-disabled-glob-stays-confined": (
-        (
-            "mod b{pub(crate) mod inner{pub(crate) fn k()->i32{1}} pub(crate) use self::inner::k; #"
-            "[cfg(any())] pub(crate) use super::*;} fn k()->i32{2} pub fn f()->i32{crate::b::k()}\n"
-        ),
-        [
-            ("unused.function", 1, 129),
-        ],
-    ),
-    "r6g-06-pub-super-glob-target": (
-        (
-            "mod outer{pub(super) fn k()->i32{1}} mod b{pub(crate) use crate::outer::*;} pub fn f()"
-            "->i32{crate::b::k()}\n"
-        ),
-        [],
-    ),
-    "r6g-07-one-of-two-globs-declares-the-terminal": (
-        (
-            "mod b{pub(crate) mod p{pub(crate) fn k()->i32{1}} pub(crate) mod q{pub(crate) fn j()->"
-            "i32{2}} pub(crate) use self::p::*; pub(crate) use self::q::*;} fn k()->i32{3} pub fn f"
-            "()->i32{crate::b::k()}\n"
-        ),
-        [
-            ("unused.function", 1, 153),
-        ],
-    ),
-    "r6g-08-out-of-line-glob-target": (
-        ("mod x; mod b{pub(crate) use crate::x::*;} pub fn f()->i32{crate::b::k()}\n"),
-        [],
-    ),
-}
-
-
-@pytest.mark.parametrize(
-    ("source", "expected"),
-    list(_GLOB_REEXPORT_CASES.values()),
-    ids=list(_GLOB_REEXPORT_CASES),
-)
-def test_a_glob_import_confines_a_terminal_to_the_target_that_declares_it(
-    source: str, expected: list[Diagnostic]
-) -> None:
-    """A confirmed container that imports a glob re-exports the glob target's items.
-
-    A path whose container this file confirms keeps a terminal the container does not
-    declare inside that container, but an active glob re-exports the declarations of its
-    own target, so the terminal stays reachable there and only where a target declares it.
-    A container without an active glob keeps the confinement, a glob chain the file cannot
-    follow keeps the terminal reachable across the whole file, a disabled glob counts as
-    absent, and a path whose container the file does not confirm keeps the name everywhere.
-    The rows are the advance check's `R6-1`...`R6-8` and the architecture's `c01`...`c14`
-    and `c99` fixtures; the root function of `R6-8` stays reported because the glob brings
-    the target's own function of that name, which a container-wide exception would lose.
-    """
-    assert _diagnostics(source) == expected
-
-
 _ABSOLUTE_VALUE_IMPORT_CASES: dict[str, tuple[str, list[Diagnostic]]] = {
     "r2-01-external-function": (
         (
@@ -7794,7 +7582,156 @@ def test_an_out_of_line_module_file_is_read_as_its_own_crate_root(
     assert _diagnostics(source) == expected
 
 
-_GLOB_CONTAINER_CASES: dict[str, tuple[str, list[Diagnostic]]] = {
+_CONTAINER_GLOB_KNOWN_LIMIT_CASES: dict[str, tuple[str, list[Diagnostic]]] = {
+    "r6-01-super-glob-in-module": (
+        (
+            "fn run_task(){}\n"
+            "mod portal{use super::*; pub fn go(){self::run_task()}}\n"
+            "pub fn entry(){portal::go()}\n"
+        ),
+        [
+            ("unused.function", 1, 4),
+        ],
+    ),
+    "r6-02-reexport-glob-called-from-root": (
+        (
+            "fn run_task(){}\n"
+            "mod portal{pub(super) use super::*;}\n"
+            "pub fn entry(){crate::portal::run_task()}\n"
+        ),
+        [
+            ("unused.function", 1, 4),
+        ],
+    ),
+    "r6-03-glob-in-nested-module": (
+        (
+            "mod area{fn run_task(){} pub mod portal{use super::*; pub fn go(){self::run_task()}}} "
+            "pub fn entry(){area::portal::go()}\n"
+        ),
+        [
+            ("unused.function", 1, 13),
+        ],
+    ),
+    "r6-04-glob-reached-through-a-sibling": (
+        (
+            "fn run_task(){} mod portal{pub(super) use super::*;} mod second{pub fn go(){super::por"
+            "tal::run_task()}}\n"
+        ),
+        [
+            ("unused.function", 1, 4),
+        ],
+    ),
+    "r6-05-grouped-called": (
+        (
+            "fn run_task(){} mod portal{pub(super) use super::*;} mod second{pub fn go(){super::por"
+            "tal::run_task()}} pub fn entry(){second::go()}\n"
+        ),
+        [
+            ("unused.function", 1, 4),
+        ],
+    ),
+    "r6-06-root-function-stays-unused-R6-8": (
+        (
+            "mod portal{pub(super) mod live{pub fn run_task(){}} pub(super) use live::*;} fn run_ta"
+            "sk(){} pub fn entry(){crate::portal::run_task()}\n"
+        ),
+        [
+            ("unused.function", 1, 81),
+        ],
+    ),
+    "r6-07-impl-method-homonym-R6-5": (
+        (
+            "pub struct Wrap; impl Wrap{fn run_task(){}} mod portal{pub(super) use crate::Wrap as W"
+            ";} pub fn entry(){crate::portal::W::run_task()}\n"
+        ),
+        [],
+    ),
+    "r6-08-glob-through-outer-module-R6-7": (
+        (
+            "mod outer{pub(super) fn run_task(){}} mod portal{pub(super) use super::outer::*;} pub "
+            "fn entry(){crate::portal::run_task()}\n"
+        ),
+        [],
+    ),
+    "r6-09-arch-c03-glob-reexport": (
+        ("fn k() -> i32 { 1 }\nmod b { pub use super::*; }\npub fn f() -> i32 { crate::b::k() }\n"),
+        [
+            ("unused.function", 1, 4),
+        ],
+    ),
+    "r6-10-arch-c07-glob-via-use-alias": (
+        (
+            "fn k() -> i32 { 1 }\n"
+            "mod b { pub(crate) use super::*; }\n"
+            "pub fn f() -> i32 { use crate::b::k as m; m() }\n"
+        ),
+        [
+            ("unused.function", 1, 4),
+        ],
+    ),
+    "r6-11-arch-c08-glob-through-sibling-module": (
+        (
+            "fn k() -> i32 { 1 }\n"
+            "mod b { pub(crate) use super::*; }\n"
+            "mod c { pub(crate) fn g() -> i32 { super::b::k() } }\n"
+            "pub fn f() -> i32 { c::g() }\n"
+        ),
+        [
+            ("unused.function", 1, 4),
+        ],
+    ),
+    "r6-12-arch-c13-glob-in-nested-module": (
+        (
+            "mod a {\n"
+            "    fn k() -> i32 { 1 }\n"
+            "    pub(crate) mod b { pub(crate) use super::*; }\n"
+            "    pub(crate) fn g() -> i32 { self::b::k() }\n"
+            "}\n"
+            "pub fn f() -> i32 { a::g() }\n"
+        ),
+        [
+            ("unused.function", 2, 8),
+        ],
+    ),
+    "r6-13-arch-c14-glob-and-another-dead-function": (
+        (
+            "fn k() -> i32 { 1 }\n"
+            "fn j() -> i32 { 2 }\n"
+            "mod b { pub(crate) use super::*; }\n"
+            "pub fn f() -> i32 { crate::b::k() }\n"
+        ),
+        [
+            ("unused.function", 1, 4),
+            ("unused.function", 2, 4),
+        ],
+    ),
+    "r6-14-arch-c99-explicit-reexport": (
+        (
+            "mod a { pub type Both = u16; pub fn Both() {} }\n"
+            "mod b { pub use crate::a::Both as k; }\n"
+            "fn k() -> i32 { 17 }\n"
+            "pub fn f() { use crate::b::k as m; m(); }\n"
+        ),
+        [
+            ("unused.function", 3, 4),
+        ],
+    ),
+    "r6-15-arch-c01-explicit-reexport-control": (
+        (
+            "fn k() -> i32 { 1 }\n"
+            "mod b { pub(crate) use crate::k; }\n"
+            "pub fn f() -> i32 { crate::b::k() }\n"
+        ),
+        [],
+    ),
+    "r6-16-arch-c04-glob-to-public-target": (
+        (
+            "mod a { pub(crate) fn k() -> i32 { 1 } }\n"
+            "mod b { pub(crate) use crate::a::*; }\n"
+            "pub fn f() -> i32 { crate::b::k() }\n"
+        ),
+        [],
+    ),
     "gc-01-explicit-alias-beside-glob": (
         (
             "mod portal { pub(super) use super::other as run_task; use super::*; }\n"
@@ -7857,6 +7794,7 @@ _GLOB_CONTAINER_CASES: dict[str, tuple[str, list[Diagnostic]]] = {
             "pub fn entry() { portal::go() }\n"
         ),
         [
+            ("unused.function", 1, 4),
             ("unused.function", 2, 42),
         ],
     ),
@@ -7867,7 +7805,10 @@ _GLOB_CONTAINER_CASES: dict[str, tuple[str, list[Diagnostic]]] = {
             "fn run_task() {} } pub(crate) fn go() { self::run_task() } } }\n"
             "pub fn entry() { mid::portal::go() }\n"
         ),
-        [],
+        [
+            ("unused.function", 1, 4),
+            ("unused.function", 2, 90),
+        ],
     ),
     "gc-08-private-target-behind-an-import-chain": (
         (
@@ -7876,7 +7817,10 @@ _GLOB_CONTAINER_CASES: dict[str, tuple[str, list[Diagnostic]]] = {
             " { fn run_task() {} } use live::*; pub(crate) fn go() { self::run_task() } }\n"
             "pub fn entry() { portal::go() }\n"
         ),
-        [],
+        [
+            ("unused.function", 1, 4),
+            ("unused.function", 2, 93),
+        ],
     ),
     "gc-09-private-target-behind-a-glob-chain": (
         (
@@ -7885,7 +7829,10 @@ _GLOB_CONTAINER_CASES: dict[str, tuple[str, list[Diagnostic]]] = {
             "sk() {} } use live::*; pub(crate) fn go() { self::run_task() } }\n"
             "pub fn entry() { portal::go() }\n"
         ),
-        [],
+        [
+            ("unused.function", 1, 4),
+            ("unused.function", 2, 81),
+        ],
     ),
     "gc-10-re-exported-target-through-two-globs": (
         (
@@ -7894,7 +7841,9 @@ _GLOB_CONTAINER_CASES: dict[str, tuple[str, list[Diagnostic]]] = {
             "fn run_task() {}\n"
             "pub fn entry() { crate::portal::run_task() }\n"
         ),
-        [],
+        [
+            ("unused.function", 2, 4),
+        ],
     ),
     "gc-11-target-re-exports-the-name": (
         (
@@ -7903,125 +7852,10 @@ _GLOB_CONTAINER_CASES: dict[str, tuple[str, list[Diagnostic]]] = {
             "ve::*; mod live { fn run_task() {} } pub(crate) fn go() { self::run_task() } } }\n"
             "pub fn entry() { mid::portal::go() }\n"
         ),
-        [],
-    ),
-    "gc-12-glob-written-before-the-explicit-alias": (
-        (
-            "mod portal{use super::*; pub(super) use super::other as run_task;}\n"
-            "fn run_task() {}\n"
-            "fn other() {}\n"
-            "pub fn entry(){crate::portal::run_task()}\n"
-        ),
         [
-            ("unused.function", 2, 4),
+            ("unused.function", 2, 108),
         ],
     ),
-    "gc-13-block-explicit-alias-beside-a-module-glob": (
-        (
-            "fn run_task() {}\n"
-            "fn other() {}\n"
-            "mod portal{use super::*; pub(crate) fn go(){use super::other as run_task; let _=run_ta"
-            "sk; self::run_task();}}\n"
-            "pub fn entry(){portal::go()}\n"
-        ),
-        [],
-    ),
-    "gc-14-disabled-explicit-alias-beside-a-glob": (
-        (
-            "mod portal{#[cfg(any())] pub(super) use super::other as run_task; pub(crate) use super"
-            "::*;}\n"
-            "fn run_task() {}\n"
-            "pub fn other() {}\n"
-            "pub fn entry(){crate::portal::run_task()}\n"
-        ),
-        [],
-    ),
-    "gc-15-explicit-type-import-beside-a-glob": (
-        (
-            "struct L { v:bool }\n"
-            "struct R { v:i32 }\n"
-            "mod portal{pub(crate) use crate::R as Pick; use crate::*;}\n"
-            "fn helper() {}\n"
-            "pub fn run(x:&portal::Pick)->i32{x.v}\n"
-        ),
-        [
-            ("unused.field", 1, 12),
-            ("unused.function", 4, 4),
-        ],
-    ),
-    "gc-16-pub-crate-glob-target": (
-        (
-            "fn run_task() {}\n"
-            "mod portal{pub(crate) mod live{pub(crate) fn run_task(){}} pub(crate) use live::*;}\n"
-            "pub fn entry(){crate::portal::run_task()}\n"
-        ),
-        [
-            ("unused.function", 1, 4),
-        ],
-    ),
-    "gc-17-pub-super-glob-target": (
-        (
-            "mod outer{pub(super) fn run_task(){}}\n"
-            "fn run_task() {}\n"
-            "mod portal{pub(super) use crate::outer::*;}\n"
-            "pub fn entry(){crate::portal::run_task()}\n"
-        ),
-        [
-            ("unused.function", 2, 4),
-        ],
-    ),
-    "gc-18-importer-inside-the-glob-target": (
-        (
-            "fn run_task() {}\n"
-            "mod outer{fn run_task(){} pub(crate) mod portal{use super::*; pub(crate) fn go(){self:"
-            ":run_task()}}}\n"
-            "pub fn entry(){outer::portal::go()}\n"
-        ),
-        [
-            ("unused.function", 1, 4),
-        ],
-    ),
-    "gc-19-two-level-glob-chain": (
-        (
-            "fn run_task() {}\n"
-            "mod a{pub(crate) mod b{pub(crate) mod c{pub(crate) fn run_task(){}} pub(crate) use c::"
-            "*;} pub(crate) use b::*;}\n"
-            "pub fn entry(){crate::a::run_task()}\n"
-        ),
-        [],
-    ),
-}
-
-
-@pytest.mark.parametrize(
-    ("source", "expected"),
-    list(_GLOB_CONTAINER_CASES.values()),
-    ids=list(_GLOB_CONTAINER_CASES),
-)
-def test_an_explicit_import_or_a_visible_glob_target_answers_a_terminal(
-    source: str, expected: list[Diagnostic]
-) -> None:
-    """A container answers a terminal through an explicit import or a visible glob target.
-
-    An explicit import of the name in the container answers ahead of its globs, so the name
-    stays confined to that item list; a container without an active glob keeps the name
-    itself. A glob re-exports only the target declarations it can import - those carrying a
-    visibility modifier, or every item when the importing container sits inside the target -
-    so only those targets confine the name. A container whose globs all leave the file
-    imports no in-file declaration and keeps the name, while an unconfirmed target (a glob
-    chain, a target that re-exports the name, an out-of-line module) keeps the name reachable
-    across the whole file.
-
-    `gc-07`...`gc-11` and `gc-19` are approved conservative rows: rustc reports the single
-    function at `2:90`, `2:93`, `2:81`, `2:4`, `2:108` and `1:4`, which needs following a
-    glob chain or a target re-export, and this rule follows neither. Every other row states
-    rustc's own coordinate, except `gc-15`, where rustc marks the whole struct dead at `1:8`
-    because nothing constructs it while this rule reports its unread field at `1:12`.
-    """
-    assert _diagnostics(source) == expected
-
-
-_ABSOLUTE_GLOB_CASES: dict[str, tuple[str, list[Diagnostic]]] = {
     "ag-01-absolute-own-submodule-glob": (
         (
             "extern crate self as home;\n"
@@ -8109,47 +7943,6 @@ _ABSOLUTE_GLOB_CASES: dict[str, tuple[str, list[Diagnostic]]] = {
             "fn run_task() {}\n"
             "pub fn entry() { crate::portal::run_task() }\n"
         ),
-        [],
-    ),
-    "ag-10-absolute-own-scoped-list-glob": (
-        (
-            "extern crate self as home;\n"
-            "mod src{pub(crate) fn work(){}}\n"
-            "mod port{pub(crate) use ::home::{src::*};}\n"
-            "fn work() {}\n"
-            "pub fn entry(){crate::port::work()}\n"
-        ),
-        [
-            ("unused.function", 4, 4),
-        ],
-    ),
-    "ag-11-absolute-own-whole-crate-glob": (
-        (
-            "extern crate self as home;\n"
-            "mod src{pub(crate) fn work(){}}\n"
-            "mod port{pub(crate) use ::home::*;}\n"
-            "fn work() {}\n"
-            "pub fn entry(){crate::port::work()}\n"
-        ),
-        [],
-    ),
-    "ag-12-external-grouped-glob-beside-a-root-module": (
-        (
-            "mod live{pub fn run_task(){}}\n"
-            "mod portal{pub(super) use ::{live::*};}\n"
-            "fn run_task() {}\n"
-            "pub fn entry(){crate::portal::run_task()}\n"
-        ),
-        [
-            ("unused.function", 3, 4),
-        ],
-    ),
-    "ag-13-external-glob-beside-a-container-module": (
-        (
-            "mod portal{mod live{pub(crate) fn other(){}} pub(super) use ::live::*;}\n"
-            "fn run_task() {}\n"
-            "pub fn entry(){crate::portal::run_task()}\n"
-        ),
         [
             ("unused.function", 2, 4),
         ],
@@ -8159,25 +7952,28 @@ _ABSOLUTE_GLOB_CASES: dict[str, tuple[str, list[Diagnostic]]] = {
 
 @pytest.mark.parametrize(
     ("source", "expected"),
-    list(_ABSOLUTE_GLOB_CASES.values()),
-    ids=list(_ABSOLUTE_GLOB_CASES),
+    list(_CONTAINER_GLOB_KNOWN_LIMIT_CASES.values()),
+    ids=list(_CONTAINER_GLOB_KNOWN_LIMIT_CASES),
 )
-def test_an_absolute_glob_keeps_its_root_and_confines_an_external_terminal(
+def test_a_container_glob_confinement_records_a_known_limit(
     source: str, expected: list[Diagnostic]
 ) -> None:
-    """An absolute glob keeps its leading `::`, and an external one confines the terminal.
+    """Record the container-glob confinement as a known limit (user ruling B).
 
-    An expanded module identity drops the leading `::`, so the glob item's own absolute
-    marker decides the root: `::home::src::*`, `::home::{src::*}` and `::{home::src::*}`
-    name this crate's `src` through `extern crate self as home`, while `::vendor::*` leaves
-    the file even when a module of that name is visible. A container whose globs all leave
-    the file re-exports no in-file declaration, so its terminal stays confined to the
-    container; a confirmed target that declares the name confines it to that target; and a
-    confirmed target that declares nothing leaves it reachable across the file.
-
-    `ag-06`...`ag-09`, `ag-12` and `ag-13` also carry a same-named `pub` or `pub(crate)`
-    local function that rustc reports at `1:26`, `1:26`, `1:39`, `1:39`, `1:17` and `1:35`,
-    and `ag-11` carries a `pub(crate) src::work` that rustc reports at `2:23`; the export
-    heuristic keeps those alive, so only the remaining coordinates follow rustc.
+    Each file confines a terminal to the container it confirms even when that container
+    imports a glob that re-exports the name from elsewhere, so a root function reached
+    through `use super::*` + `self::f()` is reported unused although rustc reports nothing,
+    and a dead private function behind a glob chain or a target re-export is kept alive.
+    Rows whose value equals rustc's own coordinates are controls the reverted rule answers
+    correctly: `r6-06` (`1:81`), `r6-14` (`3:4`), `r6-07`, `r6-08`, `r6-15` and `r6-16`
+    report what rustc reports, `gc-01`...`gc-05` name `2:4`, `2:4`, `2:4`, `1:4` and
+    `1:4 + 2:54`, `gc-10` names `2:4`, `gc-11` names `2:108`, and `ag-01`...`ag-08` name
+    `2:78`, `2:89`, `2:80`, `1:22`, `1:22`, `3:4`, `3:4` and `2:4`.
+    The limit rows are `r6-01`...`r6-05` and `r6-09`...`r6-13`, which add a function rustc
+    never reports (`r6-13` keeps rustc's `2:4` as well), `gc-06`...`gc-09`, which add `1:4`
+    beside rustc's `2:42`, `2:90`, `2:93` and `2:81`, and `ag-09`, which reports `2:4` for a
+    function reached through the container's own `use crate::*` chain while rustc reports
+    only `1:39`. `r6-04` matches rustc's `1:4`, but its sibling `go` at `1:72` stays
+    unreported. The checker documentation carries the same limit for users.
     """
     assert _diagnostics(source) == expected
