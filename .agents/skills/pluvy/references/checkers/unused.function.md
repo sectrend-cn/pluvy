@@ -126,7 +126,7 @@ declaration reachable, so
 keyword-rooted path whose container the file confirms but whose final segment
 it does not, such as a re-export, keeps only that container's same-named
 declarations reachable
-(`mod b { pub use crate::a::Both as k; } fn k() -> i32 { 17 } pub fn f() { use crate::b::k as m; m(); }`
+(`mod a { pub type Both = u16; pub fn Both() {} } mod b { pub use crate::a::Both as k; } fn k() -> i32 { 17 } pub fn f() { use crate::b::k as m; m(); }`
 reports the root `fn k` unused, as rustc does).
 Known limits: when a function shares the same scope and name with a type-only
 `use` alias, `mod`, braced `struct`, `enum`, `trait`, `union` or `extern crate`,
@@ -145,8 +145,10 @@ reports `unused.function` on `h`); only an empty `cfg(any())` (an outer
 attribute, or an inner `#![cfg(any())]` that starts a module) marks an item as
 never enabled, while every other predicate, including `not(...)`, `all()` and
 features, is not evaluated and counts as enabled; a `use` re-export in the
-middle or at the end of a qualified path is not followed, so a value path keeps
-only the confirmed container's same-named declarations reachable; the file
+middle of a qualified value path leaves the container unconfirmed, so the final
+name stays reachable across the file, whereas a `use` re-export as the final
+segment of a path whose container the file confirms confines the name to that
+container; the file
 never follows a glob of that container, so the same holds when the container
 imports a glob that brings the name in from elsewhere (directly as
 `use super::*;`, through a chain of globs, through a re-export inside the
@@ -154,7 +156,9 @@ glob's target, or through an external or alias-rooted glob), and the function
 the glob actually reaches can be reported unused although it is called
 (`fn run_task(){} mod portal{use super::*; pub fn go(){self::run_task()}} pub fn entry(){portal::go()}`
 reports the root `run_task`, which rustc does not); a function that is really
-dead behind such a glob is still reported; a keyword-rooted grouped alias such
+dead behind such a glob is still reported (for example, in
+`fn run_task() {} mod mid { use super::*; pub(super) mod portal { use super::*; use live::*; mod live { fn run_task() {} } pub(crate) fn go() { self::run_task() } } } pub fn entry() { mid::portal::go() }`,
+the root `run_task` is reported alongside the really dead `live::run_task`); a keyword-rooted grouped alias such
 as `use crate::portal::{run_task as k}; k()` still reports a same-named root
 function the container's glob would re-export; and the shared index still
 builds class and import symbols for `cfg(any())` items (a disabled `use` such

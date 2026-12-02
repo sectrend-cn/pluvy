@@ -84,36 +84,7 @@ shadows an outer `type Key = B;`, an alias declared inside a nested `mod` does
 not apply to outer annotations, a block-scoped `type X = Y;` still reaches `S`
 through outer `type Y = X; type X = S;`, and associated types inside
 `impl`/`trait` bodies stay with their owner rather than joining module-level
-bare type names; qualified type paths and alias chains resolve in three ways—to
-a declaration confirmed in the same file, leaving the file (falling back to the
-final segment), or stopping inside the file—so a parameter annotation gives no
-type evidence, a result annotation still declares a value but gives no type
-evidence for member reads of the result, and a `let` annotation still passes
-its written bare name to the shared index (known limit). An explicitly absolute
-`use ::name::…` (including groups such as `use ::{name::m::T}`) leaves the
-file and falls back to its final segment unless the file's root declares
-`extern crate self as name;`, where it resolves from the crate root. Because
-the file cannot tell which namespace an external item occupies, an explicitly
-absolute external `use` of a first segment that an outer item list also binds
-(a declared `mod`, an `extern crate`, or a type-binding `use`) makes the type
-path stop instead of leaving the file, and so does an active glob anywhere
-along the same lookup, even without such an outer binding. A type parameter of
-an outer item does not count as an outer binding (known limit). An explicit
-`use` that binds a first segment only as a value, together with an active glob
-`use …::*;` anywhere along the same outward lookup, makes a type path stop,
-because the file never expands a glob; a glob alone keeps the lookup going. An
-active `extern crate self as name;` in any item list, blocks included, binds
-`name` to the crate root there, and a `use` that names an `extern crate` item
-imports a type: `extern crate self` stays at the crate root and any other crate
-leaves the file. An active glob in an inner item list may bind ahead of such a
-crate item, so a first segment an outer item list binds through `extern crate`,
-through a `use` of an `extern crate` item, or through an absolute alias of the
-file's own crate (`use ::own_name as a;`) stops when an inner item list along
-the lookup imports a glob. When a result annotation's alias chain stops inside
-the file, the function still declares a value (discarding the result still
-warns and a typed converter still counts) but its result gives no type
-evidence, so `make().v` and `let t = make(); t.v` are recorded as unresolved
-reads instead of reads of a same-named in-file type), binds pattern introducers (`let`, `for`, `while`, `loop`,
+bare type names), binds pattern introducers (`let`, `for`, `while`, `loop`,
 `if let`, `match` arms, closures) as lexical declarations (same-scope `let`,
 `if let`, `while let`, `let`-`else`, `let` chains with binding leaves, and
 `match` arms whose guard contains a `let` condition open sequential scope
@@ -136,7 +107,45 @@ parameter, and `hoisted` keeps inner items visible across the block; see
 [`unused.parameter`](../.agents/skills/pluvy/references/checkers/unused.parameter.md)),
 treats `const_item`/`static_item` in any scope as non-fields, and treats fields of
 `#[derive]` items (including single-level `#[cfg_attr(..., derive(...))]`) and
-non-wildcard struct pattern bindings as read. Macro bodies stay untyped token trees:
+non-wildcard struct pattern bindings as read.
+
+Qualified type paths and alias chains resolve in three ways—to a declaration
+confirmed in the same file, leaving the file (falling back to the final
+segment), or stopping inside the file—so a parameter annotation gives no type
+evidence, a result annotation still declares a value but gives no type evidence
+for member reads of the result, and a `let` annotation still passes its written
+bare name to the shared index (known limit). An explicitly absolute
+`use ::name::…` (including groups such as `use ::{name::m::T}`) leaves the
+file and falls back to its final segment unless the file's root declares
+`extern crate self as name;`, where it resolves from the crate root. Because
+the file cannot tell which namespace an external item occupies, an explicitly
+absolute external `use` of a first segment that an outer item list also binds
+(a declared `mod`, an `extern crate self`, a `use` that names an `extern crate`
+item, or a type-binding `use`) makes the type path stop instead of leaving the
+file, and so does an active glob anywhere along the same lookup, even without
+such an outer binding; an outer direct `extern crate other as name;` for
+another crate binds no type the file confirms, so the path keeps its external
+reading. A type parameter of an outer item does not count as an outer binding
+(known limit). An explicit `use` that binds a first segment only as a value,
+together with an active glob `use …::*;` anywhere along the same outward
+lookup, makes a type path stop, because the file never expands a glob; a glob
+alone keeps the lookup going. An active `extern crate self as name;` in any
+item list, blocks included, binds `name` to the crate root there, and a `use`
+that names an `extern crate` item imports a type: `extern crate self` stays at
+the crate root and any other crate leaves the file. An active glob in an inner
+item list may bind ahead of such a crate item, so a first segment an outer item
+list binds through `extern crate self`, through a `use` of an `extern crate`
+item, or through an absolute alias of the file's own crate
+(`use ::own_name as a;`) stops when an inner item list along the lookup imports
+a glob; an outer direct `extern crate other as name;` for another crate binds
+no type the file confirms, so the path keeps its external reading. When a
+result annotation's alias chain stops inside the file, the function still
+declares a value (discarding the result still warns and a typed converter still
+counts) but its result gives no type evidence, so `make().v` and
+`let t = make(); t.v` are recorded as unresolved reads instead of reads of a
+same-named in-file type.
+
+Macro bodies stay untyped token trees:
 a member token written after `.` or `::` inside `println!`-style invocations is
 recorded as an unresolved member read so same-named members are not reported, but
 encoder calls written inside macros are not recognized. Standard format and print
@@ -178,7 +187,7 @@ live declaration reachable, so
 keyword-rooted path whose container the file confirms but whose final segment
 it does not, such as a re-export, keeps only that container's same-named
 declarations reachable
-(`mod b { pub use crate::a::Both as k; } fn k() -> i32 { 17 } pub fn f() { use crate::b::k as m; m(); }`
+(`mod a { pub type Both = u16; pub fn Both() {} } mod b { pub use crate::a::Both as k; } fn k() -> i32 { 17 } pub fn f() { use crate::b::k as m; m(); }`
 reports the root `fn k` unused, as rustc does). In lexical
 binding lookup (`_visible_binding`), value bindings compete innermost scope
 first and stop at the innermost `mod` boundary (non-alias bare calls still
@@ -337,14 +346,18 @@ checker pages):
    start at the crate root, but a plain `name::…` written inside a nested
    module that does not declare it is treated as leaving the file, although
    Rust also finds it through the extern prelude.
-7. **Re-exports in qualified paths**: a `use` re-export in the middle or at the
-   end of a qualified path is not followed: a type path stops there, and a
-   value path keeps only the confirmed container's same-named declarations
-   reachable.
+7. **Re-exports in qualified paths**: a `use` re-export in the middle of a
+   qualified value path leaves the container unconfirmed, so the final name
+   stays reachable across the file; a `use` re-export as the final segment of a
+   path whose container the file confirms confines the name to that container.
+   A type path stops at either.
 8. **Glob imports**: glob imports are never expanded or followed: a glob alone
    binds no type first segment; together with a value-only explicit import of
    the same name along the lookup it makes the path stop; an inner glob makes
-   an outer crate-item binding stop; and a value path whose confirmed container
+   an outer crate-item binding (`extern crate self`, a `use` of an
+   `extern crate` item, or an absolute alias of the file's own crate) stop,
+   while a direct `extern crate other as name;` for another crate keeps its
+   external reading; and a value path whose confirmed container
    imports a glob still keeps only that container's same-named declarations
    reachable, so the function the glob actually reaches can be reported unused
    although it is called. Representative shapes include:
@@ -358,7 +371,7 @@ checker pages):
    from a nested module's `self::b::k()`, or beside a second, really dead
    `fn j` that is still reported; a glob chain or a re-export inside the glob's
    target
-   (`mod mid { use super::*; pub(super) mod portal { use super::*; use live::*; mod live { fn run_task() {} } pub fn go() { self::run_task() } } }`);
+   (`fn run_task() {} mod mid { use super::*; pub(super) mod portal { use super::*; use live::*; mod live { fn run_task() {} } pub(crate) fn go() { self::run_task() } } } pub fn entry() { mid::portal::go() }`);
    a glob rooted at a `use` alias or an `extern crate self` name; an external
    glob beside an in-file `use crate::*` chain; and an explicit type-only
    import of the name beside the glob. A function that is really dead behind
@@ -380,10 +393,11 @@ checker pages):
     it to a same-named type elsewhere in the file (result annotations no longer
     do).
 12. **Inner glob vs. outer non-crate bindings**: an inner active glob does not
-    shadow an outer declared `mod`, keyword-rooted `use`
+    shadow an outer declared `mod`, keyword-rooted `use` of a regular `mod`
     (`use crate::b as a;`) or whole-root alias (`use crate as a;`) of the same
     name: the path keeps resolving through the outer binding, although Rust
-    lets the glob's item answer first.
+    lets the glob's item answer first (a `use` that names an `extern crate`
+    item does stop under an inner glob).
 13. **Disabled `use` and bare `type` aliases**: a disabled `use` still enters
     the shared import and alias tables (`#[cfg(any())] use crate::m::T as Who;`),
     and in the same module a disabled bare `type` alias written after a live
@@ -396,30 +410,38 @@ checker pages):
 15. **Unit-type aliases in results**: a result written through a unit alias
     (`type U = (); fn act() -> U`) is read as returning a value, so discarding
     `act()` reports `unused.return`.
-16. **Tuple-pattern parameters, parameter shadowing and outer type parameters**:
-    member reads through a tuple-pattern parameter, or through a parameter that
-    shadows a same-named external `fn` import, are attributed by bare name and
-    can bind to a same-named in-file type, so the real owner's field is
-    reported unread. An explicitly absolute external `use` whose first segment
-    matches an outer item's type parameter keeps the external reading, although
-    Rust resolves the path to the type parameter when the imported item is not
-    a module.
+16. **Tuple-pattern parameters and outer type parameters**: member reads
+    through a tuple-pattern parameter are attributed by bare name and can bind
+    to a same-named in-file type, so the real owner's field is reported unread.
+    An inner explicitly absolute external `use` that binds only the value
+    namespace, when the imported name coincides with an outer item's type
+    parameter (`use ::core::mem::drop as A;` followed by a path such as
+    `A::L`), keeps the external reading and falls back to its final segment,
+    although Rust resolves the path to the outer type parameter.
 17. **Grouped keyword-rooted alias into a glob container**: a keyword-rooted
     grouped alias such as `use crate::portal::{run_task as k}; k()` still
     reports a same-named root function the container's glob would re-export
     (pre-existing).
 18. **Bodiless trait signatures and associated `type` items**: a trait method
-    signature without a body (`function_signature_item`), and an associated
-    `type` inside an `impl` or `trait` body, do not see the method's or the
-    enclosing item's type parameters; their first segment is looked up as a
-    module name in the enclosing item lists.
+    signature without a body (`function_signature_item`) does not see the
+    method's own type parameters (their first segment is looked up as a module
+    name in the enclosing item lists), while the enclosing `trait`'s type
+    parameters remain visible; an associated `type` declaration inside an
+    `impl` or `trait` body does not see either its own or the enclosing item's
+    type parameters, so its first segment is looked up as a module name in the
+    enclosing item lists.
 19. **Outer-binding scope boundaries (existing behavior)**: when an outer item
-    list binds a first segment through another explicitly absolute import or a
+    list binds a first segment through another explicitly absolute external
+    import, a direct `extern crate other as name;` for another crate, or a
     direct `type` alias, an inner explicitly absolute external `use` does not
-    enter the outer-binding competition branch and keeps its external fallback;
-    likewise, an absolute import of a submodule of the file's own crate
-    (`use ::home::original as a;` and its grouped forms) retains its existing
-    behavior.
+    enter the outer-binding competition branch and keeps its external fallback
+    (whereas an outer explicitly absolute import of the file's own crate, such
+    as `use ::home::inner as a;` or `use ::home as a;`, enters the competition
+    branch and stops); likewise, an absolute import of a submodule of the
+    file's own crate (`use ::home::original as a;` and its grouped forms) is
+    not a crate item, so an inner active glob does not shadow it and the path
+    keeps resolving through that submodule instead of stopping, although Rust
+    lets the glob's item answer first (as in limit 12).
 20. **Verification gaps**: bodiless trait method signatures
     (`function_signature_item`) and external `extern crate other as name;`
     declarations (crates other than `self`) have no compiled regression
