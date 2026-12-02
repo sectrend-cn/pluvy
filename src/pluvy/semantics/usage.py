@@ -28,7 +28,9 @@ class UsageRule:
             return ()
         index = context.require_index()
         evidence = context.require_usage()
-        return self.evaluate(index, evidence.unresolved, evidence.contract_reads)
+        return self.evaluate(
+            index, evidence.uncertain(index.syntax.interop_group()), evidence.contract_reads
+        )
 
     def evaluate(
         self,

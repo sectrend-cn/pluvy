@@ -822,6 +822,10 @@ class RustSemanticSyntax(SemanticNodes):
             return trait is not None and node_text(trait).rsplit("::", 1)[-1] == "Any"
         return child.type in _PATHS | {"type_identifier"} and self.dictionary(child, context)
 
+    def interop_group(self) -> str:
+        """Rust snapshots never import or read another language's declarations."""
+        return "rust"
+
     def package(self, context: TreeContext) -> str:
         """Rust modules never share lexical scope by directory; keep each file its own package."""
         return context.source.path

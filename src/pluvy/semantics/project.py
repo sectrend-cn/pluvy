@@ -18,10 +18,11 @@ class ProjectUsage:
     def __init__(self, indexes: tuple[SemanticIndex, ...]) -> None:
         self.indexes = indexes
         self.prepared = False
-        self.modules: dict[str, SemanticIndex] = {}
+        self.modules: dict[tuple[str, str], SemanticIndex] = {}
         for index in indexes:
+            group = index.syntax.interop_group()
             for name in index.syntax.module_names(index.context):
-                self.modules[name] = index
+                self.modules[(group, name)] = index
 
     def prepare(self) -> None:
         """Own project linking and reference refresh before rule evaluation."""
@@ -50,8 +51,13 @@ class ProjectUsage:
                 *(index.syntax.consumed_fields(index) for index in self.indexes),
             )
         )
-        unresolved = frozenset(name for index in self.indexes for name in index.unresolved_reads)
-        return UsageEvidence(unresolved, contract_reads)
+        unresolved: dict[str, set[str]] = {}
+        for index in self.indexes:
+            group = index.syntax.interop_group()
+            unresolved.setdefault(group, set()).update(index.unresolved_reads)
+        return UsageEvidence(
+            {group: frozenset(names) for group, names in unresolved.items()}, contract_reads
+        )
 
     def _parameter_property_reads(self) -> frozenset[int]:
         syntaxes = tuple(index.syntax.parameter_property_syntax() for index in self.indexes)
@@ -88,6 +94,8 @@ class ProjectUsage:
         for peer in self.indexes:
             if peer is index or posixpath.dirname(peer.context.source.path) != directory:
                 continue
+            if peer.syntax.interop_group() != index.syntax.interop_group():
+                continue
             if peer.syntax.package(peer.context) != package:
                 continue
             index.peer_symbols.update(peer.scopes[0].symbols)
@@ -96,4 +104,5 @@ class ProjectUsage:
             )
 
     def _module(self, index: SemanticIndex, entry: ImportedName) -> SemanticIndex | None:
-        return self.modules.get(index.syntax.import_target(entry, index.context))
+        target = index.syntax.import_target(entry, index.context)
+        return self.modules.get((index.syntax.interop_group(), target))

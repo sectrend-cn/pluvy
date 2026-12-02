@@ -191,6 +191,8 @@ class SemanticSyntax(BindingSyntax, UsageSyntax, BoundarySyntax, Protocol):
 
     def configured_import(self, entry: ImportedName, context: TreeContext) -> bool: ...
 
+    def interop_group(self) -> str: ...
+
     def for_session(self) -> "SemanticSyntax": ...
 
 
@@ -198,5 +200,9 @@ class SemanticSyntax(BindingSyntax, UsageSyntax, BoundarySyntax, Protocol):
 class UsageEvidence:
     """Project-wide read uncertainty and resolved override-family usage."""
 
-    unresolved: frozenset[str]
+    unresolved: dict[str, frozenset[str]]
     contract_reads: frozenset[int]
+
+    def uncertain(self, group: str) -> frozenset[str]:
+        """Return the unresolved member names only snapshots of one interop group wrote."""
+        return self.unresolved.get(group, frozenset())

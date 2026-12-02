@@ -512,6 +512,10 @@ class SemanticNodes(ABC):
         """Configured third-party specifiers match an import's module exactly."""
         return entry.module in context.policy.third_party_modules
 
+    def interop_group(self) -> str:
+        """Name the languages whose snapshots may import and read each other."""
+        return ""
+
     def for_session(self) -> Self:
         """Stateless grammar interpretation is shared by every analysis session."""
         return self

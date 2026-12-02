@@ -236,7 +236,11 @@ def _usage(
     return tuple(
         (finding.path, finding.rule, finding.message)
         for index in indexes
-        for finding in UsageRule().evaluate(index, evidence.unresolved, evidence.contract_reads)
+        for finding in UsageRule().evaluate(
+            index,
+            evidence.uncertain(index.syntax.interop_group()),
+            evidence.contract_reads,
+        )
     )
 
 
