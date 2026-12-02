@@ -53,8 +53,7 @@ declaration in the same file (picking the type declaration regardless of
 declaration order when the target module declares both a type and a value under
 one name, so a block-scoped `use crate::C as Key;` shadows an outer
 `type Key = B;` and attributes `Key` field reads to `C`, leaving `B`'s fields
-unread; annotations also resolve qualified paths such as `crate::T` by their
-final segment), and follow alias chains by resolving each hop's right-hand name in the
+unread), and follow alias chains by resolving each hop's right-hand name in the
 scope that declares that alias—with any type-namespace item (`struct`, `enum`,
 `trait`, `union`, `type`, `mod`) in a scope deciding that name (following a
 `type` alias or stopping at a non-alias item) and cycle detection tracking
@@ -71,12 +70,91 @@ at `mod m` instead of following an outer `type Key = B;`, a block-scoped
 alias declared inside a nested `mod` is not visible to outer annotations and
 does not replace them, associated types declared inside `impl` or `trait`
 bodies stay with their owner and do not join module-level bare type alias
-resolution, and `h: &Self` reads `P.size` and reports `Wrap.size` unread; known limit: checking
-whether an alias's final target type or a `Self`-wrapping outer type is declared
-in the same file still inspects
-the file syntactically rather than separating same-named types by module scope);
+resolution, and `h: &Self` reads `P.size` and reports `Wrap.size` unread);
 a bare `Self` in a trait is not resolved, and `pub` fields never read in the
 selected snapshots remain candidates, as in Go and Java.
+
+Qualified type paths and alias chains resolve in three ways—to a declaration
+confirmed in the same file, leaving the file (falling back to the final
+segment), or stopping inside the file—so a parameter annotation gives no type
+evidence, a result annotation still declares a value but gives no type evidence
+for member reads of the result, and a `let` annotation still passes its written
+bare name to the shared index (known limit). An explicitly absolute
+`use ::name::…` (including groups such as `use ::{name::m::T}`) leaves the
+file and falls back to its final segment unless the file's root declares
+`extern crate self as name;`, where it resolves from the crate root. Because
+the file cannot tell which namespace an external item occupies, an explicitly
+absolute external `use` of a first segment that an outer item list also binds
+(a declared `mod`, an `extern crate`, or a type-binding `use`) makes the type
+path stop instead of leaving the file, and so does an active glob anywhere
+along the same lookup, even without such an outer binding. A type parameter of
+an outer item does not count as an outer binding (known limit). An explicit
+`use` that binds a first segment only as a value, together with an active glob
+`use …::*;` anywhere along the same outward lookup, makes a type path stop,
+because the file never expands a glob; a glob alone keeps the lookup going. An
+active `extern crate self as name;` in any item list, blocks included, binds
+`name` to the crate root there, and a `use` that names an `extern crate` item
+imports a type: `extern crate self` stays at the crate root and any other crate
+leaves the file. An active glob in an inner item list may bind ahead of such a
+crate item, so a first segment an outer item list binds through `extern crate`,
+through a `use` of an `extern crate` item, or through an absolute alias of the
+file's own crate (`use ::own_name as a;`) stops when an inner item list along
+the lookup imports a glob. When a result annotation's alias chain stops inside
+the file, the function still declares a value (discarding the result still
+warns and a typed converter still counts) but its result gives no type
+evidence, so `make().v` and `let t = make(); t.v` are recorded as unresolved
+reads instead of reads of a same-named in-file type.
+
+Known limits: checking whether an alias's final target type or a
+`Self`-wrapping outer type is declared in the same file still inspects the file
+syntactically rather than separating same-named types by module scope; only an
+empty `cfg(any())` (an outer attribute, or an inner `#![cfg(any())]` that
+starts a module) marks an item as never enabled, while every other predicate,
+including `not(...)`, `all()` and features, is not evaluated and counts as
+enabled; each file is analysed as its own crate root, so
+`extern crate self as name;` in an out-of-line module file (`mod part;` →
+`part.rs`) makes the following start at that file's root instead of the real
+crate root: a bare `name::…` or `::name::…` path, and the imports
+`use ::name::local as binding;`, `use ::name::{local as binding};`,
+`use ::{name::local as binding};`, `use ::name as binding;`, a block-local
+`extern crate self as binding;`, and
+`extern crate self as own; use self::own as binding;`; a root
+`extern crate self as name;` makes `::name::…` and the root's own `name::…`
+start at the crate root, but a plain `name::…` written inside a nested module
+that does not declare it is treated as leaving the file, although Rust also
+finds it through the extern prelude; a `use` re-export in the middle or at the
+end of a qualified path is not followed (a type path stops there); glob imports
+are never expanded or followed (a glob alone binds no type first segment,
+together with a value-only explicit import of the same name along the lookup it
+makes the path stop, and an inner glob makes an outer crate-item binding stop);
+a relative `use` is classified, not resolved (when rooted at an inline `mod`
+visible at the `use`, it stops; when rooted at any other name, including one
+that another `use` brought in, it is treated as leaving the file and falls back
+to its final segment); an alias written inside a generic wrapper or a tuple
+(`Box<Alias>`, `(&Alias, i32)`) is not followed, so the shared index binds the
+bare inner name to a same-named type anywhere in the file; when the alias chain
+of a `let` annotation stops, the written bare name still goes to the shared
+index, which can bind it to a same-named type elsewhere in the file (result
+annotations no longer do); an inner active glob does not shadow an outer
+declared `mod`, keyword-rooted `use` (`use crate::b as a;`) or whole-root alias
+(`use crate as a;`) of the same name (the path keeps resolving through the
+outer binding, although Rust lets the glob's item answer first); a disabled
+`use` still enters the shared import and alias tables
+(`#[cfg(any())] use crate::m::T as Who;`), and in the same module a disabled
+bare `type` alias written after a live alias of the same name replaces it, so a
+qualified terminal that skipped a disabled `type` can be answered by that alias
+again; the shared index still builds class and import symbols for `cfg(any())`
+items, and a disabled struct pattern still counts the fields it names as read;
+member reads through a tuple-pattern parameter, or through a parameter that
+shadows a same-named external `fn` import, are attributed by bare name and can
+bind to a same-named in-file type, so the real owner's field is reported
+unread, and an explicitly absolute external `use` whose first segment matches
+an outer item's type parameter keeps the external reading, although Rust
+resolves the path to the type parameter when the imported item is not a module;
+and a trait method signature without a body (`function_signature_item`), and an
+associated `type` inside an `impl` or `trait` body, do not see the method's or
+the enclosing item's type parameters, so their first segment is looked up as a
+module name in the enclosing item lists.
 
 ## Configuration
 

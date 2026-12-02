@@ -268,8 +268,9 @@ between languages. Formatting/line length remain language-tool checks.
 
 Third-party classification uses exact import specifiers in `third_party_modules`;
 adapters may extend a configured crate root to sub-items imported from that
-external crate (Rust), while keyword roots (`crate`, `self`, `super`, including
-whole-root aliases such as `use crate as api;` or `use super as api;`) stay
+external crate (Rust), while keyword roots (`crate`, `self`, `super`)—including
+whole-root aliases such as `use crate as api;` or `use crate::{self as api};`
+(Rust allows a whole-root alias only for `crate`)—stay
 internal.
 See [Boundaries, usage and serialization](serialization-boundaries.md#third-party-boundaries-and-usage)
 for directional examples and semantic resolution limits.

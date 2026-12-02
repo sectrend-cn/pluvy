@@ -118,6 +118,16 @@ private functions and methods declared directly at file level or inside inline
 function bodies remain candidates; cross-file `use crate::...` or `super::...`
 references do not link across separate snapshots. Methods whose only call sites
 appear inside macro bodies are recorded as uncertain rather than resolved.
+A path or `use` written under a `#[cfg(any())]` item is removed with it: it
+neither reaches the declaration it names nor keeps a same-named live
+declaration reachable, so
+`#[cfg(any())] mod off { fn go() { crate::live::work(); } }` and
+`#[cfg(any())] use crate::v as a;` no longer keep `work` or `v` alive. A
+keyword-rooted path whose container the file confirms but whose final segment
+it does not, such as a re-export, keeps only that container's same-named
+declarations reachable
+(`mod b { pub use crate::a::Both as k; } fn k() -> i32 { 17 } pub fn f() { use crate::b::k as m; m(); }`
+reports the root `fn k` unused, as rustc does).
 Known limits: when a function shares the same scope and name with a type-only
 `use` alias, `mod`, braced `struct`, `enum`, `trait`, `union` or `extern crate`,
 bare-call attribution depends on declaration order (for example,
@@ -131,9 +141,25 @@ body, still participates in bare value lookup against a module-level `fn` (so
 `fn k() -> i32 { 1 } pub fn f() { enum k { A } k(); }` reports
 `unused.function` on `k` instead of `unused.return` at the call, and
 `fn h() -> i32 { 1 } struct S; impl S { const h: i32 = 1; fn m(&self) { let _ = h; } } pub fn f() { S.m(); }`
-reports `unused.function` on `h`); and re-exports chained through an inline
-`mod` (`mod b { pub use crate::a::Both as k; }` followed by
-`use crate::b::k as m; m();`) are not followed.
+reports `unused.function` on `h`); only an empty `cfg(any())` (an outer
+attribute, or an inner `#![cfg(any())]` that starts a module) marks an item as
+never enabled, while every other predicate, including `not(...)`, `all()` and
+features, is not evaluated and counts as enabled; a `use` re-export in the
+middle or at the end of a qualified path is not followed, so a value path keeps
+only the confirmed container's same-named declarations reachable; the file
+never follows a glob of that container, so the same holds when the container
+imports a glob that brings the name in from elsewhere (directly as
+`use super::*;`, through a chain of globs, through a re-export inside the
+glob's target, or through an external or alias-rooted glob), and the function
+the glob actually reaches can be reported unused although it is called
+(`fn run_task(){} mod portal{use super::*; pub fn go(){self::run_task()}} pub fn entry(){portal::go()}`
+reports the root `run_task`, which rustc does not); a function that is really
+dead behind such a glob is still reported; a keyword-rooted grouped alias such
+as `use crate::portal::{run_task as k}; k()` still reports a same-named root
+function the container's glob would re-export; and the shared index still
+builds class and import symbols for `cfg(any())` items (a disabled `use` such
+as `#[cfg(any())] use crate::m::T as Who;` still enters the shared import
+table).
 
 ## Configuration
 

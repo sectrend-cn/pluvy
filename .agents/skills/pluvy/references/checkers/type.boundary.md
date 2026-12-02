@@ -57,9 +57,10 @@ sub-item imports from that external crate (including single items
 `use vendor_api::Client as Api;`, deep paths `use vendor_api::a::b::Client;`,
 and `use ::vendor_api::Client;` even when a same-named local `mod` exists);
 multiple crate-root entries do not interfere with one another regardless of
-configuration order. Relative imports from a local `mod`, keyword roots (both sub-item imports such
-as `use crate::m::Client;` and whole-root aliases such as `use crate as api;`
-or `use super as api;` when `crate`, `self` or `super` is configured), sibling
+configuration order. Relative imports from a local `mod`, keyword roots
+(sub-item imports such as `use crate::m::Client;` or `use super::m::Client;`,
+and the whole-root alias `use crate as api;`, when `crate`, `self` or `super`
+is configured), sibling
 crates (`use vendor_api_ext::Client;`) and wildcard imports (`use vendor_api::*;`)
 are not classified; Python, Go, Java, JavaScript, TypeScript and TSX retain
 exact import matching (configuring a package root such as `vendor` does not

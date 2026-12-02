@@ -53,7 +53,9 @@ turbofish method calls such as `|| p.n()` and `|| p.n::<i32>()`), unannotated or
 unresolved callees (such as `let f = || { helper() }; f();` when `helper` has
 no return annotation, whereas `fn helper() -> i32` warns), cross-file or
 imported callees, and calls inside macro bodies are not treated as value
-expressions.
+expressions. Known limit: a result written through a unit alias
+(`type U = (); fn act() -> U`) is read as returning a value, so discarding
+`act()` reports `unused.return`.
 
 ## Configuration
 

@@ -71,8 +71,7 @@ innermost inline `mod` boundary (an inline `mod` neither exports its aliases to
 outer annotations nor inherits parent-module names), also include in-file `use`
 names whose target resolves to a type declaration in the same file (so a
 block-scoped `use crate::C as Key;` shadows an outer `type Key = B;` and
-attributes field reads to `C`; annotations also resolve qualified paths such as
-`crate::T` by their final segment), and follow alias chains by
+attributes field reads to `C`), and follow alias chains by
 resolving each hop's right-hand name in the scope that declares that alias—with
 any type-namespace item (`struct`, `enum`, `trait`, `union`, `type`, `mod`) in
 a scope deciding that name (following an alias or stopping at a non-alias item)
@@ -85,7 +84,36 @@ shadows an outer `type Key = B;`, an alias declared inside a nested `mod` does
 not apply to outer annotations, a block-scoped `type X = Y;` still reaches `S`
 through outer `type Y = X; type X = S;`, and associated types inside
 `impl`/`trait` bodies stay with their owner rather than joining module-level
-bare type names), binds pattern introducers (`let`, `for`, `while`, `loop`,
+bare type names; qualified type paths and alias chains resolve in three ways—to
+a declaration confirmed in the same file, leaving the file (falling back to the
+final segment), or stopping inside the file—so a parameter annotation gives no
+type evidence, a result annotation still declares a value but gives no type
+evidence for member reads of the result, and a `let` annotation still passes
+its written bare name to the shared index (known limit). An explicitly absolute
+`use ::name::…` (including groups such as `use ::{name::m::T}`) leaves the
+file and falls back to its final segment unless the file's root declares
+`extern crate self as name;`, where it resolves from the crate root. Because
+the file cannot tell which namespace an external item occupies, an explicitly
+absolute external `use` of a first segment that an outer item list also binds
+(a declared `mod`, an `extern crate`, or a type-binding `use`) makes the type
+path stop instead of leaving the file, and so does an active glob anywhere
+along the same lookup, even without such an outer binding. A type parameter of
+an outer item does not count as an outer binding (known limit). An explicit
+`use` that binds a first segment only as a value, together with an active glob
+`use …::*;` anywhere along the same outward lookup, makes a type path stop,
+because the file never expands a glob; a glob alone keeps the lookup going. An
+active `extern crate self as name;` in any item list, blocks included, binds
+`name` to the crate root there, and a `use` that names an `extern crate` item
+imports a type: `extern crate self` stays at the crate root and any other crate
+leaves the file. An active glob in an inner item list may bind ahead of such a
+crate item, so a first segment an outer item list binds through `extern crate`,
+through a `use` of an `extern crate` item, or through an absolute alias of the
+file's own crate (`use ::own_name as a;`) stops when an inner item list along
+the lookup imports a glob. When a result annotation's alias chain stops inside
+the file, the function still declares a value (discarding the result still
+warns and a typed converter still counts) but its result gives no type
+evidence, so `make().v` and `let t = make(); t.v` are recorded as unresolved
+reads instead of reads of a same-named in-file type), binds pattern introducers (`let`, `for`, `while`, `loop`,
 `if let`, `match` arms, closures) as lexical declarations (same-scope `let`,
 `if let`, `while let`, `let`-`else`, `let` chains with binding leaves, and
 `match` arms whose guard contains a `let` condition open sequential scope
@@ -142,7 +170,16 @@ collisions in the shared index remain subject to the single-slot limit below),
 `use path::{self as k}` (and `use path::{self}`) imports only the parent item in
 the type/module namespace without binding a value, and intermediate path segments
 descend only through `mod` items (so a preceding same-named `fn` does not block
-resolution); in lexical
+resolution). A path or `use` written under a `#[cfg(any())]` item is removed
+with it: it neither reaches the declaration it names nor keeps a same-named
+live declaration reachable, so
+`#[cfg(any())] mod off { fn go() { crate::live::work(); } }` and
+`#[cfg(any())] use crate::v as a;` no longer keep `work` or `v` alive. A
+keyword-rooted path whose container the file confirms but whose final segment
+it does not, such as a re-export, keeps only that container's same-named
+declarations reachable
+(`mod b { pub use crate::a::Both as k; } fn k() -> i32 { 17 } pub fn f() { use crate::b::k as m; m(); }`
+reports the root `fn k` unused, as rustc does). In lexical
 binding lookup (`_visible_binding`), value bindings compete innermost scope
 first and stop at the innermost `mod` boundary (non-alias bare calls still
 resolve across `mod` through the shared index), with any `let` visible at the
@@ -206,7 +243,7 @@ outside `lib.rs`, while `implicit_use()` exempts `_`-prefixed names, matching
 rustc's own dead-code conventions. Rust registers no failure-flow rule because it
 has no exception handlers.
 
-Shared semantic analysis exposes six narrow adapter hooks with safe defaults on
+Shared semantic analysis exposes seven narrow adapter hooks with safe defaults on
 `SemanticNodes` so existing languages retain unchanged behavior:
 `BindingSyntax.sequential_scope(node)` defaults to `False` (when `True`, a
 declaration, `let` condition/chain with binding leaves, or `match_pattern`
@@ -227,22 +264,39 @@ an alias—and for `use` imports whose in-file target is
 type-only, so `SemanticIndex.lookup(name, scope, value=True)` skips them for
 value references while type references and path roots via `in_annotation` still
 resolve, with
-`tests/test_value_binding_names.py` guarding unchanged behavior across all six
-languages);
+`tests/test_value_binding_names.py` guarding unchanged behavior across the six
+other languages);
 `SemanticSyntax.configured_import(entry, context)` defaults to exact module
 matching (`entry.module in context.policy.third_party_modules`), letting Rust
 keep keyword roots (`crate`, `self`, `super`, including whole-root aliases)
 internal while extending a configured external crate root to its imported
-sub-items; and `SemanticSyntax.for_session()` defaults to returning `self` for
+sub-items; `SemanticSyntax.for_session()` defaults to returning `self` for
 stateless adapters while letting stateful adapters keep per-snapshot caches
 inside the active `AnalysisSession`, cached by composed adapter instance
-identity.
+identity; and `BindingSyntax.result_type(node, declared)` separates a function's
+declared result from its type evidence.
+
+`BindingSyntax.result_type(node, declared)` defaults to returning `declared`
+itself. A function's `Symbol.annotation`/`annotation_text` keep the result it
+declares, which the result contracts (`has_result`, `call_result`,
+`concrete_result`, the typed-converter reading in boundary evidence, and
+`unused.return`) read as proof that a call yields a value;
+`Symbol.result_type` is the evidence the index derives the function's
+`type_name` and `class_scope` from, and `Symbol.type_evidence()` returns it for
+a function and `annotation` for every other declaration. The index calls the
+hook only when a result is declared, so an undeclared result never has type
+evidence. Rust returns `None` when the result's alias chain stops inside the
+file, so a member read of that result stays unresolved instead of binding to a
+same-named in-file type, while the discarded-result warning and the
+typed-converter reading stay unchanged; `tests/test_result_type_evidence.py`
+guards unchanged behavior across the six other languages.
 
 ### Rust name-resolution known limits
 
-Three known Rust name-resolution limits share the same underlying index
-constraints (each is documented as a user-visible limit on the affected checker
-pages):
+Twenty known Rust name-resolution limits, scope boundaries and verification
+gaps apply (the first three share the same underlying `SemanticIndex`
+constraints, and user-visible entries are also documented on the affected
+checker pages):
 
 1. **Raw identifiers**: the shared `SemanticIndex` keys declarations and
    references by source spelling without stripping `r#`, so `r#p` and `p` do
@@ -266,11 +320,122 @@ pages):
    remain bound with `binds_value=True` in the shared index and still
    participate in bare value lookups (including bare `fn` calls and format
    captures).
+4. **Conditional compilation (`cfg`)**: only an empty `cfg(any())` (an outer
+   attribute, or an inner `#![cfg(any())]` that starts a module) marks an item
+   as never enabled; every other predicate, including `not(...)`, `all()` and
+   features, is not evaluated, and the item counts as enabled.
+5. **Out-of-line module files as crate roots**: each file is analysed as its
+   own crate root, so `extern crate self as name;` in an out-of-line module
+   file (`mod part;` → `part.rs`) makes the following start at that file's root
+   instead of the real crate root: a bare `name::…` or `::name::…` path, and
+   the imports `use ::name::local as binding;`,
+   `use ::name::{local as binding};`, `use ::{name::local as binding};`,
+   `use ::name as binding;`, a block-local `extern crate self as binding;`, and
+   `extern crate self as own; use self::own as binding;`.
+6. **Nested `extern crate self` prelude lookup**: a root
+   `extern crate self as name;` makes `::name::…` and the root's own `name::…`
+   start at the crate root, but a plain `name::…` written inside a nested
+   module that does not declare it is treated as leaving the file, although
+   Rust also finds it through the extern prelude.
+7. **Re-exports in qualified paths**: a `use` re-export in the middle or at the
+   end of a qualified path is not followed: a type path stops there, and a
+   value path keeps only the confirmed container's same-named declarations
+   reachable.
+8. **Glob imports**: glob imports are never expanded or followed: a glob alone
+   binds no type first segment; together with a value-only explicit import of
+   the same name along the lookup it makes the path stop; an inner glob makes
+   an outer crate-item binding stop; and a value path whose confirmed container
+   imports a glob still keeps only that container's same-named declarations
+   reachable, so the function the glob actually reaches can be reported unused
+   although it is called. Representative shapes include:
+   `fn run_task(){} mod portal{use super::*; pub fn go(){self::run_task()}} pub fn entry(){portal::go()}`;
+   `fn run_task(){} mod portal{pub(super) use super::*;} pub fn entry(){crate::portal::run_task()}`;
+   `mod area{fn run_task(){} pub mod portal{use super::*; pub fn go(){self::run_task()}}} pub fn entry(){area::portal::go()}`;
+   `fn run_task(){} mod portal{pub(super) use super::*;} mod second{pub fn go(){super::portal::run_task()}} pub fn entry(){second::go()}`;
+   `fn k() -> i32 { 1 } mod b { pub use super::*; } pub fn f() -> i32 { crate::b::k() }`;
+   the same with `pub(crate) use super::*;` reached through
+   `use crate::b::k as m; m()`, through a sibling module's `super::b::k()`,
+   from a nested module's `self::b::k()`, or beside a second, really dead
+   `fn j` that is still reported; a glob chain or a re-export inside the glob's
+   target
+   (`mod mid { use super::*; pub(super) mod portal { use super::*; use live::*; mod live { fn run_task() {} } pub fn go() { self::run_task() } } }`);
+   a glob rooted at a `use` alias or an `extern crate self` name; an external
+   glob beside an in-file `use crate::*` chain; and an explicit type-only
+   import of the name beside the glob. A function that is really dead behind
+   such a glob is still reported (and when the only caller itself is dead, as
+   in
+   `fn run_task(){} mod portal{pub(super) use super::*;} mod second{pub fn go(){super::portal::run_task()}}`,
+   reporting the root `run_task` matches rustc while `pub fn go` is not a
+   candidate).
+9. **Relative `use` classification**: a relative `use` is classified, not
+   resolved: when rooted at an inline `mod` visible at the `use`, it stops;
+   when rooted at any other name, including one that another `use` brought in,
+   it is treated as leaving the file and falls back to its final segment.
+10. **Aliases inside generic wrappers or tuples**: an alias written inside a
+    generic wrapper or a tuple (`Box<Alias>`, `(&Alias, i32)`) is not followed;
+    the shared index binds the bare inner name to a same-named type anywhere in
+    the file.
+11. **Stopped `let` annotations**: when the alias chain of a `let` annotation
+    stops, the written bare name still goes to the shared index, which can bind
+    it to a same-named type elsewhere in the file (result annotations no longer
+    do).
+12. **Inner glob vs. outer non-crate bindings**: an inner active glob does not
+    shadow an outer declared `mod`, keyword-rooted `use`
+    (`use crate::b as a;`) or whole-root alias (`use crate as a;`) of the same
+    name: the path keeps resolving through the outer binding, although Rust
+    lets the glob's item answer first.
+13. **Disabled `use` and bare `type` aliases**: a disabled `use` still enters
+    the shared import and alias tables (`#[cfg(any())] use crate::m::T as Who;`),
+    and in the same module a disabled bare `type` alias written after a live
+    alias of the same name replaces it; so a qualified terminal that skipped a
+    disabled `type` can be answered by that alias again.
+14. **Disabled `cfg(any())` symbols and struct patterns**: the shared index
+    still builds class and import symbols for `cfg(any())` items (the
+    `binds_value` family of limit 3), and a disabled struct pattern still
+    counts the fields it names as read.
+15. **Unit-type aliases in results**: a result written through a unit alias
+    (`type U = (); fn act() -> U`) is read as returning a value, so discarding
+    `act()` reports `unused.return`.
+16. **Tuple-pattern parameters, parameter shadowing and outer type parameters**:
+    member reads through a tuple-pattern parameter, or through a parameter that
+    shadows a same-named external `fn` import, are attributed by bare name and
+    can bind to a same-named in-file type, so the real owner's field is
+    reported unread. An explicitly absolute external `use` whose first segment
+    matches an outer item's type parameter keeps the external reading, although
+    Rust resolves the path to the type parameter when the imported item is not
+    a module.
+17. **Grouped keyword-rooted alias into a glob container**: a keyword-rooted
+    grouped alias such as `use crate::portal::{run_task as k}; k()` still
+    reports a same-named root function the container's glob would re-export
+    (pre-existing).
+18. **Bodiless trait signatures and associated `type` items**: a trait method
+    signature without a body (`function_signature_item`), and an associated
+    `type` inside an `impl` or `trait` body, do not see the method's or the
+    enclosing item's type parameters; their first segment is looked up as a
+    module name in the enclosing item lists.
+19. **Outer-binding scope boundaries (existing behavior)**: when an outer item
+    list binds a first segment through another explicitly absolute import or a
+    direct `type` alias, an inner explicitly absolute external `use` does not
+    enter the outer-binding competition branch and keeps its external fallback;
+    likewise, an absolute import of a submodule of the file's own crate
+    (`use ::home::original as a;` and its grouped forms) retains its existing
+    behavior.
+20. **Verification gaps**: bodiless trait method signatures
+    (`function_signature_item`) and external `extern crate other as name;`
+    declarations (crates other than `self`) have no compiled regression
+    fixtures; 183 Go files under `moejs@v0.1.0/engine` in the fixed corpus were
+    not indexed due to the recursion limit; and the absolute-external
+    competition and crate-item glob refinements produce no observable diff on
+    the 1,620-file Rust corpus, so their effectiveness is proven by regression
+    fixtures.
 
 Addressing these limits cleanly requires narrow adapter hooks (normalizing raw
 identifiers and returning `binds_value=False` for block-local type-only items
 and associated `const`) and splitting `Scope.symbols` by value/type namespace
-for same-scope collisions and path-root resolution.
+for same-scope collisions and path-root resolution. Result annotations already
+separate the declared result from its type evidence
+(`BindingSyntax.result_type`); `let` annotations still need an alias-aware
+hook.
 
 ## Shared alias and output analysis
 
