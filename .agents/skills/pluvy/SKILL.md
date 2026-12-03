@@ -79,6 +79,11 @@ root.
    not a `--base` run alone, and have the policy change reviewed.
 3. Unrelated dirty changes that predate the task are swept into `--base HEAD`
    runs: list them truthfully; do not filter them silently.
+4. When a repository contains mixed-language directories (for example Rust
+   alongside Python, Go, Java or JavaScript/TypeScript files), run and accept
+   the gate on the mixed-language directory in one session rather than testing
+   each language in isolation, so cross-language isolation and selection match
+   real runs.
 
 ## Report format
 
@@ -123,6 +128,13 @@ evidence and applies the policy. What it does not do:
 - JavaScript and JSX carry no type annotations: type safety needs a configured
   type-aware checker, while usage, boundary and encoding analysis still run on
   those files.
+- Rust analysis is single-file only: it resolves `crate::`, `self::` and
+  `super::` paths only through inline `mod` declarations in the same file, does
+  not evaluate `#[cfg(...)]` predicates or follow type aliases or cross-file
+  modules, and treats unknown keyword-rooted paths and unconfirmed type
+  annotations conservatively (not reporting rather than guessing). Rust uses
+  its own interop group so its unresolved member reads and module names do not
+  affect the six other built-in analyzers in mixed-language directories.
 - A passing syntax gate does not certify compliance with every policy rule.
 
 Seven analyzers cover six languages (including JSX and TSX syntax):

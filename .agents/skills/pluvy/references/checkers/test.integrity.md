@@ -67,7 +67,12 @@ path ending in `::test` (such as `#[tokio::test]`) or a single-level `cfg_attr`
 applying one (such as `#[cfg_attr(test, tokio::test)]`; nested `cfg_attr`
 attributes are not expanded recursively), and `#[should_panic]` counts as the
 test's assertion. The `assert!`, `assert_eq!`, `assert_ne!`, `debug_assert!`,
-`debug_assert_eq!` and `debug_assert_ne!` macros are recognized assertions.
+`debug_assert_eq!` and `debug_assert_ne!` macros are recognized assertions,
+matched by final path segment (so `std::` and `core::` prefixes such as
+`std::assert_eq!(1, 1)` match the same as bare names; locally redefined macros
+with those names are not distinguished). The print family (`println!`, `print!`,
+`eprintln!`, `eprint!`, `dbg!`) is likewise matched by final path segment (so
+`std::eprintln!` counts as a print call rather than an unrecognized helper).
 Tautology detection covers `assert!(true)`, `debug_assert!(true)`, mirrored
 operands of `assert_eq!` and `debug_assert_eq!`, and `assert!` / `debug_assert!`
 when the first argument (after stripping outer parentheses) has `==` as its
@@ -86,7 +91,12 @@ Control-flow and abort statements for the conservative missing-assertion check
 are `if`, `while`, `loop`, `for`, `match`, `return`, `break`, `continue` and the
 `?` operator. Because the default `paths` match `tests/*` and `*/tests/*` rather
 than `src/*`, inline `#[cfg(test)] mod tests` modules in source files are not
-checked unless `paths` is configured to include them.
+checked unless `paths` is configured to include them. In changed modes
+(`--base` / `--staged`), editing a test inside an inline `mod` selects only
+that test, editing the `mod` header selects the whole module, and adding or
+editing only an outer attribute line (such as `#[test]`) above an existing
+function does not select that function (use `--all` or edit the function
+itself).
 
 ## Configuration
 

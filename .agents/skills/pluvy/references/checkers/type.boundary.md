@@ -39,13 +39,19 @@ aliases such as `use serde_json::Value as Json`, `use serde_json as sj; sj::Valu
 leading `::serde_json::Value` or commented `serde_json /*a*/ :: Value`) receives
 the dictionary-carrier exception when every read supplies an argument to a
 configured library, whereas a `Value` or `Json` returned from a configured
-library (for example `Client::fetch::<Json>()`) or received as a callback
-parameter still requires typed ingress conversion and reports both
-`type.boundary` and `type.broad` if left unconverted. When a local
+library (for example `Client::fetch::<Json>()`) still requires typed ingress
+conversion and reports both `type.boundary` and `type.broad` if left
+unconverted. For a callback parameter, a plain `use serde_json::Value;`
+annotation (`|value: Value|`) reports both `type.boundary` and `type.broad` if
+left unconverted, whereas qualified paths (`serde_json::Value`,
+`::serde_json::Value`, `sj::Value`) and `use … as` renames (`Json`) carry no
+parameter type evidence under Rust's unconfirmed-annotation guard and therefore
+do not report `type.boundary` (although `type.broad` still reports every
+spelling). When a local
 `mod serde_json` shadows the external crate in the enclosing module, the local
 `serde_json::Value` (and its local alias `sj::Value`) is a concrete local type
-rather than a dictionary carrier, so using it as a third-party callback
-parameter or in `Client::fetch::<serde_json::Value>()` does not report
+rather than a dictionary carrier, so using it in
+`Client::fetch::<serde_json::Value>()` does not report
 `type.boundary` (nor `type.broad`), whereas an external `sj::Value` (or
 `::serde_json::Value`) still reports both. In `third_party_modules`,
 configuring a crate root (`"vendor_api"`) binds per qualifying use site and

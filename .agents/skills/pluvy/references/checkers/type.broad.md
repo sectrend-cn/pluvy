@@ -110,10 +110,8 @@ resolves to the enclosing binding and reports `type.broad`, while captures still
 require single assignment so a reassigned binding stays reported and share the
 all-reads-to-output rule so `format!("{payload}"); println!("{}", payload);`
 still reports; an explicit named argument in a standard format macro (`println!`, `print!`,
-`eprintln!`, `eprint!`, `format!` or `format_args!`, or a two-segment `std::`,
-`core::` or `alloc::` path to one of them—including leading `::` and ignoring
-whitespace between segments—when a bare name is not shadowed by a same-named
-`macro_rules!` in textual scope at the call site) overrides a same-named inline
+`eprintln!`, `eprint!`, `format!` or `format_args!`, matched solely by final
+path segment) overrides a same-named inline
 placeholder (with raw-identifier
 labels `r#name` compared as `name`) so
 `format!("{p}", p = 1); println!("{}", p);`,
@@ -153,13 +151,8 @@ unapproved calls (`println!("{msg}", msg = p.unwrap(1))`,
 (kept distinct from parenthesized values by their top-level comma, including
 `println!("{msg:?}", msg = (p,))` and `println!("{:?}", &(p,).0)`) and arrays
 `[p]` are opaque and report `type.broad`, printing only a derived value does
-not exempt the carrier, and a bare standard macro is shadowed only when a
-same-named `macro_rules!` is in textual scope at the call site—from its
-definition to the end of its enclosing module or block, including later inline
-submodules, or exported from a preceding `#[macro_use] mod` (recursively for
-nested `#[macro_use]` modules), whereas a `macro_rules!` written after the call
-does not shadow it and a two-segment `std::`/`core::`/`alloc::` path (including
-leading `::`) always keeps standard macro identity), `std::io::stdout()`/`stderr()` (optionally `.lock()`,
+not exempt the carrier, and format/print macros are recognized solely by final
+path segment without modeling local `macro_rules!` shadowing), `std::io::stdout()`/`stderr()` (optionally `.lock()`,
 parenthesized/borrowed as `(&mut std::io::stdout()).write_all(...)`, or held in
 a single-assignment local) `write_all`/`write` payload `0`,
 `std::io::Write::write_all`/`write` when argument `0` (after unwrapping
@@ -206,9 +199,11 @@ format captures (so `{ struct p { _x: u8 } println!("{p}"); }` reports
 `type.broad`); an inline format capture inside a closure is not attributed to an
 outer encoded binding (so
 `let p = serde_json::to_string(&1).unwrap(); let _ = || println!("{p}");`
-reports `type.broad`); and macro path imports (`use crate::custom as println;`)
-and a local `mod std` shadowing `std::println!` are not modeled and are still
-treated as standard print or format macros.
+reports `type.broad`); local `macro_rules!` redefinitions, macro path
+imports (`use crate::custom as println;`) and local `mod std` shadowing of
+`std::println!` are not modeled (format and print macros are matched solely by
+final path segment); and parenthesized callables or value alias chains longer
+than 64 steps yield no resolved path spelling.
 
 ## Configuration
 

@@ -69,23 +69,38 @@ initializer or iterable or in the `else` branch of a `let` chain does not
 `match x { Some(x) => x, None => 0 }`, `for x in x`, `while let Some(x) = x`,
 `if let Some(x) = x && let Some(y) = y` where each `let` evaluates its value
 where earlier chain bindings are visible and its own binding is not yet visible,
-and `if let Some(x) = d && let Some(y) = e { y } else { x }`). Trait
-implementations do not share
+and `if let Some(x) = d && let Some(y) = e { y } else { x }`). Trait implementations do not share
 parameter-read evidence across `impl` blocks: each `impl` is checked
 independently, matching rustc's `unused_variables` behavior. Explicit argument
-reads inside macro bodies (`println!("{}", value)`) count, whereas a parameter
-referenced only through an inline format capture (`println!("{value}")`) or as
-an explicit label in a standard format macro (`println!("{msg}", msg = 1)` for
-bare names not shadowed by a same-named `macro_rules!` in textual scope at the
-call site—including definitions from a preceding `#[macro_use] mod`, but not
-definitions written after the call—and always for two-segment `std::`, `core::`
-or `alloc::` paths such as `std::println!`) may still be reported as unused (in
-custom macros, `take!(p = 1)` is an ordinary read rather than a format label); a method called only inside a macro (`p.len()` in
-`println!`) leaves the receiver read resolved but records the member as
-uncertain rather than resolved. Known limits: declarations and references match
-by source spelling, so raw identifiers such as `r#p` do not match `p` (for
-example, `pub fn go(r#p: String) { println!("{}", p); }` reports
-`unused.parameter` on `r#p`).
+reads inside macro bodies (`println!("{}", value)`) and inline format captures
+(`{value}`) inside string literals of any macro invocation (`println!("{value}")`,
+`write!`, `panic!`, `todo!`, `log::info!`, custom macros) count as reads of the
+visible value binding `value` at the call site. Even when the same call also
+passes an explicit `name = …` named argument, `{name}` still counts as a read,
+so an actually unused `p` in `println!("{p}", p = 7)` is not reported
+(under-reporting). Format macros (`println!`, `print!`, `eprintln!`, `eprint!`,
+`format!`, `format_args!`) are recognized solely by final path segment without
+distinguishing locally redefined macros of the same name: their explicit
+`name = …` argument name is not counted as a read (so
+`println!("{}", msg = p)` still reports an unread parameter `msg`, and a local
+user-defined `println!` called as `println!("{}", p = 7)` without `{p}` in the
+format string can still report `unused.parameter` even if the macro body reads
+`$v`); in macros whose final path segment is not one of those format names
+(such as `take!(p = 1)`), `p` counts as an ordinary read. Macro names
+(`work!()`) match macros only and loop labels (`'outer: loop`) are not value
+reads, so neither counts as reading a same-named parameter. A method called
+only inside a macro (`p.len()` in `println!`) leaves the receiver read resolved
+and records the member as uncertain within Rust files only.
+
+Known limits: declarations and references match by source spelling, so raw
+identifiers such as `r#p` do not match `p` (for example,
+`pub fn go(r#p: String) { println!("{}", p); }` reports `unused.parameter` on
+`r#p`); `#[cfg(...)]` and `#[cfg_attr(...)]` predicates are not evaluated; and
+in changed modes (`--base` / `--staged`), editing an item inside an `impl`,
+`trait` or inline `mod` body selects only that item, editing the block header
+selects the whole block, and adding or editing only an outer attribute line
+above a function does not select the function (use `--all` or edit the function
+itself).
 
 ## Configuration
 

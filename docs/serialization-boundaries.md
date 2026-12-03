@@ -147,9 +147,10 @@ dispatch through generic bounds, `Deref` chains beyond `Box`/`Rc`/`Arc`/`Cow`
 annotations, cross-file `use crate::...` or `super::...` module linking,
 macro-generated code and encoder calls written inside macro bodies are not
 resolved; member tokens after `.` or `::` inside macro bodies are treated as
-unresolved reads, trait `impl` blocks do not share parameter-read evidence across
-implementations, and `#[derive]` items (including `#[cfg_attr(..., derive(...))]`)
-and struct patterns count as field reads. In `third_party_modules`, configuring a
+unresolved reads within Rust files only, trait `impl` blocks do not share
+parameter-read evidence across implementations, and `#[derive]` items (including
+single-level `#[cfg_attr(..., derive(...))]`), `PhantomData` fields and struct
+patterns count as field reads. In `third_party_modules`, configuring a
 crate root (such as `vendor_api`) binds per qualifying use site and classifies
 direct crate-qualified paths anywhere in the file (`vendor_api::Client::fetch()`
 or `::vendor_api::Client::fetch()`), crate-root aliases
@@ -356,10 +357,8 @@ consume(body); // reported by type.broad
   and reports `type.broad`, while captures require single assignment and share
   the all-reads-to-output rule so `format!("{payload}"); println!("{}", payload);`
   still reports; an explicit named argument in a standard format macro
-  (`println!`, `print!`, `eprintln!`, `eprint!`, `format!` or `format_args!`, or
-  a two-segment `std::`, `core::` or `alloc::` path to one of them—including
-  leading `::` and ignoring whitespace between segments—when a bare name is not
-  shadowed by a same-named `macro_rules!` in textual scope at the call site)
+  (`println!`, `print!`, `eprintln!`, `eprint!`, `format!` or `format_args!`,
+  matched solely by final path segment)
   overrides a same-named inline
   placeholder (with raw-identifier labels `r#name` compared as `name`) so
   `format!("{p}", p = 1); println!("{}", p);`,
@@ -399,14 +398,9 @@ consume(body); // reported by type.broad
   `println!("{msg:?}", msg = p..)`), trailing-comma single-element tuples `(p,)`
   (kept distinct from parenthesized values by their top-level comma, including
   `println!("{msg:?}", msg = (p,))` and `println!("{:?}", &(p,).0)`) and arrays
-  `[p]` are opaque and report `type.broad`, and a bare standard macro is
-  shadowed only when a same-named `macro_rules!` is in textual scope at the call
-  site—from its definition to the end of its enclosing module or block,
-  including later inline submodules, or exported from a preceding
-  `#[macro_use] mod` (recursively for nested `#[macro_use]` modules), whereas a
-  `macro_rules!` written after the call does not shadow it and a two-segment
-  `std::`/`core::`/`alloc::` path (including leading `::`) always keeps standard
-  macro identity); `std::io::stdout()` /
+  `[p]` are opaque and report `type.broad`, and format/print macros are
+  recognized solely by final path segment without modeling local `macro_rules!`
+  shadowing); `std::io::stdout()` /
   `std::io::stderr()` (optionally `.lock()`, parenthesized/borrowed as
   `(&mut io::stdout()).write_all(...)`, or held in a single-assignment local)
   `write_all` and `write` payload argument `0`; `std::io::Write::write_all` /
@@ -448,10 +442,11 @@ consume(body); // reported by type.broad
   reports `type.broad`); an inline format capture inside a closure is not
   attributed to an outer encoded binding (so
   `let p = serde_json::to_string(&1).unwrap(); let _ = || println!("{p}");`
-  reports `type.broad`); and macro path imports
-  (`use crate::custom as println;`) and a local `mod std` shadowing
-  `std::println!` are not modeled and are still treated as standard print or
-  format macros.
+  reports `type.broad`); local `macro_rules!` redefinitions, macro path
+  imports (`use crate::custom as println;`) and local `mod std` shadowing of
+  `std::println!` are not modeled (format and print macros are matched solely by
+  final path segment); and parenthesized callables or value alias chains longer
+  than 64 steps yield no resolved path spelling.
 
 ```rust
 use std::fs::File;

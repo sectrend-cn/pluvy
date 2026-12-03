@@ -47,24 +47,31 @@ nest one level deeper, as in Java. Statements include `let`, `const` and
 `static` declarations, expression statements (including semicolon-free control
 expressions such as `if true {}` in statement position), loop body statements
 (`while`, `for` and `loop`), branch tails of non-value `if`/`match` expressions
-(such as `if true { foo() }`, which counts as two statements), and tail
-expressions of blocks in statement position (such as `{ foo() }` followed by
-another statement). Function and closure bodies are value positions, so their
-tail expressions do not count as statements—under the default limit of 50, a
-function with exactly 50 statements plus a tail value does not report
-`size.statements`, whereas a 51st statement reports `is 51`. Semicolon-free
+(such as `if true { foo() }` in a unit-returning function, which counts as two
+statements), and tail expressions of blocks in statement position (such as
+`{ foo() }` followed by another statement). A function body is a value position
+only when the function declares a non-unit return type (`-> T` where `T` is not
+`()`): its tail expression—whether a plain expression or a control construct
+such as `if` or `match`—does not count as a statement, so under the default
+limit of 50, a non-unit function with 50 statements plus a tail expression does
+not report `size.statements`, whereas a 51st statement reports `is 51`. In a
+unit-returning function (omitted return type or `-> ()`), the body is not a
+value position, so its tail expression counts as a statement just like a
+semicolon-terminated statement. Closure bodies remain value positions for
+ordinary tail expressions, while a semicolon-free control expression at the tail
+of a closure block still counts as a statement. Semicolon-free
 expressions inherit value position only in true value positions (`let`,
 `const` and `static` item initializers—so a closure expression body such as
 `pub const F: fn(bool, bool) -> i32 = |c, d| if c { 1 } else if d { 2 } else { 3 };`
 inherits value position across its branches and does not count them as
 statements, whereas a semicolon-terminated `if` inside a closure block still
-counts—call arguments, `return`, function/closure tail expressions,
+counts—call arguments, `return`, non-unit function/closure tail expressions,
 closure expression bodies whose closure is itself in value position such as
 `let _g = |c: bool, d: bool| if c { 1 } else if d { 2 } else { 3 };`, `match`
 arm values inheriting the position of their `match` expression such as a tail
 `match c { true => if c { 1 } else if d { 2 } else { 3 }, false => 0 }`, and
 branch tails of `if`/`else if`/`match` expressions themselves in value position,
-so an `else if` chain returned from a function such as
+so an `else if` chain returned from a non-unit function such as
 `if c { 1 } else if d { 2 } else { 3 }`, inside a value-positioned closure
 expression body, or inside a value-positioned `match` arm inherits value
 position across every branch rather than counting each branch tail separately,
@@ -76,7 +83,11 @@ count as statements): a
 `let x = {{1}};` counts as one statement, whereas inner statements inside a
 multi-statement value block such as `let x = { one(); two(); 3 };` are still
 counted (excluding only its tail value). Nested closures and nested items are
-measured independently.
+measured independently. In changed modes (`--base` / `--staged`), editing a
+function or method inside an `impl`, `trait` or inline `mod` body selects only
+that item, editing the block header selects the whole block, and adding or
+editing only an outer attribute line above a function does not select the
+function (use `--all` or edit the function itself).
 
 ## Configuration
 

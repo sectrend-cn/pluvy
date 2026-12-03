@@ -107,7 +107,8 @@ recognized console, standard-stream and imported filesystem outputs. Go recogniz
 imported JSON Marshal/MarshalIndent results with explicit byte/error separation;
 Java recognizes selected imported Gson/Jackson serializer signatures; Rust recognizes
 `serde_json` `to_string`/`to_string_pretty`/`to_vec`/`to_value` results directly reaching
-unshadowed print macros, receiver-proven standard stream or `std::fs::File::create`
+recognized print macros (`println!`, `print!`, `eprintln!`, `eprint!`, matched by final
+path segment), receiver-proven standard stream or `std::fs::File::create`
 writers, or `std::fs::write`, while encoder calls written inside macro invocations stay
 unrecognized because macro bodies are untyped token trees. Scoped instance outputs use
 language-owned receiver proof in Python, Go, Java, JavaScript, TypeScript and TSX; Rust

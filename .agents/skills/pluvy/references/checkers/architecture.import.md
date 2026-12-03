@@ -30,8 +30,13 @@ forms such as `use vendor::{{Client}};` normalize to `vendor::Client`,
 and `extern crate name;` yields `name`. Leading `::` prefixes (`use ::vendor::Client`),
 whitespace around `::` (`use vendor :: Client`) and comments inside use lists are
 normalized to the same canonical identity. Paths written without a `use` declaration
-(`vendor::Client::new()`) and `mod` declarations are not imports. Each expanded path
-is anchored at its `use` keyword.
+(`vendor::Client::new()`) and `mod` declarations are not imports. Conditional
+compilation (`#[cfg(...)]` and `#[cfg_attr(...)]`) is not evaluated, so gated
+`use` and `extern crate` declarations are still checked. Each expanded path is
+anchored at its `use` or `extern crate` keyword. In changed modes (`--base` /
+`--staged`), editing a `use` inside an inline `mod` selects only that item,
+editing the `mod` header selects the whole module, and adding or editing only
+an outer attribute line above an item does not select the item.
 
 ## Configuration
 
