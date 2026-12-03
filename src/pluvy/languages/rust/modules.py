@@ -21,7 +21,6 @@ _ITEMS = frozenset(
     }
 )
 _MODULE_OWNERS = frozenset({"mod_item", "impl_item", "trait_item"})
-_TYPE_ITEMS = frozenset({"struct_item", "enum_item", "union_item", "trait_item", "type_item"})
 _ABSOLUTE = ""
 
 
@@ -31,21 +30,6 @@ class ModuleUses:
 
     unresolved: frozenset[str]
     external: bool
-
-
-@dataclass(frozen=True)
-class ResolvedScope:
-    """A qualified path whose container is an item list this file declares."""
-
-    container: Node
-
-
-@dataclass(frozen=True)
-class StoppedScope:
-    """A type path this file cannot confirm through its own inline modules."""
-
-
-type PathScope = ResolvedScope | StoppedScope
 
 
 def _module_reachable(node: Node, uses: ModuleUses) -> bool:
@@ -131,24 +115,6 @@ def _targets(node: Node, segments: tuple[str, ...]) -> tuple[Node, ...]:
         for item in _items(container, segments[-1])
         for name in (field(item, "name"),)
         if name is not None
-    )
-
-
-def _type_path_scope(path: Node) -> PathScope:
-    """Resolve the item list one keyword-rooted type path names a declaration in.
-
-    ``crate`` starts at the file, ``super`` at the module around the path and ``self`` at
-    the module that contains it. Every middle segment must name an inline module this file
-    declares; any other path stays unknown, so no container confirms it.
-    """
-    container = _container(path, _segments(path))
-    return ResolvedScope(container) if container is not None else StoppedScope()
-
-
-def _type_item_target(path: Node, scope: Node) -> Node | None:
-    """Resolve a type path to the type declaration the item list it names declares."""
-    return next(
-        (item for item in _items(scope, _segments(path)[-1]) if item.type in _TYPE_ITEMS), None
     )
 
 
@@ -238,40 +204,6 @@ def _item_list_node(container: Node) -> Node:
     """Return the item list one container declares its items in."""
     body = field(container, "body") if container.type == "mod_item" else None
     return body or container
-
-
-def _module_scopes(node: Node) -> tuple[Node, ...]:
-    """Collect the item lists that can declare a visible name, innermost first.
-
-    A Rust module does not inherit the names of the module that declares it, so the walk
-    ends at the innermost module boundary. A block keeps looking outward.
-    """
-    scopes: list[Node] = []
-    current: Node | None = node
-    while current is not None:
-        if current.type in {"block", "source_file"}:
-            scopes.append(current)
-        elif current.type == "declaration_list" and _module_body(current):
-            scopes.append(current)
-            return tuple(scopes)
-        current = current.parent
-    return tuple(scopes)
-
-
-def _module_body(node: Node) -> bool:
-    """Report the item list an inline module declares its own scope with."""
-    return node.parent is not None and node.parent.type == "mod_item"
-
-
-def _declares_type_parameter(item: Node, name: str) -> bool:
-    """Report an item whose own type parameters declare a name."""
-    parameters = field(item, "type_parameters")
-    if parameters is None:
-        return False
-    return any(
-        child.type == "type_parameter" and _named(child, name)
-        for child in parameters.named_children
-    )
 
 
 def _enclosing_modules(node: Node) -> tuple[Node, ...]:

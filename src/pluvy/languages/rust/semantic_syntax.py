@@ -7,7 +7,7 @@ from tree_sitter import Node
 
 from pluvy.analysis.context import TreeContext
 from pluvy.languages.rust.attributes import _attribute_paths
-from pluvy.languages.rust.bindings import _type_namespace, _value_entry, _visible_binding
+from pluvy.languages.rust.bindings import _value_entry, _visible_binding
 from pluvy.languages.rust.captures import _argument_name_token, _internal_capture
 from pluvy.languages.rust.consumed_fields import RustConsumedFields
 from pluvy.languages.rust.imports import (
@@ -30,18 +30,14 @@ from pluvy.languages.rust.imports import (
 )
 from pluvy.languages.rust.modules import (
     ModuleUses,
-    ResolvedScope,
-    StoppedScope,
-    _declares_type_parameter,
+    _container,
+    _items,
     _module_reachable,
     _module_rooted,
-    _module_scopes,
     _module_uses,
     _path_target,
+    _segments,
     _target,
-    _targets,
-    _type_item_target,
-    _type_path_scope,
 )
 from pluvy.languages.rust.paths import (
     RustPathNames,
@@ -218,23 +214,6 @@ class ImportEvidence:
     type_only: frozenset[int]
 
 
-@dataclass(frozen=True)
-class RustTypeAliases:
-    """One snapshot's type-namespace names, keyed by the scope that declares them."""
-
-    scopes: dict[int, dict[str, Node]]
-    declared: dict[int, frozenset[str]]
-
-
-@dataclass(frozen=True)
-class _AliasStep:
-    """One position in a type alias chain: a qualified path or a name with its scopes."""
-
-    path: Node | None
-    name: Node | None
-    scopes: tuple[Node, ...]
-
-
 class RustSemanticSyntax(SemanticNodes):
     """Resolve explicit Rust bindings without claiming trait or borrow resolution."""
 
@@ -262,7 +241,7 @@ class RustSemanticSyntax(SemanticNodes):
     def __init__(self) -> None:
         self._module_evidence: dict[int, ModuleUses] = {}
         self._imports: dict[int, ImportEvidence] = {}
-        self._aliases: dict[int, RustTypeAliases] = {}
+        self._renamed: dict[int, frozenset[str]] = {}
         self._expanded: dict[int, tuple[tuple[Node, tuple[UseEntry, ...]], ...]] = {}
 
     def for_session(self) -> "RustSemanticSyntax":
@@ -391,98 +370,54 @@ class RustSemanticSyntax(SemanticNodes):
         return next((child for child in parameters.named_children if _receiver(child)), None)
 
     def result_annotation(self, node: Node) -> Node | None:
-        """Spell a bare Self result as the type of the impl that declares it.
-
-        A result whose alias chain stops keeps the type it writes, because the shared result
-        contract reads the declaration as the proof that the function returns a value.
-        """
-        written = super().result_annotation(node)
-        return _self_type(node, self._alias_type(node, written, written))
+        """Spell a bare Self result as the type of the impl that declares it."""
+        return _self_type(node, super().result_annotation(node))
 
     def result_type(self, node: Node, declared: Node) -> Node | None:
-        """Report a result whose alias chain stops inside the file as no type evidence.
+        """Withhold type evidence for a result whose outer type this file cannot confirm.
 
-        The function still declares a value, but the written name is no evidence for the
-        type it returns, so the shared index leaves the result untyped instead of binding
-        it to a same-named in-file type. Every other result keeps the declaration the
-        result contract already read: that declaration already names a resolved alias
-        target and spells a bare Self as its impl type, so a chain that resolves, a path
-        that leaves the file and an unaliased result all give it as their own evidence.
+        The function still declares a value, but such an outer type names no type the
+        analysis can follow, so the shared index leaves the result untyped instead of
+        binding it to a same-named in-file type.
         """
-        written = super().result_annotation(node)
-        return declared if self._alias_type(node, written, None) is not None else None
+        return None if self._unconfirmed(declared) else declared
 
     def parameter_annotation(self, node: Node, stop: Node) -> Node | None:
-        """Report a parameter whose alias chain stops inside the file as untyped.
+        """Spell a bare Self parameter as the impl type, or withhold its type evidence.
 
-        The written type names a declaration the file never confirms, so it is no evidence
-        for the parameter; the shared index then records the reads of its members as
-        unresolved instead of binding them to a same-named in-file type.
+        A written type whose outer name this file cannot confirm is no evidence for the
+        parameter, so the shared index records its member reads as unresolved instead of
+        binding them to a same-named in-file type.
         """
-        written = super().parameter_annotation(node, stop)
-        return _self_type(node, self._alias_type(node, written, None))
+        written = _self_type(node, super().parameter_annotation(node, stop))
+        return None if written is not None and self._unconfirmed(written) else written
 
-    def _alias_type(self, node: Node, annotation: Node | None, stopped: Node | None) -> Node | None:
-        """Replace a type alias visible at the node with the type it finally names.
+    def _unconfirmed(self, annotation: Node) -> bool:
+        """Report an annotation whose outer type this file cannot confirm.
 
-        ``stopped`` is the answer a chain that stops inside the file gives: the parameter
-        position and the result-evidence position both pass ``None``, while the declared
-        result passes its own written type.
+        An inline-module path confirms a container only when its terminal names a
+        declaration that is not a type alias, and a plain outer name is no evidence when
+        this file declares it as a type alias or renames an import to it.
         """
-        base = _annotation_base(annotation)
-        if annotation is None or base is None:
-            return annotation
-        target = self._alias_chain(node, annotation, base)
-        if target is None:
-            return annotation
-        if isinstance(target, StoppedScope):
-            return stopped
-        named = _annotation_base(target)
-        if named is None or not _declared_type(_tree_root(node), node_text(named)):
-            return annotation
-        return target
+        outer = _outer_type(annotation)
+        if outer is None:
+            return False
+        renamed = self._renamed_names(_tree_root(annotation))
+        for child in walk(outer):
+            if child.type == "scoped_type_identifier":
+                if _alias_path(child):
+                    return True
+            elif child.type == "type_identifier" and node_text(child) in renamed:
+                return True
+        return False
 
-    def _alias_chain(self, node: Node, annotation: Node, base: Node) -> Node | StoppedScope | None:
-        """Follow a type annotation through its alias chain in one iterative walk.
-
-        Each hop advances one cursor. A qualified path resolves from the module its own
-        root names, while a bare name resolves from the item lists that are visible where
-        the alias is declared. Both cursors record the declaration item they enter, so a
-        chain that returns to an item it already passed is a cycle and yields no evidence.
-        A hop that leaves the file keeps the final-segment reading its own target never
-        confirmed. A hop the file itself owns but no declaration confirms stops the chain
-        without evidence, and so does a right-hand side that names the alias's own type
-        parameter or no name at all.
-        """
-        aliases = self._alias_scopes(node)
-        seen: set[int] = set()
-        step = _initial_step(node, _annotation_path(annotation), base)
-        target: Node | None = None
-        while True:
-            item = _alias_target(aliases, step)
-            if item is None:
-                return target
-            if isinstance(item, StoppedScope) or item.id in seen:
-                return StoppedScope()
-            seen.add(item.id)
-            if item.type != "type_item":
-                return field(item, "name")
-            next_step = _alias_step(field(item, "type"))
-            if next_step is None or _own_type_parameter(item, next_step):
-                return StoppedScope()
-            target = (
-                next_step.name if next_step.name is not None else _annotation_base(next_step.path)
-            )
-            step = next_step
-
-    def _alias_scopes(self, node: Node) -> RustTypeAliases:
-        """Collect one snapshot's scoped type aliases once for every annotation."""
-        root = _tree_root(node)
-        aliases = self._aliases.get(root.id)
-        if aliases is None:
-            aliases = _scoped_aliases(root, self._expanded_entries(root))
-            self._aliases[root.id] = aliases
-        return aliases
+    def _renamed_names(self, root: Node) -> frozenset[str]:
+        """Reuse one snapshot's type-alias and use-rename names for every annotation."""
+        names = self._renamed.get(root.id)
+        if names is None:
+            names = _declared_type_names(root)
+            self._renamed[root.id] = names
+        return names
 
     def function_name(self, node: Node) -> Node | None:
         if node.type == "closure_expression":
@@ -1246,210 +1181,61 @@ def _self_annotation(node: Node) -> Node | None:
 
 
 def _self_type(node: Node, annotation: Node | None) -> Node | None:
-    """Replace a Self annotation with the impl type unless its owner is a declared type."""
-    if annotation is None or not _contains_self(annotation):
-        return annotation
-    if _declared_outer(node, annotation):
+    """Replace a bare ``Self`` annotation with the impl type that declares it.
+
+    Only a ``Self`` written as the whole type or behind references is a declared type's own
+    name; a ``Self`` nested inside another generic type keeps the annotation as written,
+    because that outer type is not resolved.
+    """
+    outer = annotation
+    while outer is not None and outer.type == "reference_type":
+        outer = field(outer, "type")
+    if outer is None or outer.type != "type_identifier" or node_text(outer) != "Self":
         return annotation
     return _self_annotation(node) or annotation
 
 
-def _contains_self(annotation: Node) -> bool:
-    return any(
-        child.type == "type_identifier" and child.text == b"Self" for child in walk(annotation)
-    )
-
-
-def _declared_outer(node: Node, annotation: Node) -> bool:
-    """Report whether the annotation's outer type is declared in this file."""
-    outer = _annotation_outer(annotation)
-    if outer is None:
-        return False
-    if outer.type == "scoped_type_identifier":
-        scope = _type_path_scope(outer)
-        return (
-            isinstance(scope, ResolvedScope)
-            and _type_item_target(outer, scope.container) is not None
-        )
-    base = field(outer, "type") if outer.type == "generic_type" else None
-    return base is not None and _declared_type(_tree_root(node), node_text(base))
-
-
-def _declared_type(root: Node, name: str) -> bool:
-    declared = name.rsplit("::", 1)[-1]
-    return any(_type_namespace(child) and _named_item(child, declared) for child in walk(root))
-
-
-def _scoped_aliases(
-    root: Node, entries: tuple[tuple[Node, tuple[UseEntry, ...]], ...]
-) -> RustTypeAliases:
-    """Collect each scope's type-namespace names and the aliases among them.
-
-    An associated type declared in an ``impl`` or ``trait`` body belongs to that body, so
-    it never joins the plain type names of the module around it.
-    """
-    scopes: dict[int, dict[str, Node]] = {}
-    names: dict[int, set[str]] = {}
-    for node, scope in _type_declarations(root):
-        declared = field(node, "name")
-        if declared is None:
-            continue
-        names.setdefault(scope.id, set()).add(node_text(declared))
-        target = field(node, "type") if node.type == "type_item" else None
-        if target is not None:
-            scopes.setdefault(scope.id, {})[node_text(declared)] = target
-    for name, scope, target in _imported_types(entries):
-        names.setdefault(scope.id, set()).add(name)
-        scopes.setdefault(scope.id, {})[name] = target
-    return RustTypeAliases(scopes, {key: frozenset(value) for key, value in names.items()})
-
-
-def _imported_types(
-    entries: tuple[tuple[Node, tuple[UseEntry, ...]], ...],
-) -> tuple[tuple[str, Node, Node], ...]:
-    """Collect each imported name whose in-file target declares a type.
-
-    A use alias shadows an outer type alias of the same name exactly as a local type
-    declaration does, so the annotation around it must follow the imported type.
-    """
-    imported: list[tuple[str, Node, Node]] = []
-    for declaration, expanded in entries:
-        if declaration.type != "use_declaration":
-            continue
-        scope = next(iter(_module_scopes(declaration)), None)
-        if scope is None:
-            continue
-        for entry in expanded:
-            target = _imported_type(declaration, entry)
-            if target is not None:
-                imported.append((entry.name, scope, target))
-    return tuple(imported)
-
-
-def _imported_type(declaration: Node, entry: UseEntry) -> Node | None:
-    """Resolve one imported path to the name of an in-file type declaration it reaches."""
-    if entry.wildcard:
-        return None
-    segments = tuple(entry.module.split("::"))
-    if not segments or segments[0] not in _MODULES:
-        return None
-    return next(
-        (
-            name
-            for name in _targets(declaration, segments)
-            if name.parent is not None and _type_namespace(name.parent)
-        ),
-        None,
-    )
-
-
-def _type_declarations(root: Node) -> tuple[tuple[Node, Node], ...]:
-    """Collect each type-namespace item with the plain scope that declares it."""
-    holders: list[tuple[Node, Node]] = []
-    for node in walk(root):
-        if not _type_namespace(node):
-            continue
-        scopes = _module_scopes(node)
-        parent = node.parent
-        if scopes and parent is not None and parent.id == scopes[0].id:
-            holders.append((node, scopes[0]))
-    return tuple(holders)
-
-
-def _initial_step(node: Node, path: Node | None, base: Node) -> _AliasStep:
-    """Start a chain at the annotation's own path, or at its bare name and its scopes."""
-    if path is not None:
-        return _AliasStep(path, None, ())
-    return _AliasStep(None, base, _module_scopes(node))
-
-
-def _alias_step(value: Node | None) -> _AliasStep | None:
-    """Read the type one alias names as the cursor that continues the chain."""
-    if value is None:
-        return None
-    path = _annotation_path(value)
-    if path is not None:
-        return _AliasStep(path, None, ())
-    base = _annotation_base(value)
-    if base is None:
-        return None
-    return _AliasStep(None, base, _module_scopes(value))
-
-
-def _alias_target(aliases: RustTypeAliases, step: _AliasStep) -> Node | StoppedScope | None:
-    """Resolve one cursor to the declaration item that owns the type name it spells.
-
-    A qualified cursor whose container the file does not confirm stops the chain, and so
-    does one whose in-file target scope confirms no declaration.
-    """
-    if step.path is not None:
-        scope = _type_path_scope(step.path)
-        base = _annotation_base(step.path)
-        if not isinstance(scope, ResolvedScope) or base is None:
-            return scope if isinstance(scope, StoppedScope) else None
-        item = _type_item_target(step.path, scope.container) or _declaration_item(
-            _alias_in_scope(aliases, (scope.container,), node_text(base))
-        )
-        return item if item is not None else StoppedScope()
-    if step.name is None:
-        return None
-    return _declaration_item(_alias_in_scope(aliases, step.scopes, node_text(step.name)))
-
-
-def _declaration_item(declared: Node | None) -> Node | None:
-    """Return the declaration item one resolved type name belongs to."""
-    return declared.parent if declared is not None else None
-
-
-def _alias_in_scope(aliases: RustTypeAliases, scopes: tuple[Node, ...], name: str) -> Node | None:
-    """Return the alias one scope declares, stopping where a scope decides the name.
-
-    A scope that declares the name in any type namespace decides it: only its own alias
-    may answer, and an outer alias of the same name stays hidden.
-    """
-    for scope in scopes:
-        declared = aliases.scopes.get(scope.id, {})
-        if name in declared:
-            return declared[name]
-        if name in aliases.declared.get(scope.id, frozenset()):
-            return None
-    return None
-
-
-def _own_type_parameter(item: Node, step: _AliasStep) -> bool:
-    """Report a right-hand side that only names the alias's own type parameter."""
-    return step.name is not None and _declares_type_parameter(item, node_text(step.name))
-
-
-def _annotation_base(annotation: Node | None) -> Node | None:
-    """Return the outer type name of an annotation, looking through references."""
-    outer = _annotation_outer(annotation)
-    if outer is None:
-        return None
-    if outer.type == "generic_type":
-        return field(outer, "type")
-    if outer.type == "scoped_type_identifier":
-        return field(outer, "name")
-    return outer if outer.type == "type_identifier" else None
-
-
-def _annotation_outer(annotation: Node | None) -> Node | None:
-    """Return the type node an annotation spells, looking through references."""
-    outer = annotation
+def _outer_type(annotation: Node) -> Node | None:
+    """Return the outer type an annotation spells, looking through references and generics."""
+    outer: Node | None = annotation
     while outer is not None and outer.type == "reference_type":
         outer = field(outer, "type")
+    if outer is not None and outer.type == "generic_type":
+        return field(outer, "type")
     return outer
 
 
-def _annotation_path(annotation: Node | None) -> Node | None:
-    """Return the qualified type path an annotation spells, looking through references."""
-    outer = _annotation_outer(annotation)
-    return outer if outer is not None and outer.type == "scoped_type_identifier" else None
+def _alias_path(path: Node) -> bool:
+    """Report a qualified type path this file cannot confirm or confirms as a type alias."""
+    segments = _segments(path)
+    container = _container(path, segments) if segments else None
+    if container is None:
+        return True
+    return any(item.type == "type_item" for item in _items(container, segments[-1]))
 
 
-def _named_item(item: Node, name: str) -> bool:
-    declared = field(item, "name")
-    return declared is not None and node_text(declared) == name
+def _declared_type_names(root: Node) -> frozenset[str]:
+    """Collect the names this file declares as type aliases or binds through a use rename."""
+    names: set[str] = set()
+    for node in walk(root):
+        if node.type == "type_item":
+            name = field(node, "name")
+            if name is not None:
+                names.add(node_text(name))
+        elif node.type == "use_declaration":
+            names.update(_renamed_aliases(node))
+    return frozenset(names)
+
+
+def _renamed_aliases(declaration: Node) -> set[str]:
+    """Collect the names one use declaration renames its imported items to."""
+    return {
+        node_text(name)
+        for alias in walk(declaration)
+        if alias.type == "use_as_clause"
+        for name in (field(alias, "alias"),)
+        if name is not None
+    }
 
 
 def _crate_root(node: Node, context: TreeContext) -> bool:

@@ -22,7 +22,6 @@ _HOISTED = frozenset(
     }
 )
 _TYPE_ONLY = frozenset({"enum_item", "trait_item", "type_item", "union_item", "mod_item"})
-_TYPE_NAMESPACE = _TYPE_ONLY | frozenset({"struct_item"})
 
 
 def _visible_binding(node: Node, name: str, values: ImportValues) -> Node | None:
@@ -224,15 +223,6 @@ def _braced(node: Node) -> bool:
 def _type_only(item: Node) -> bool:
     """Report an item that declares this name in the type namespace only."""
     return item.type in _TYPE_ONLY or (item.type == "struct_item" and _braced(item))
-
-
-def _type_namespace(item: Node) -> bool:
-    """Report an item that declares this name in the type namespace.
-
-    A braced struct, an enum, a trait, a union, a module and a type alias declare the name
-    as a type only, while a tuple or unit struct declares it in both namespaces.
-    """
-    return item.type in _TYPE_NAMESPACE
 
 
 def _binds(pattern: Node | None, name: str) -> bool:

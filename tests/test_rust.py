@@ -765,10 +765,21 @@ def test_rust_equal_keyword_path_is_a_discarded_association_result() -> None:
 
 
 @pytest.mark.parametrize(
-    "annotation",
-    ["&Self", "&mut Self", "Option<Self>", "Box<dyn Fn(&Self)>"],
+    ("annotation", "reported"),
+    [
+        ("&Self", True),
+        ("&mut Self", True),
+        ("Option<Self>", False),
+        ("Box<dyn Fn(&Self)>", False),
+    ],
 )
-def test_rust_self_annotations_resolve_to_the_impl_type(annotation: str) -> None:
+def test_rust_self_annotations_resolve_to_the_impl_type(annotation: str, reported: bool) -> None:
+    """Only a bare or referenced ``Self`` is the declaring impl's own type name.
+
+    ``Self`` written as the whole parameter type binds the impl type, so the member read
+    reaches it and the other same-named field is reported. A ``Self`` nested inside another
+    generic type keeps the annotation as written, because that outer type is not resolved.
+    """
     content = (
         "struct P { x: i32 }\n"
         "struct Q { x: i32 }\n"
@@ -776,7 +787,8 @@ def test_rust_self_annotations_resolve_to_the_impl_type(annotation: str) -> None
         "other.x } }\n"
         "pub fn run() { let p = P { x: 1 }; let _value = p.same(&p); }\n"
     )
-    assert [(f.rule, f.line, f.column) for f in _check(content)] == [("unused.field", 2, 12)]
+    expected = [("unused.field", 2, 12)] if reported else []
+    assert [(f.rule, f.line, f.column) for f in _check(content)] == expected
 
 
 @pytest.mark.parametrize(
@@ -1924,9 +1936,9 @@ def test_rust_leading_absolute_paths_are_external(
 def test_rust_dictionary_paths_match_the_type_rule_identity(annotation: str) -> None:
     """Every spelling of the erased value keeps the type-rule identity.
 
-    A path the file cannot confirm through an inline module carries no type evidence, so
-    only the in-file alias keeps the callback ingress boundary; the broad marker still
-    follows every spelling.
+    A path the file cannot confirm through an inline module carries no type evidence, so the
+    callback ingress keeps no boundary finding for any spelling; the broad marker still
+    follows every spelling, and the turbofish argument keeps its own report.
     """
     use = "use vendor_api::Client;\nuse serde_json as sj;\nuse serde_json::Value as Json;\n"
     turbofish = use + ("pub fn run() -> usize { Client::fetch::<" + annotation + ">().len() }\n")
@@ -1938,8 +1950,7 @@ def test_rust_dictionary_paths_match_the_type_rule_identity(annotation: str) -> 
         "pub fn run() { Client::subscribe(|value: " + annotation + "| { send(value); }); }\n"
     )
     callbacks = _rules(callback, _configured("vendor_api::Client"), "type.boundary")
-    expected = [(5, 35)] if annotation == "Json" else []
-    assert [(f.line, f.column) for f in callbacks] == expected
+    assert [(f.line, f.column) for f in callbacks] == []
 
 
 def test_rust_module_path_reads_follow_the_declaration() -> None:
@@ -2370,72 +2381,16 @@ def test_rust_fifty_statements_stay_within_the_default_limit() -> None:
 
 
 @pytest.mark.parametrize(
-    ("content", "expected"),
-    [
-        (
-            "struct A { n: i32 }\nstruct B { n: i32 }\n"
-            "mod inner { use super::B; type A = B; }\n"
-            "pub fn f(x: &A) -> i32 { x.n }\n",
-            [(2, 12)],
-        ),
-        (
-            "struct P { size: usize }\nstruct Wrap<T> { size: usize, inner: T }\n"
-            "type Alias<T> = Wrap<T>;\ntype Twice<T> = Alias<T>;\n"
-            "impl P { pub fn get(h: &Twice<Self>) -> usize { h.size } }\n"
-            "pub fn run() { let wrapper = Wrap { size: 1, inner: P { size: 2 } }; "
-            "let _value = wrapper.inner.get(&wrapper); }\n",
-            [(1, 12)],
-        ),
-        (
-            "struct P { size: usize }\nstruct Wrap<T> { size: usize, inner: T }\n"
-            "mod inner { use super::Wrap; type Alias<T> = Wrap<T>; }\n"
-            "impl P { pub fn get(h: &Alias<Self>) -> usize { h.size } }\n"
-            "pub fn run() { let wrapper = Wrap { size: 1, inner: P { size: 2 } }; "
-            "let _value = wrapper.inner.get(&wrapper); }\n",
-            [],
-        ),
-    ],
-)
-def test_rust_type_alias_visibility_scopes_the_field_owner(
-    content: str, expected: list[tuple[int, int]]
-) -> None:
-    """An alias resolves only where it is declared and follows its own chain."""
-    findings = [f for f in _check(content) if f.rule == "unused.field"]
-    assert [(f.line, f.column) for f in findings] == expected
-
-
-def test_rust_type_alias_evidence_is_collected_once_per_snapshot(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Annotations reuse one scoped alias collection instead of walking the tree."""
-    from tree_sitter import Node
-
-    from pluvy.languages.rust import semantic_syntax as rust_semantic
-
-    calls: list[int] = []
-    original = rust_semantic._scoped_aliases
-
-    def counted(
-        root: Node, entries: tuple[tuple[Node, tuple[UseEntry, ...]], ...]
-    ) -> rust_semantic.RustTypeAliases:
-        calls.append(root.id)
-        return original(root, entries)
-
-    monkeypatch.setattr(rust_semantic, "_scoped_aliases", counted)
-    declarations = "".join(
-        f"pub fn f{index}(h: &Alias<P>) -> usize {{ h.len() }}\n" for index in range(20)
-    )
-    content = "struct P { size: usize }\ntype Alias<T> = Vec<T>;\n" + declarations
-    findings = _check(content)
-    assert not [f for f in findings if f.rule == "unused.function"]
-    assert len(calls) == 1
-
-
-@pytest.mark.parametrize(
     "wrapped",
-    ["&Wrap<Self>", "&Self", "&Alias<Self>"],
+    ["&Wrap<Self>", "&Self"],
 )
-def test_rust_type_alias_wrapper_keeps_field_ownership(wrapped: str) -> None:
+def test_rust_generic_wrapper_and_bare_self_keep_field_ownership(wrapped: str) -> None:
+    """A generic wrapper and a bare ``Self`` annotation keep the member they name.
+
+    ``&Wrap<Self>`` keeps its written outer type, whose member read binds the wrapper, while
+    ``&Self`` names the impl type. An annotation naming a type alias carries no evidence, so
+    the alias spelling is outside this guard.
+    """
     content = (
         "struct P { size: usize }\n"
         "struct Wrap<T> { size: usize, inner: T }\n"
@@ -2447,7 +2402,6 @@ def test_rust_type_alias_wrapper_keeps_field_ownership(wrapped: str) -> None:
     expected = {
         "&Wrap<Self>": [("unused.field", 1, 12)],
         "&Self": [("unused.field", 2, 18)],
-        "&Alias<Self>": [("unused.field", 1, 12)],
     }
     findings = [f for f in _check(content) if f.rule == "unused.field"]
     assert [(f.rule, f.line, f.column) for f in findings] == expected[wrapped]

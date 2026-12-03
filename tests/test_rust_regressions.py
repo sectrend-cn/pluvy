@@ -184,131 +184,6 @@ def test_method_turbofish_call_stays_a_method_call() -> None:
     assert _diagnostics(source) == [("unused.return", 3, 26)]
 
 
-def test_alias_chain_resolves_in_the_scope_that_declares_each_alias() -> None:
-    """Each alias hop reads the right-hand name where that alias is declared."""
-    source = (
-        "struct A { n: i32 }\n"
-        "struct B { n: i32 }\n"
-        "type Target = A;\n"
-        "type Chain = Target;\n"
-        "pub fn run() {\n"
-        "    type Target = B;\n"
-        "    fn f(x: &Chain) -> i32 { x.n }\n"
-        "    let _ = f(&A { n: 1 });\n"
-        "}\n"
-    )
-    assert _diagnostics(source) == [("unused.field", 2, 12), ("unused.return", 8, 13)]
-
-
-@pytest.mark.parametrize(
-    ("source", "expected"),
-    [
-        (
-            "struct B { n: i32 }\ntype Key = B;\n"
-            "mod m { pub struct Key { n: i32 } pub fn f(x: &Key) -> i32 { x.n } }\n",
-            [("unused.field", 1, 12)],
-        ),
-        (
-            "struct B { n: i32 }\nstruct C { n: i32 }\ntype Key = B;\npub fn f() { "
-            "struct Key { n: i32 } fn g(x: &Key) -> i32 { x.n } "
-            "let _ = g(&Key { n: 1 }); }\n",
-            [("unused.field", 1, 12), ("unused.field", 2, 12), ("unused.return", 4, 73)],
-        ),
-    ],
-)
-def test_type_namespace_item_hides_an_outer_alias(source: str, expected: list[Diagnostic]) -> None:
-    """A scope that declares the name as a type decides it, so no outer alias answers."""
-    assert _diagnostics(source) == expected
-
-
-def test_module_body_ignores_the_type_alias_of_the_module_around_it() -> None:
-    """An inline module does not inherit the type aliases of its declaring module."""
-    source = (
-        "struct B { n: i32 }\nstruct C { n: i32 }\ntype Key = B;\n"
-        "mod m { type Key = crate::C; pub fn f(x: &Key) -> i32 { x.n } }\n"
-    )
-    assert _diagnostics(source) == [("unused.field", 1, 12)]
-
-
-@pytest.mark.parametrize(
-    ("source", "expected"),
-    [
-        (
-            "struct S { n: i32 }\nstruct T { n: i32 }\ntype X = S;\ntype Y = X;\n"
-            "pub fn f() { type X = Y; fn g(v: &X) -> i32 { v.n } "
-            "let _ = g(&S { n: 1 }); }\n",
-            [("unused.field", 2, 12), ("unused.return", 5, 61)],
-        ),
-        (
-            "struct S { n: i32 }\nstruct T { n: i32 }\ntype X = S;\ntype Y = X;\n"
-            "pub fn f() { type Z = Y; fn g(v: &Z) -> i32 { v.n } "
-            "let _ = g(&S { n: 1 }); }\n",
-            [("unused.field", 2, 12), ("unused.return", 5, 61)],
-        ),
-        (
-            "struct S { n: i32 }\ntype X = S;\ntype Y = X;\n"
-            "pub fn f() { type X = Y; fn g(v: &X) -> i32 { v.n } "
-            "let _ = g(&S { n: 1 }); }\n",
-            [("unused.return", 4, 61)],
-        ),
-        (
-            "type X = Y;\ntype Y = X;\npub fn f(v: &X) -> i32 { 1 }\n",
-            [("unused.parameter", 3, 10)],
-        ),
-    ],
-)
-def test_alias_chain_stops_by_declaration_identity(source: str, expected: list[Diagnostic]) -> None:
-    """A chain that leaves a block and returns to a root alias still reaches its type."""
-    assert _diagnostics(source) == expected
-
-
-@pytest.mark.parametrize(
-    ("source", "expected"),
-    [
-        (
-            "struct B { n: i32 }\ntype Key = B;\nmod m { pub struct Key { n: i32 } }\n"
-            "fn g(x: &Key) -> i32 { x.n }\npub fn f() { let _ = g(&B { n: 1 }); }\n",
-            [("unused.field", 3, 26), ("unused.return", 5, 22)],
-        ),
-        (
-            "struct B { n: i32 }\ntype Key = B;\npub fn f() { "
-            "struct Key { n: i32 } let v: Key = Key { n: 1 }; let _ = v.n; }\n",
-            [("unused.field", 1, 12)],
-        ),
-    ],
-)
-def test_type_item_shadowing_keeps_its_own_member(source: str, expected: list[Diagnostic]) -> None:
-    """A struct of the scope around the annotation keeps owning the member read."""
-    assert _diagnostics(source) == expected
-
-
-def test_type_alias_lookup_stops_at_an_inline_module_boundary() -> None:
-    """A module body is the last scope a type alias lookup inspects; a block looks outward."""
-    from pluvy.languages.rust.modules import _module_scopes
-    from pluvy.languages.rust.plugin import RustLanguage
-    from pluvy.parsing.treesitter import node_text, walk
-
-    content = (
-        "type Key = B;\n"
-        "mod m { pub fn f(x: &Key) -> i32 { x.n } }\n"
-        "pub fn g() { let _v: Key = 1; }\n"
-    )
-    snapshot = Source("Example.rs", content.encode(), Language.RUST)
-    root = RustLanguage().parser.parse(snapshot, Policy()).root
-    annotations = [
-        node
-        for node in walk(root)
-        if node.type == "type_identifier"
-        and node_text(node) == "Key"
-        and node.parent is not None
-        and node.parent.type != "type_item"
-    ]
-    assert [[scope.type for scope in _module_scopes(node)] for node in annotations] == [
-        ["declaration_list"],
-        ["block", "source_file"],
-    ]
-
-
 def test_block_scoped_alias_still_applies_to_its_own_annotation() -> None:
     """A block-scoped alias keeps naming the type its annotation reads."""
     source = (
@@ -2034,30 +1909,6 @@ def test_fixed_precision_and_explicit_position_consume_nothing(
     assert _diagnostics(source) == expected
 
 
-@pytest.mark.parametrize(
-    ("source", "expected"),
-    [
-        (
-            "struct B { n: i32 }\nstruct C { n: i32 }\ntype Key = B;\n"
-            "pub fn f() { use crate::C as Key; fn g(x: &Key) -> i32 { x.n } "
-            "let _ = g(&C { n: 1 }); }",
-            [("unused.field", 1, 12), ("unused.return", 4, 72)],
-        ),
-        (
-            "struct B { n: i32 }\nstruct C { n: i32 }\ntype Key = B;\n"
-            "pub fn f() { type Key = C; fn g(x: &Key) -> i32 { x.n } "
-            "let _ = g(&C { n: 1 }); }",
-            [("unused.field", 1, 12), ("unused.return", 4, 65)],
-        ),
-    ],
-)
-def test_imported_type_name_shadows_the_outer_alias(
-    source: str, expected: list[Diagnostic]
-) -> None:
-    """A use alias names its target type, so the annotation reads that type's fields."""
-    assert _diagnostics(source) == expected
-
-
 _INHERENT_ALIAS = "fn h() -> i32 { 1 }\nuse crate::h as k;\nstruct S;\n"
 
 
@@ -2471,25 +2322,6 @@ def test_deeply_nested_macro_use_modules_without_a_macro_stay_standard() -> None
     assert _diagnostics(source) == [("unused.parameter", 2, 10)]
 
 
-@pytest.mark.parametrize(
-    ("declaration", "argument"),
-    [("struct C;", "&C"), ("struct C(u8);", "&C(1)"), ("struct C {}", "&C {}")],
-)
-def test_imported_type_alias_reaches_every_struct_shape(declaration: str, argument: str) -> None:
-    """A unit, tuple and braced struct all answer a type alias the block import rebinds."""
-    source = (
-        "struct B {}\n"
-        + declaration
-        + "\nimpl B { fn val(&self) {} }\n"
-        + "impl C { fn val(&self) -> u8 { 1 } }\n"
-        + "type Key = B;\n"
-        + "pub fn f() { use crate::C as Key; fn g(x: &Key) { x.val(); } let _ = g("
-        + argument
-        + "); }"
-    )
-    assert _diagnostics(source) == [("unused.function", 3, 13), ("unused.return", 6, 51)]
-
-
 def test_tuple_struct_import_keeps_its_value_constructor() -> None:
     """A tuple struct still binds a value, so the call reads the imported constructor."""
     source = (
@@ -2555,52 +2387,6 @@ def test_cfg_attr_predicates_keep_the_attributes_they_apply(
 ) -> None:
     """An unchanged predicate keeps today's reading, and a live neighbour still exports."""
     assert _diagnostics(source) == expected
-
-
-_LEFT_RIGHT = "struct Left { n: i32 }\nstruct Right { n: i32 }\n"
-
-
-def _hop_target(index: int, kind: str) -> str:
-    """Spell one generated alias hop as a bare or a qualified reference to the next name."""
-    if kind == "bare" or (kind == "alternating" and index % 2):
-        return f"T{index + 1}"
-    return f"crate::T{index + 1}"
-
-
-def _alias_chain_source(hops: int, kind: str, target: str) -> str:
-    """Spell a generated alias chain of bare, qualified or alternating hops."""
-    chain = "".join(f"type T{index}={_hop_target(index, kind)};" for index in range(hops))
-    return f"{chain}type T{hops}={target};"
-
-
-@pytest.mark.parametrize(
-    ("prefix", "hops", "kind", "target", "line"),
-    [
-        ("", 1040, "alternating", "crate::Left", 2),
-        ('#![recursion_limit="4096"]\n', 1040, "alternating", "crate::Left", 3),
-        ("", 1000, "alternating", "crate::Left", 2),
-        ("", 520, "alternating", "&'static Left", 2),
-        ("", 520, "qualified", "Left", 2),
-        ("", 520, "bare", "Left", 2),
-        ("", 150, "alternating", "Left", 2),
-    ],
-    ids=["A18", "S05", "UD06", "UD07", "UD08", "UD05", "UD09"],
-)
-def test_alias_chain_of_thousands_of_hops_ends_at_its_concrete_type(
-    prefix: str, hops: int, kind: str, target: str, line: int
-) -> None:
-    """A mixed alias chain is walked iteratively, so neither its length nor its shape fails.
-
-    A18 and S05 are the E2 reviewer's 1040-hop fixtures; UD06 is the 1000-hop form of
-    this round, and the shorter chains keep their evidence.
-    """
-    source = (
-        prefix
-        + _LEFT_RIGHT
-        + _alias_chain_source(hops, kind, target)
-        + "\npub fn read(x: &T0) -> i32 { x.n }\n"
-    )
-    assert _diagnostics(source) == [("unused.field", line, 16)]
 
 
 def _encoder_alias_source(hops: int) -> str:
@@ -2722,155 +2508,6 @@ def test_alias_cycle_controls_keep_the_evidence_they_reach(
     assert _diagnostics(source) == expected
 
 
-@pytest.mark.parametrize(
-    ("source", "expected"),
-    [
-        (_LEFT_RIGHT + "type Pick=Left;\npub fn read(x:&crate::Pick)->i32 {x.n}", 2),
-        (
-            _LEFT_RIGHT + "type Pick=Left; type Via=crate::Pick;\npub fn read(x:&Via)->i32 {x.n}",
-            2,
-        ),
-        (
-            _LEFT_RIGHT + "type Pick=Left;\npub fn f(){let _=|x:&crate::Pick| x.n;}",
-            2,
-        ),
-        (
-            _LEFT_RIGHT + "type Pick=&'static crate::Left;\npub fn read(x:&crate::Pick)->i32 {x.n}",
-            2,
-        ),
-        (
-            _LEFT_RIGHT + "type Pick=&'static crate::Left; type Via=crate::Pick;\n"
-            "pub fn read(x:&Via)->i32 {x.n}",
-            2,
-        ),
-        (
-            _LEFT_RIGHT
-            + "type Pick=Left; type Alias=crate::Pick;\npub fn read(x:&crate::Alias)->i32 {x.n}",
-            2,
-        ),
-        (
-            _LEFT_RIGHT + "type Pick=&'static Left;\npub fn read(x:&crate::Pick)->i32 {x.n}",
-            2,
-        ),
-        (_LEFT_RIGHT + "type Pick=&'static crate::Left;\npub fn read(x:&Pick)->i32 {x.n}", 2),
-        (
-            _LEFT_RIGHT + "type Pick=crate::Left; type Ref=&'static self::Pick;\n"
-            "pub fn read(x:&crate::Ref)->i32 {x.n}",
-            2,
-        ),
-        (
-            "struct Left<T> { n:T }\nstruct Right { n:i32 }\ntype Pick=Left<i32>;\n"
-            "pub fn f(x:&crate::Pick)->i32{x.n}",
-            2,
-        ),
-        (
-            "struct Left<T> { n:T }\nstruct Right { n:i32 }\ntype Pick=crate::Left<i32>;\n"
-            "pub fn f(x:&crate::Pick)->i32{x.n}",
-            2,
-        ),
-        (
-            _LEFT_RIGHT + "pub fn read(x:&crate::Pick)->i32 {x.n}\ntype Pick=Left;",
-            2,
-        ),
-        (
-            _LEFT_RIGHT + "type Pick=Left; type Via=crate::Pick; type End=crate::Via;\n"
-            "pub fn read(x:&crate::End)->i32 {x.n}",
-            2,
-        ),
-        (_LEFT_RIGHT + "type Pick=Left;\npub fn f(){let _=move |x:&crate::Pick| x.n;}", 2),
-        (
-            _LEFT_RIGHT + "type Pick=Left;\npub fn f(){let _=||{let _=|x:&crate::Pick| x.n;};}",
-            2,
-        ),
-        (
-            _LEFT_RIGHT + "type Pick=Left;\npub fn f(){fn g(x:&crate::Pick)->i32 {x.n} let _=g;}",
-            2,
-        ),
-        (
-            _LEFT_RIGHT + "type Pick=Left;\nstruct H;\n"
-            "impl H { fn read(&self, x:&crate::Pick)->i32 {x.n} }\n"
-            "pub fn go(h:&H)->i32 {h.read(&Left{n:1})}",
-            2,
-        ),
-        (
-            "struct Left<T> { n:T }\nstruct Right { n:i32 }\n"
-            "type Pick=Left<i32>; type Via=crate::Pick;\npub fn f(x:&Via)->i32{x.n}",
-            2,
-        ),
-        (
-            "struct Left<T> { n:T }\nstruct Right { n:i32 }\ntype Pick=&'static Left<i32>;\n"
-            "pub fn f(x:&crate::Pick)->i32{x.n}",
-            2,
-        ),
-        (
-            _LEFT_RIGHT
-            + "type PickA=Left; type PickB=Right;\npub fn read(x:&crate::PickA)->i32 {x.n}",
-            2,
-        ),
-    ],
-    ids=[
-        "A01",
-        "A02",
-        "A07",
-        "A08",
-        "A09",
-        "X01",
-        "X02",
-        "X03",
-        "X10",
-        "H01",
-        "H02",
-        "UA01",
-        "UA06",
-        "UA07",
-        "UA08",
-        "UA09",
-        "UA10",
-        "UA11",
-        "UA12",
-        "UA17",
-    ],
-)
-def test_qualified_alias_chain_keeps_the_concrete_type_it_ends_at(
-    source: str, expected: int
-) -> None:
-    """`type Pick = Left` makes `&crate::Pick` name `Left`, so the unread field stays visible.
-
-    A bare right-hand name, a reference to it and a generic concrete name all end the
-    chain at the declaration they spell.
-    """
-    assert _diagnostics(source) == [("unused.field", expected, 16)]
-
-
-@pytest.mark.parametrize(
-    ("source", "expected"),
-    [
-        (
-            "mod m { pub struct Left { pub n: i32 } pub struct Right { pub n: i32 } "
-            "type Pick = Left; pub fn read(x: &self::Pick) -> i32 { x.n } }",
-            [("unused.field", 1, 63)],
-        ),
-        (
-            "struct Left;\nstruct Right(u8);\ntype Pick=Left;\npub fn f(_: &crate::Pick) {}",
-            [],
-        ),
-        (
-            _LEFT_RIGHT + "type Pick=Left;\npub fn read(x:&Pick)->i32 {x.n}",
-            [("unused.field", 2, 16)],
-        ),
-    ],
-    ids=["UA02", "UA18", "A19"],
-)
-def test_alias_chain_terminal_controls_keep_their_evidence(
-    source: str, expected: list[Diagnostic]
-) -> None:
-    """A module-local alias resolves through `self::`, and unit and tuple structs list no field.
-
-    A19 keeps the bare same-module form answering exactly as before.
-    """
-    assert _diagnostics(source) == expected
-
-
 _EPRINT_MACRO = "macro_rules! eprintln { ($s:literal,$v:ident=$e:expr) => {{let _=&$v;}}; }"
 _PRINT_MACRO = "macro_rules! print { ($s:literal,$v:ident=$e:expr) => {{let _=&$v;}}; }"
 _EPRINT_CALL = 'pub fn show(p:i32){eprintln!("{p}",p=7);}'
@@ -2906,137 +2543,6 @@ def test_active_exporters_keep_consuming_the_payload(
     source: str, expected: list[Diagnostic]
 ) -> None:
     """An active exporter, `all()` and a text-scope macro ahead of the call still shadow it."""
-    assert _diagnostics(source) == expected
-
-
-_OWN_ALIAS_PARAMETER_CASES: dict[str, tuple[str, list[Diagnostic]]] = {
-    "II-identity-default-homonym": (
-        (
-            "struct L { v:i32 }\n"
-            "struct R { v:i32 }\n"
-            "type Id<L=R>=L; type Start=crate::Id;\n"
-            "pub fn run(x:&crate::Start)->i32{x.v}"
-        ),
-        [],
-    ),
-    "p19 b01": (
-        (
-            "struct L { v:i32 }\n"
-            "struct R { v:i32 }\n"
-            "type Id<L=R>=L; type Start=crate::Id;\n"
-            "pub fn run(x:&crate::Start)->i32{x.v}"
-        ),
-        [],
-    ),
-    "p19 b02": (
-        (
-            "struct L { v:i32 }\n"
-            "struct R { v:i32 }\n"
-            "type Id<L>=L; type Start=crate::Id<R>;\n"
-            "pub fn run(x:&crate::Start)->i32{x.v}"
-        ),
-        [],
-    ),
-    "p19 b03": (
-        (
-            "struct L { v:i32 }\n"
-            "struct R { v:i32 }\n"
-            "type Id<L=R>=L; type Start=Id;\n"
-            "pub fn run(x:&Start)->i32{x.v}"
-        ),
-        [],
-    ),
-    "p19 b04": (
-        ("struct L { v:i32 }\nstruct R { v:i32 }\ntype Id<L=R>=L;\npub fn run(x:&Id)->i32{x.v}"),
-        [],
-    ),
-    "p19 b05": (
-        (
-            "struct L { v:i32 }\n"
-            "struct R { v:i32 }\n"
-            "type Id<L=R>=Vec<L>; type Start=crate::Id;\n"
-            "pub fn run(x:&crate::Start)->i32{x[0].v}"
-        ),
-        [],
-    ),
-    "p19 b07": (
-        (
-            "struct L { v:i32 }\n"
-            "struct R { v:i32 }\n"
-            "type Id<L=R>=L; type Start=crate::Id<crate::L>;\n"
-            "pub fn run(x:&crate::Start)->i32{x.v}"
-        ),
-        [],
-    ),
-    "p19 b08": (
-        (
-            "struct L { v:i32 }\n"
-            "struct R { v:i32 }\n"
-            "type Id<V=L>=V;type Next=crate::Id;type Start=self::Next;\n"
-            "pub fn run(x:&crate::Start)->i32{x.v}"
-        ),
-        [],
-    ),
-    "p19 b09": (
-        (
-            "struct L { v:i32 }\n"
-            "struct R { v:i32 }\n"
-            "type Id<X=R>=X; type X=crate::Id;\n"
-            "pub fn run(x:&X)->i32{x.v}"
-        ),
-        [],
-    ),
-    "p19 b10": (
-        (
-            "struct L { v:i32 }\n"
-            "struct R { v:i32 }\n"
-            "type Id = L; type Start=crate::Id;\n"
-            "pub fn run(x:&crate::Start)->i32{x.v}"
-        ),
-        [("unused.field", 2, 12)],
-    ),
-    "p19 b11": (
-        (
-            "struct R { v:i32 }\n"
-            "type Id<L=R>=L; type Start=crate::Id;\n"
-            "pub fn run(x:&crate::Start)->i32{x.v}"
-        ),
-        [],
-    ),
-    "p19 b13": (
-        (
-            "struct L { v:i32 }\n"
-            "struct R { v:i32 }\n"
-            "mod m {pub(crate) type Id<L=crate::R>=L;} type Start=crate::m::Id;\n"
-            "pub fn run(x:&crate::Start)->i32{x.v}"
-        ),
-        [],
-    ),
-    "p19 b14": (
-        (
-            "struct L { v:i32 }\n"
-            "struct R { v:i32 }\n"
-            "type Id<'a,L=R>=L; type Start=crate::Id<'static>;\n"
-            "pub fn run(x:&crate::Start)->i32{x.v}"
-        ),
-        [],
-    ),
-}
-
-
-@pytest.mark.parametrize(
-    ("source", "expected"),
-    list(_OWN_ALIAS_PARAMETER_CASES.values()),
-    ids=list(_OWN_ALIAS_PARAMETER_CASES),
-)
-def test_alias_right_hand_side_naming_its_own_parameter_stops_the_chain(
-    source: str, expected: list[Diagnostic]
-) -> None:
-    """`type Id<L = R> = L` names its parameter, not a same-named type of the file.
-
-    The chain stops without substituting a default or argument, while an alias without
-    that parameter still follows a homonym the file declares.
-    """
     assert _diagnostics(source) == expected
 
 
@@ -3129,32 +2635,6 @@ _STOPPED_PARAMETER_CASES: dict[str, tuple[str, list[Diagnostic]]] = {
         ),
         [],
     ),
-    "b-param-is-not-qualified-final": (
-        (
-            "struct L { v:i32 }\n"
-            "struct R { v:i32 }\n"
-            "mod m{pub(crate) type L<T>=T;} type Id<L=R>=crate::m::L<L>; type "
-            "Alias=Id;pub fn read(x:&Alias)->i32{x.v}"
-        ),
-        [("unused.field", 2, 12)],
-    ),
-    "b-no-parameter-const-control": (
-        (
-            "struct L { v:i32 }\n"
-            "struct R { v:i32 }\n"
-            "type Id<const L:usize>=crate::L; type Alias=Id<3>;pub fn "
-            "read(x:&Alias)->i32{x.v}"
-        ),
-        [("unused.field", 2, 12)],
-    ),
-    "b-raw-identifier-param": (
-        (
-            "struct L { v:i32 }\n"
-            "struct R { v:i32 }\n"
-            "type Id<r#L=R>=L;type Alias=Id;pub fn read(x:&Alias)->i32{x.v}"
-        ),
-        [("unused.field", 2, 12)],
-    ),
     "b-raw-identifier-rhs": (
         (
             "struct L { v:i32 }\n"
@@ -3162,15 +2642,6 @@ _STOPPED_PARAMETER_CASES: dict[str, tuple[str, list[Diagnostic]]] = {
             "type Id<L=R>=r#L;type Alias=Id;pub fn read(x:&Alias)->i32{x.v}"
         ),
         [],
-    ),
-    "b-raw-keyword-equivalent": (
-        (
-            "struct L { v:bool }\n"
-            "struct R { v:i32 }\n"
-            "type Id<r#L=R>=L;type Alias=Id;\n"
-            "pub fn read(x:&Alias)->i32{x.v}"
-        ),
-        [("unused.field", 2, 12)],
     ),
     "b-lifetime-and-const": (
         (
@@ -3228,14 +2699,6 @@ _STOPPED_PARAMETER_CASES: dict[str, tuple[str, list[Diagnostic]]] = {
             "read(&self, x:&Id)->i32{x.v}}}"
         ),
         [],
-    ),
-    "B-B-resolved-alias-param-control": (
-        (
-            "struct Id { v:bool }\n"
-            "struct R { v:i32 }\n"
-            "mod p{pub(crate) type Id=crate::R; pub fn read(x:&Id)->i32{x.v}}"
-        ),
-        [("unused.field", 1, 13)],
     ),
     "i2-07 trait method param, own-module alias with default": (
         (
@@ -3462,13 +2925,6 @@ _RESULT_EVIDENCE_CASES: dict[str, tuple[str, list[Diagnostic]]] = {
         ),
         [],
     ),
-    "n4-resolved-control": (
-        (
-            "struct L { v:bool }\nstruct R { v:i32 }\nmod m{pub(crate) type L=crate::R; pub fn "
-            "make()->L{crate::R{v:2}} pub fn run()->i32{make().v}}\n"
-        ),
-        [("unused.field", 1, 12)],
-    ),
     "n5-discarded-stopped": (
         (
             "struct L { v:bool }\nstruct R { v:i32 }\ntrait Tr{type R;} struct X; impl Tr for X"
@@ -3539,9 +2995,8 @@ def test_known_limit_01_only_inline_modules_of_this_file_answer_a_path() -> None
     nothing is reported.
     """
     confirmed = (
-        "struct L { v:i32 }\nstruct R { v:i32 }\n"
-        "mod m { pub(crate) type Pick = crate::R; }\n"
-        "pub fn read(x: &crate::m::Pick) -> i32 { x.v }\n"
+        "struct L { v:i32 }\nmod m { pub struct R { pub v: i32 } }\n"
+        "pub fn read(x: &crate::m::R) -> i32 { x.v }\n"
     )
     assert _diagnostics(confirmed) == [("unused.field", 1, 12)]
     reexported = (
@@ -3555,3 +3010,24 @@ def test_known_limit_01_only_inline_modules_of_this_file_answer_a_path() -> None
         "pub fn go() { crate::n::work(); }\n"
     )
     assert _diagnostics(globbed) == []
+
+
+def test_known_limit_04_type_aliases_and_renames_carry_no_type_evidence() -> None:
+    """An annotation naming a type alias or a rename carries no type evidence.
+
+    A confirmed inline-module path whose terminal is a type alias, a plain name this file
+    aliases or renames, and a result written with an alias all leave their member reads
+    unresolved, so the same-named fields they could name are not reported.
+    """
+    member = "struct L { v:bool }\nstruct R { v:i32 }\n"
+    alias = member + (
+        "mod m { pub(crate) type Pick = crate::R; }\n"
+        "pub fn read(x: &crate::m::Pick) -> i32 { x.v }\n"
+    )
+    assert _diagnostics(alias) == []
+    renamed = "struct R { v:i32 }\nuse crate::R as Pick;\npub fn read(x: &Pick) -> i32 { x.v }\n"
+    assert _diagnostics(renamed) == []
+    result = member + (
+        "type Pick = R;\npub fn make() -> Pick { R { v: 1 } }\npub fn run() -> i32 { make().v }\n"
+    )
+    assert _diagnostics(result) == []
