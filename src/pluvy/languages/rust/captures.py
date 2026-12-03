@@ -2,11 +2,11 @@
 
 from tree_sitter import Node
 
-from pluvy.languages.rust.attributes import _module_attribute_paths
 from pluvy.languages.rust.bindings import _visible_binding
 from pluvy.languages.rust.imports import COMMENTS, PATHS, ImportValues, _path_text
 from pluvy.languages.rust.patterns import _CONTAINERS as _PATTERN_CONTAINERS
-from pluvy.parsing.treesitter import field, node_text
+from pluvy.parsing.treesitter import field, node_text, walk
+from pluvy.semantics.index import SemanticIndex
 
 FORMATS = frozenset({"string_literal", "raw_string_literal"})
 PRINT_MACROS = frozenset({"println", "print", "eprintln", "eprint"})
@@ -16,9 +16,6 @@ _FUNCTIONS = frozenset({"function_item", "closure_expression"})
 _BINDING_OWNERS = frozenset(
     {"let_declaration", "for_expression", "let_condition", "match_arm", "parameter"}
 )
-_SCOPE_CONTAINERS = frozenset({"source_file", "declaration_list", "block"})
-_STANDARD_ROOTS = frozenset({"std", "core", "alloc"})
-_MACRO_USE = "macro_use"
 _ALIGNMENTS = frozenset({"<", ">", "^"})
 
 
@@ -92,96 +89,23 @@ def _captures_name(invocation: Node, name: str) -> bool:
 
 
 def _format_macro(invocation: Node) -> bool:
-    """Report a standard format macro, since only it reads ``name = value`` labels."""
-    return _standard_macro(invocation, FORMAT_MACROS)
+    """Report a macro whose path ends in a format name, since it reads ``name = value``."""
+    return _macro_name(invocation) in FORMAT_MACROS
 
 
 def _standard_print(invocation: Node) -> bool:
-    """Report a standard print macro at this call site."""
-    return _standard_macro(invocation, PRINT_MACROS)
+    """Report a macro whose path ends in a print name."""
+    return _macro_name(invocation) in PRINT_MACROS
 
 
-def _standard_macro(invocation: Node, names: frozenset[str]) -> bool:
-    """Report a standard macro identity from the path this call site spells.
-
-    A qualified path reaches a standard library macro through one of its roots, while a
-    bare name is standard unless a ``macro_rules`` item ahead of this call replaces it.
-    """
-    segments = _macro_segments(invocation)
-    if not segments or segments[-1] not in names:
-        return False
-    if len(segments) > 1:
-        return len(segments) == 2 and segments[0] in _STANDARD_ROOTS
-    return not _shadowed(invocation, segments[-1])
-
-
-def _macro_segments(invocation: Node) -> tuple[str, ...]:
-    """Spell the macro path this invocation names segment by segment from its syntax."""
+def _macro_name(invocation: Node) -> str:
+    """Read the last segment of the macro path one invocation spells."""
     macro = field(invocation, "macro")
     if macro is None:
-        return ()
+        return ""
     if macro.type in PATHS:
-        return tuple(_path_text(macro).split("::"))
-    return (node_text(macro),) if macro.type == "identifier" else ()
-
-
-def _shadowed(invocation: Node, name: str) -> bool:
-    """Report a ``macro_rules`` item that replaces the bare macro at this point.
-
-    Textual scope runs from the definition to the end of the module or block that
-    declares it, and a macro declared in an inner module never reaches the module
-    around it, so only the containers around the call can shadow it. A ``macro_use``
-    module exports the macros it declares only once the module ends, so a call inside it
-    keeps the order of its own item list.
-    """
-    point = invocation.start_byte
-    current = invocation.parent
-    while current is not None:
-        if current.type in _SCOPE_CONTAINERS and any(
-            _shadows(child, point, name) for child in current.named_children
-        ):
-            return True
-        current = current.parent
-    return False
-
-
-def _shadows(node: Node, point: int, name: str) -> bool:
-    """Report an item of this container that replaces the bare macro at the call point.
-
-    A ``macro_rules`` item reaches every later node of the container it is written in. A
-    ``macro_use`` module exports its macros once it ends, so a call inside it keeps the
-    order its own item list has.
-    """
-    if node.type == "macro_definition":
-        return node.start_byte < point and _defined_name(node) == name
-    return node.type == "mod_item" and node.end_byte <= point and _exports_macro(node, name)
-
-
-def _exports_macro(node: Node, name: str) -> bool:
-    """Report a ``macro_use`` module that puts one macro into the enclosing text scope.
-
-    A ``macro_use`` module exports the macros it declares directly, and the macros of
-    each nested module that carries the attribute as well. The nested modules are
-    visited with an explicit stack, so deep nesting cannot exhaust the interpreter stack.
-    """
-    pending: list[Node] = [node]
-    while pending:
-        current = pending.pop()
-        if current.type == "macro_definition":
-            if _defined_name(current) == name:
-                return True
-            continue
-        if current.type != "mod_item" or _MACRO_USE not in _module_attribute_paths(current):
-            continue
-        body = field(current, "body")
-        if body is not None:
-            pending.extend(body.named_children)
-    return False
-
-
-def _defined_name(node: Node) -> str:
-    declared = field(node, "name")
-    return node_text(declared) if declared is not None else ""
+        return _path_text(macro).rsplit("::", 1)[-1]
+    return node_text(macro)
 
 
 def _named_arguments(invocation: Node) -> frozenset[str]:
@@ -228,6 +152,42 @@ def _argument_name_token(node: Node) -> bool:
     ):
         return False
     return _format_macro(tree.parent)
+
+
+def _captured_bindings(index: SemanticIndex) -> frozenset[int]:
+    """Collect the bindings an inline capture names at its own macro call site.
+
+    Every string literal inside a macro token tree contributes the ``{name}`` captures it
+    spells. A name a standard format macro also passes as an explicit named argument still
+    counts, because the macro the analysis cannot see may read the name token. The macro
+    name is never inspected, so treating a non-format macro's literal as captures can only
+    make the analysis report less.
+    """
+    targets: set[int] = set()
+    for node in walk(index.context.root):
+        if node.type == "macro_invocation":
+            targets.update(_invocation_captures(index, node))
+    return frozenset(targets)
+
+
+def _invocation_captures(index: SemanticIndex, node: Node) -> frozenset[int]:
+    """Collect the bindings one macro call's own inline captures name."""
+    tree = _token_tree(node)
+    if tree is None:
+        return frozenset()
+    scope = index.locations.get(node.id, 0)
+    return frozenset(
+        symbol.node.id
+        for literal in _literals(tree)
+        for name in _capture_names(literal)
+        for symbol in (index.lookup(name, scope, value=True),)
+        if symbol is not None
+    )
+
+
+def _literals(tree: Node) -> tuple[str, ...]:
+    """Collect the text of every string literal inside one token tree."""
+    return tuple(node_text(node) for node in walk(tree) if node.type in FORMATS)
 
 
 def _capture_names(literal: str) -> frozenset[str]:

@@ -253,7 +253,6 @@ def test_unapproved_call_shapes_stay_an_internal_use(argument: str) -> None:
 _UNWRAPPED_ENCODER = "let p = serde_json::to_string(&1).unwrap();"
 _RESULT_HEADER = "pub fn go() -> Result<(), serde_json::Error> {"
 _LABELLED_MACRO = "macro_rules! take { ($v:ident = $e:expr) => { drop(&$v) }; }\n"
-_SHADOWED_PRINT_MACRO = "macro_rules! print { ($v:ident = $e:expr) => { drop(&$v) }; }\n"
 _PAYLOAD_MACROS = (
     _LABELLED_MACRO
     + 'macro_rules! wrap { ($a:expr) => { println!("{}", $a) }; }\n'
@@ -410,14 +409,6 @@ def test_custom_macro_payload_stays_an_internal_use(body: str) -> None:
     """A payload handed to a non-format macro remains an internal use of the encoder."""
     source = f"{_PAYLOAD_MACROS}pub fn f() {{ {body} }}"
     assert _diagnostics(source) == [(_INTERNAL_USE, 4, 22)]
-
-
-def test_redefined_print_macro_reads_its_equality_as_a_plain_name() -> None:
-    """A local macro_rules item replacing a print macro drops the format-label reading."""
-    source = (
-        f'{_SHADOWED_PRINT_MACRO}pub fn f() {{ {_ENCODER} print!(p = 1); println!("{{}}", p); }}'
-    )
-    assert _diagnostics(source) == [(_INTERNAL_USE, 2, 22)]
 
 
 def test_parameter_named_like_a_format_label_stays_unread() -> None:
@@ -1437,127 +1428,8 @@ def test_use_namespace_neighbours_keep_their_targets(
     assert _diagnostics(source) == expected
 
 
-def _macro_rules(name: str) -> str:
-    """Spell the two-armed replacement the probe corpus writes for a standard macro.
-
-    The first arm reads the labelled invocation and the second swallows every other one,
-    so ``println!("{p}", p = 1)`` and ``println!("{}", p)`` both stay valid Rust.
-    """
-    arms = "($s:literal, $v:ident = $e:expr) => { let _ = &$v; }; ($($t:tt)*) => { let _ = 0; };"
-    return f"macro_rules! {name} {{ {arms} }}\n"
-
-
 _LABEL_CALL = 'println!("{p}", p = 1);'
 _FN_LABEL = "pub fn f(p: i32) { " + _LABEL_CALL + " }"
-
-_MACRO_CALL_SITE_IDENTITY = [
-    ('pub fn f(p: i32) { std::println!("{p}", p = 1); }', [("unused.parameter", 1, 10)]),
-    ('pub fn f(p: i32) { ::std::println!("{p}", p = 1); }', [("unused.parameter", 1, 10)]),
-    ('pub fn f(p: i32) { std :: println!("{p}", p = 1); }', [("unused.parameter", 1, 10)]),
-    ('pub fn f(p: i32) { let _ = std::format!("{p}", p = 1); }', [("unused.parameter", 1, 10)]),
-    (
-        'pub fn f(p: i32) { let _ = std::format_args!("{p}", p = 1); }',
-        [("unused.parameter", 1, 10)],
-    ),
-    (
-        'pub fn f(p: i32) { let _ = core::format_args!("{p}", p = 1); }',
-        [("unused.parameter", 1, 10)],
-    ),
-    (
-        'extern crate alloc; pub fn f(p: i32) { let _ = alloc::format!("{p}", p = 1); }',
-        [("unused.parameter", 1, 30)],
-    ),
-    ('pub fn f(p: i32) { let _ = ::std::format!("{p}", p = 1); }', [("unused.parameter", 1, 10)]),
-    ('pub fn f(p: i32) { std::print!("{p}", p = 1); }', [("unused.parameter", 1, 10)]),
-    ('pub fn f(p: i32) { std::eprintln!("{p}", p = 1); }', [("unused.parameter", 1, 10)]),
-    ('pub fn f(p: i32) { std::eprint!("{p}", p = 1); }', [("unused.parameter", 1, 10)]),
-    (
-        'pub fn f(p: i32) { let _ = ::std::format_args!("{p}", p = 1); }',
-        [("unused.parameter", 1, 10)],
-    ),
-    (_FN_LABEL + "\n" + _macro_rules("println"), [("unused.parameter", 1, 10)]),
-    (
-        'mod m { pub fn f(p: i32) { println!("{p}", p = 1); } }\nmod n { '
-        + _macro_rules("println")
-        + " }",
-        [("unused.parameter", 1, 18)],
-    ),
-    (
-        "pub fn f(p: i32) { " + _LABEL_CALL + _macro_rules("println") + " }",
-        [("unused.parameter", 1, 10)],
-    ),
-    (
-        "mod inner { " + _macro_rules("println") + " }\n" + _FN_LABEL,
-        [("unused.parameter", 3, 10)],
-    ),
-    (
-        'mod m { pub fn f(p: i32) { println!("{p}", p = 1); } ' + _macro_rules("println") + " }",
-        [("unused.parameter", 1, 18)],
-    ),
-    (
-        _macro_rules("format") + 'pub fn f(p: i32, q: i32) { format!("{p}", p = 1); '
-        'let _ = std::format!("{q}", q = 1); }',
-        [("unused.parameter", 2, 18)],
-    ),
-    (
-        _macro_rules("println") + 'pub fn f(p: i32) { std::println!("{p}", p = 1); }',
-        [("unused.parameter", 2, 10)],
-    ),
-    (
-        "pub fn f(p: i32) { { " + _LABEL_CALL + " } { " + _macro_rules("println") + " } }",
-        [("unused.parameter", 1, 10)],
-    ),
-    (
-        "pub fn f(p: i32) { { " + _macro_rules("println") + " } { " + _LABEL_CALL + " } }",
-        [("unused.parameter", 1, 10)],
-    ),
-    (
-        "mod m { mod inner { " + _macro_rules("println") + " } "
-        'pub fn f(p: i32) { println!("{p}", p = 1); } }',
-        [("unused.parameter", 2, 13)],
-    ),
-]
-
-
-@pytest.mark.parametrize(("source", "expected"), _MACRO_CALL_SITE_IDENTITY)
-def test_standard_macro_identity_follows_the_call_site(
-    source: str, expected: list[Diagnostic]
-) -> None:
-    """A qualified path always reaches a standard root, and a later or inner macro never shadows."""
-    assert _diagnostics(source) == expected
-
-
-_MACRO_USE_ROWS = [
-    ("#[macro_use] mod m { " + _macro_rules("println") + " }\n" + _FN_LABEL, []),
-    ("#[macro_use]\nmod m { " + _macro_rules("println") + " }\n" + _FN_LABEL, []),
-    (
-        "#[macro_use]\nmod m { #[macro_use] mod n { "
-        + _macro_rules("println")
-        + " } }\n"
-        + _FN_LABEL,
-        [],
-    ),
-    (
-        "#[macro_use] mod m { "
-        + _macro_rules("println")
-        + ' }\nmod n { pub fn f(p: i32) { println!("{p}", p = 1); } }',
-        [],
-    ),
-    (
-        "pub fn f(p: i32) { "
-        + _LABEL_CALL
-        + " }\n#[macro_use] mod m { "
-        + _macro_rules("println")
-        + " }",
-        [("unused.parameter", 1, 10)],
-    ),
-]
-
-
-@pytest.mark.parametrize(("source", "expected"), _MACRO_USE_ROWS)
-def test_macro_use_module_exports_its_macros(source: str, expected: list[Diagnostic]) -> None:
-    """A ``macro_use`` module exports its macros from its own item to the module's end."""
-    assert _diagnostics(source) == expected
 
 
 _STRING_ENCODER = "let p = serde_json::to_string(&1).unwrap();"
@@ -1566,83 +1438,6 @@ _PAYLOAD_MACRO_RULES = (
     "macro_rules! println { ($s:literal, $v:ident = $e:expr) => { let _ = &$e; }; "
     "($($t:tt)*) => { let _ = 0; }; }\n"
 )
-
-_MACRO_CALL_SITE_NEIGHBOURS = [
-    (_macro_rules("println") + _FN_LABEL, []),
-    ("pub fn f(p: i32) { " + _macro_rules("println") + _LABEL_CALL + " }", []),
-    (
-        _macro_rules("println")
-        + 'pub fn f(p: i32) { fn g(p: i32) { println!("{p}", p = 1); } g(p); }',
-        [],
-    ),
-    (
-        _macro_rules("println") + 'mod inner { pub fn f(p: i32) { println!("{p}", p = 1); } }',
-        [],
-    ),
-    (
-        "mod m { " + _macro_rules("println") + ' pub fn f(p: i32) { println!("{p}", p = 1); } }',
-        [],
-    ),
-    (
-        _macro_rules("my_print") + _FN_LABEL,
-        [("unused.parameter", 2, 10)],
-    ),
-    ('pub fn f(p: i32) { let _ = p; std::println!("{p}", p = 1); }', []),
-    (_macro_rules("println") + 'pub fn f(p: i32) { println!("{}", p); }', []),
-    (
-        "mod m { " + _macro_rules("println") + " mod inner { pub fn f(p: i32) { "
-        'println!("{p}", p = 1); } } }',
-        [],
-    ),
-    (
-        "mod m { "
-        + _macro_rules("println")
-        + " }\n"
-        + f'pub fn go() {{ {_STRING_ENCODER} println!("{{}}", p); }}',
-        [],
-    ),
-    (
-        f'pub fn go() {{ {_STRING_ENCODER} std::println!("{{p}}"); }}',
-        [],
-    ),
-    (
-        f'pub fn go() {{ {_STRING_ENCODER} println!("{{p}}"); }}\n' + _macro_rules("println"),
-        [],
-    ),
-    (
-        _macro_rules("println")
-        + 'pub fn go() { let p = serde_json::to_string(&1); println!("{p}"); }',
-        [("type.broad", 2, 23)],
-    ),
-    (
-        _macro_rules("println") + "pub fn go() { let p = serde_json::to_string(&1).unwrap(); "
-        'println!(p = 1); println!("{}", p); }',
-        [("type.broad", 2, 23)],
-    ),
-    (
-        _macro_rules("take")
-        + 'pub fn go() { let p = serde_json::to_string(&1).unwrap(); take!("{p}"); }',
-        [("type.broad", 2, 23)],
-    ),
-    (
-        _macro_rules("println")
-        + 'pub fn go() { let p = serde_json::to_string(&1).unwrap(); println!("{p}", p = 1); }',
-        [("type.broad", 2, 23)],
-    ),
-    (
-        _PAYLOAD_MACRO_RULES
-        + 'pub fn go() { let p = serde_json::to_string(&1); println!("{}", msg=p.unwrap()); }',
-        [("type.broad", 2, 23)],
-    ),
-]
-
-
-@pytest.mark.parametrize(("source", "expected"), _MACRO_CALL_SITE_NEIGHBOURS)
-def test_macro_call_site_neighbours_keep_their_identity(
-    source: str, expected: list[Diagnostic]
-) -> None:
-    """Textual scope, unrelated macro names and output recognition stay as they were."""
-    assert _diagnostics(source) == expected
 
 
 _ENUM_TY = "pub enum Ty { A }\n"
@@ -2042,241 +1837,7 @@ _MACRO_USE_PRINT = (
     "macro_rules! println { ($s:literal, $v:ident = $e:expr) => {{ let _ = &$v; }}; "
     "($($t:tt)*) => {{ let _ = 0; }}; }"
 )
-_ENCODED_PARAMETER = "let p = serde_json::to_string(&1).unwrap();"
 _LABEL = 'println!("{p}", p = 1);'
-
-
-@pytest.mark.parametrize(
-    ("source", "expected"),
-    [
-        (
-            "mod m {\n#![macro_use]\n" + _MACRO_USE_PRINT + "\n}\n"
-            "pub fn f(p: i32) { " + _LABEL + " }\n",
-            [],
-        ),
-        (
-            "mod m {\n#![macro_use]\n" + _MACRO_USE_PRINT + "\n}\n"
-            "pub fn f(p: i32) { { " + _LABEL + " } }\n",
-            [],
-        ),
-        (
-            "mod m {\n//! doc\n#![macro_use]\n" + _MACRO_USE_PRINT + "\n}\n"
-            "pub fn f(p: i32) { " + _LABEL + " }\n",
-            [],
-        ),
-        (
-            "mod m {\n#![macro_use]\n// comment\n" + _MACRO_USE_PRINT + "\n}\n"
-            "pub fn f(p: i32) { " + _LABEL + " }\n",
-            [],
-        ),
-        (
-            "mod m {\n#![macro_use]\n" + _MACRO_USE_PRINT + "\n}\n"
-            "pub fn f() { " + _ENCODED_PARAMETER + ' println!("{}", p); }\n',
-            [("type.broad", 5, 22)],
-        ),
-    ],
-)
-def test_inner_macro_use_attribute_exports_the_module(
-    source: str, expected: list[Diagnostic]
-) -> None:
-    """An inner ``#![macro_use]`` attribute exports a module exactly like the outer form."""
-    assert _diagnostics(source) == expected
-
-
-@pytest.mark.parametrize(
-    ("source", "expected"),
-    [
-        (
-            "mod m {\n#![allow(dead_code)]\n" + _MACRO_USE_PRINT + "\n}\n"
-            "pub fn f(p: i32) { " + _LABEL + " }\n",
-            [("type.suppression", 2, 1), ("unused.parameter", 5, 10)],
-        ),
-        (
-            "pub fn g() { mod m {\n#![macro_use]\n" + _MACRO_USE_PRINT + "\n} }\n"
-            "pub fn f(p: i32) { " + _LABEL + " }\n",
-            [("unused.parameter", 5, 10)],
-        ),
-        (
-            "pub fn f(p: i32) { " + _LABEL + " }\n"
-            "mod m {\n#![macro_use]\n" + _MACRO_USE_PRINT + "\n}\n",
-            [("unused.parameter", 1, 10)],
-        ),
-        (
-            "mod m {\n#![macro_use]\n" + _MACRO_USE_PRINT + "\n}\n"
-            'pub fn f(p: i32) { let _ = format!("{p}", p = 1); }\n',
-            [("unused.parameter", 5, 10)],
-        ),
-        (
-            "mod m {\n#![macro_use]\n" + _MACRO_USE_PRINT + "\n"
-            "pub fn f(p: i32) { " + _LABEL + " }\n}\n",
-            [],
-        ),
-    ],
-)
-def test_inner_macro_use_attribute_keeps_its_textual_boundary(
-    source: str, expected: list[Diagnostic]
-) -> None:
-    """Only an exporting module of the same text scope and macro name hides the call."""
-    assert _diagnostics(source) == expected
-
-
-_MACRO_USE_MODULE = (
-    "#[macro_use]\nmod m { pub fn f(p: i32) { " + _LABEL + " } " + _MACRO_USE_PRINT + " }\n"
-)
-
-
-@pytest.mark.parametrize(
-    ("source", "expected"),
-    [
-        (
-            "#[macro_use]\nmod m { pub fn f(p: i32) { "
-            + _LABEL
-            + " } "
-            + _MACRO_USE_PRINT
-            + " }\n",
-            [("unused.parameter", 2, 18)],
-        ),
-        (
-            "#[macro_use]\nmod m { pub fn f() { "
-            + _ENCODED_PARAMETER
-            + ' println!("{}", p); } '
-            + _MACRO_USE_PRINT
-            + " }\n",
-            [],
-        ),
-        (
-            _MACRO_USE_MODULE + "pub fn g(p: i32) { " + _LABEL + " }\n",
-            [("unused.parameter", 2, 18)],
-        ),
-        (
-            "#[macro_use]\nmod m { pub fn f(p: i32) { { "
-            + _LABEL
-            + " } } "
-            + _MACRO_USE_PRINT
-            + " }\n",
-            [("unused.parameter", 2, 18)],
-        ),
-        (
-            "#[macro_use]\nmod m { pub fn f(p: i32) { "
-            + _LABEL
-            + " } "
-            + _MACRO_USE_PRINT
-            + " pub fn g(p: i32) { "
-            + _LABEL
-            + " } }\n",
-            [("unused.parameter", 2, 18)],
-        ),
-        (
-            "#[macro_use]\nmod m { pub fn f() { "
-            + _ENCODED_PARAMETER
-            + ' println!("{}", p); } '
-            + _MACRO_USE_PRINT
-            + " }\n"
-            'pub fn g() { let q = serde_json::to_string(&1).unwrap(); println!("{}", q); }\n',
-            [("type.broad", 3, 22)],
-        ),
-        (
-            "#[macro_use]\nmod outer { mod m { pub fn f(p: i32) { "
-            + _LABEL
-            + " } } "
-            + _MACRO_USE_PRINT
-            + " }\n",
-            [("unused.parameter", 2, 30)],
-        ),
-        (
-            "#[macro_use]\nmod m { mod inner { pub fn f(p: i32) { "
-            + _LABEL
-            + " } } "
-            + _MACRO_USE_PRINT
-            + " }\n",
-            [("unused.parameter", 2, 30)],
-        ),
-    ],
-)
-def test_macro_use_module_exports_only_after_it_ends(
-    source: str, expected: list[Diagnostic]
-) -> None:
-    """A call inside an exporting module keeps the definition order of its own item list."""
-    assert _diagnostics(source) == expected
-
-
-@pytest.mark.parametrize(
-    ("source", "expected"),
-    [
-        (
-            "#[macro_use]\nmod m { "
-            + _MACRO_USE_PRINT
-            + " pub fn f(p: i32) { "
-            + _LABEL
-            + " } }\n",
-            [],
-        ),
-        (
-            "#[macro_use]\nmod m { pub fn f(p: i32) { " + _LABEL + " } "
-            "mod inner { " + _MACRO_USE_PRINT + " } }\n",
-            [("unused.parameter", 2, 18)],
-        ),
-        (
-            "mod n { pub fn f(p: i32) { "
-            + _LABEL
-            + " } }\n#[macro_use]\nmod m { "
-            + _MACRO_USE_PRINT
-            + " }\n",
-            [("unused.parameter", 1, 18)],
-        ),
-        (
-            "#[macro_use]\nmod m { " + _MACRO_USE_PRINT + " }\n"
-            "mod n { pub fn f(p: i32) { " + _LABEL + " } }\n",
-            [],
-        ),
-        (
-            "mod m { " + _MACRO_USE_PRINT + " pub fn f(p: i32) { " + _LABEL + " } }\n",
-            [],
-        ),
-        (
-            "mod m { pub fn f(p: i32) { " + _LABEL + " } " + _MACRO_USE_PRINT + " }\n",
-            [("unused.parameter", 1, 18)],
-        ),
-        (
-            "#[macro_use]\nmod m { "
-            + _MACRO_USE_PRINT
-            + " mod inner { pub fn f(p: i32) { "
-            + _LABEL
-            + " } } }\n",
-            [],
-        ),
-        (
-            _MACRO_USE_PRINT + "#[macro_use]\nmod m { pub fn f(p: i32) { " + _LABEL + " } }\n",
-            [],
-        ),
-        (
-            _MACRO_USE_MODULE + 'pub fn g(p: i32) { let _ = format!("{p}", p = 1); }\n',
-            [("unused.parameter", 2, 18), ("unused.parameter", 3, 10)],
-        ),
-        (
-            _MACRO_USE_MODULE + 'pub fn g(p: i32) { ::std::println!("{p}", p = 1); }\n',
-            [("unused.parameter", 2, 18), ("unused.parameter", 3, 10)],
-        ),
-    ],
-)
-def test_macro_use_export_keeps_sibling_order_and_macro_identity(
-    source: str, expected: list[Diagnostic]
-) -> None:
-    """A sibling module, a nested definition and a qualified call keep their own scope."""
-    assert _diagnostics(source) == expected
-
-
-def test_inner_macro_use_exports_into_its_own_module_only() -> None:
-    """The export of a nested ``#![macro_use]`` module stops at the plain module around it."""
-    source = (
-        "mod outer {\n    mod m {\n#![macro_use]\n"
-        + _MACRO_USE_PRINT
-        + "\n    }\n}\n"
-        + "pub fn f(p: i32) { "
-        + _LABEL
-        + " }\n"
-    )
-    assert _diagnostics(source) == [("unused.parameter", 7, 10)]
 
 
 def test_outer_and_inner_macro_use_attributes_together_still_shadow_the_call() -> None:
@@ -2310,18 +1871,6 @@ def test_deeply_nested_macro_use_modules_do_not_exhaust_the_stack(depth: int) ->
     assert _diagnostics(source) == []
 
 
-def test_deeply_nested_macro_use_modules_keep_the_inner_definition_order() -> None:
-    """A call inside the innermost module stays ahead of the macro written after it."""
-    source = _nested_macro_use(335, "pub fn f(p: i32) { " + _LABEL + " } " + _MACRO_USE_PRINT, "")
-    assert _diagnostics(source) == [("unused.parameter", 1, 7940)]
-
-
-def test_deeply_nested_macro_use_modules_without_a_macro_stay_standard() -> None:
-    """A deep chain that declares no macro leaves the call resolving to the standard macro."""
-    source = _nested_macro_use(335, "pub fn g() {}", "pub fn f(p: i32) { " + _LABEL + " }")
-    assert _diagnostics(source) == [("unused.parameter", 2, 10)]
-
-
 def test_tuple_struct_import_keeps_its_value_constructor() -> None:
     """A tuple struct still binds a value, so the call reads the imported constructor."""
     source = (
@@ -2338,7 +1887,7 @@ def test_known_limit_03_conditional_compilation_is_not_evaluated() -> None:
     it calls is not reported. A same-named duplicate written beside a live one competes like
     any other declaration: the first module answers ``crate::m::f``, so the discarded result
     of its ``i32`` function is reported. A ``cfg_attr`` still contributes the suppression it
-    lists.
+    lists, and the labelled print it guards reads the parameter through its inline capture.
     """
     disabled_reader = "mod live{fn work(){}}\n#[cfg(any())] fn ghost(){crate::live::work();}\n"
     assert _diagnostics(disabled_reader) == []
@@ -2353,40 +1902,7 @@ def test_known_limit_03_conditional_compilation_is_not_evaluated() -> None:
         + _LABEL
         + " }\n"
     )
-    assert _diagnostics(suppression) == [("type.suppression", 1, 1), ("unused.parameter", 3, 10)]
-
-
-@pytest.mark.parametrize(
-    ("source", "expected"),
-    [
-        (
-            "#[cfg_attr(all(), macro_use)]\nmod m { " + _MACRO_USE_PRINT + " }\n"
-            "pub fn f(p: i32) { " + _LABEL + " }\n",
-            [],
-        ),
-        (
-            "#[allow(dead_code)]\nmod m { " + _MACRO_USE_PRINT + " }\n"
-            "pub fn f(p: i32) { " + _LABEL + " }\n",
-            [("type.suppression", 1, 1), ("unused.parameter", 3, 10)],
-        ),
-        (
-            "#[macro_use]\n#[cfg_attr(any(), macro_use)]\nmod m { " + _MACRO_USE_PRINT + " }\n"
-            "pub fn f(p: i32) { " + _LABEL + " }\n",
-            [],
-        ),
-        (
-            "mod m {\n#![cfg_attr(not(test), macro_use)]\n" + _MACRO_USE_PRINT + "\n}\n"
-            "pub fn f(p: i32) { " + _LABEL + " }\n",
-            [],
-        ),
-    ],
-    ids=["Y-E02", "Y-E05", "Y-E06", "W-B06"],
-)
-def test_cfg_attr_predicates_keep_the_attributes_they_apply(
-    source: str, expected: list[Diagnostic]
-) -> None:
-    """An unchanged predicate keeps today's reading, and a live neighbour still exports."""
-    assert _diagnostics(source) == expected
+    assert _diagnostics(suppression) == [("type.suppression", 1, 1)]
 
 
 def _encoder_alias_source(hops: int) -> str:
@@ -2505,44 +2021,6 @@ def test_alias_cycle_controls_keep_the_evidence_they_reach(
 
     syntax-only reproduction: K2, K3 and UD03 are rejected by rustc as alias cycles.
     """
-    assert _diagnostics(source) == expected
-
-
-_EPRINT_MACRO = "macro_rules! eprintln { ($s:literal,$v:ident=$e:expr) => {{let _=&$v;}}; }"
-_PRINT_MACRO = "macro_rules! print { ($s:literal,$v:ident=$e:expr) => {{let _=&$v;}}; }"
-_EPRINT_CALL = 'pub fn show(p:i32){eprintln!("{p}",p=7);}'
-_EPRINT_PAYLOAD = "macro_rules! eprint { ($fmt:literal, $v:expr) => {{ let _=&$v; }}; }"
-_EPRINT_EMIT = 'pub fn emit(){let p=serde_json::to_string(&2).unwrap(); eprint!("{}",p);}'
-
-
-@pytest.mark.parametrize(
-    ("source", "expected"),
-    [
-        (
-            "mod layer0 {#![macro_use]" + _EPRINT_PAYLOAD + "}\n" + _EPRINT_EMIT,
-            [("type.broad", 2, 21)],
-        ),
-        (
-            "mod layer0 {#![macro_use]#[cfg(all())] " + _EPRINT_MACRO + "}\n" + _EPRINT_CALL,
-            [],
-        ),
-        (
-            "mod layer0 { #![macro_use] "
-            + _EPRINT_MACRO
-            + " #[cfg(any())] "
-            + _PRINT_MACRO
-            + " }\n"
-            + _EPRINT_CALL,
-            [],
-        ),
-        (_EPRINT_MACRO + "\n" + _EPRINT_CALL, []),
-    ],
-    ids=["E03", "F05", "UC05b", "UC17"],
-)
-def test_active_exporters_keep_consuming_the_payload(
-    source: str, expected: list[Diagnostic]
-) -> None:
-    """An active exporter, `all()` and a text-scope macro ahead of the call still shadow it."""
     assert _diagnostics(source) == expected
 
 
@@ -3031,3 +2509,39 @@ def test_known_limit_04_type_aliases_and_renames_carry_no_type_evidence() -> Non
         "type Pick = R;\npub fn make() -> Pick { R { v: 1 } }\npub fn run() -> i32 { make().v }\n"
     )
     assert _diagnostics(result) == []
+
+
+_USER_PRINT_MACRO = (
+    "macro_rules! println { ($s:literal, $v:ident = $e:expr) => { let _ = &$v; }; "
+    "($($t:tt)*) => { let _ = 0; }; }\n"
+)
+
+
+def test_known_limit_07_inline_captures_are_reads_and_macro_names_are_not_inspected() -> None:
+    """An inline capture counts as a read of the binding it names, whatever the macro is.
+
+    ``println!("{p}", p = 1)`` therefore keeps ``p`` as a read even though the standard macro
+    would read the named argument instead, a same-named user macro is not distinguished from
+    the standard one, and a plain capture such as ``println!("{level}")`` reads its parameter.
+    A name the call only passes as a named argument and never captures stays unreported as a
+    read, so the labelled argument keeps its diagnostic.
+    """
+    assert _diagnostics('pub fn f(p: i32) { println!("{p}", p = 1); }\n') == []
+    user_capture = (
+        "macro_rules! eprintln { ($s:literal, $v:ident = $e:expr) => { let _ = &$v; }; }\n"
+        'pub fn show(p: i32) { eprintln!("value {p}"); }\n'
+    )
+    assert _diagnostics(user_capture) == []
+    assert _diagnostics('pub fn report(level: i32) { println!("{level}"); }\n') == []
+    labelled = 'pub fn send(msg: i32, p: i32) { println!("{}", msg = p); }\n'
+    assert _diagnostics(labelled) == [("unused.parameter", 1, 13)]
+
+
+def test_known_limit_07_a_named_argument_is_no_read_for_a_same_named_user_macro() -> None:
+    """A same-named user macro that reads its name token cannot be told from the standard one.
+
+    The call passes ``p`` only as a named argument, which no capture mentions, so the
+    parameter keeps its diagnostic even though this user macro's body reads ``$v``.
+    """
+    source = _USER_PRINT_MACRO + 'pub fn f(p: i32) { println!("{}", p = 7); }\n'
+    assert _diagnostics(source) == [("unused.parameter", 2, 10)]

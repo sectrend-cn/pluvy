@@ -8,7 +8,11 @@ from tree_sitter import Node
 from pluvy.analysis.context import TreeContext
 from pluvy.languages.rust.attributes import _attribute_paths
 from pluvy.languages.rust.bindings import _value_entry, _visible_binding
-from pluvy.languages.rust.captures import _argument_name_token, _internal_capture
+from pluvy.languages.rust.captures import (
+    _argument_name_token,
+    _captured_bindings,
+    _internal_capture,
+)
 from pluvy.languages.rust.consumed_fields import RustConsumedFields
 from pluvy.languages.rust.imports import (
     COMMENTS as _COMMENTS,
@@ -276,7 +280,8 @@ class RustSemanticSyntax(SemanticNodes):
         return expanded
 
     def consumed_fields(self, index: SemanticIndex) -> frozenset[int]:
-        return RustConsumedFields(index).used_declarations()
+        """Count derived, destructured and inline-captured reads of this snapshot."""
+        return RustConsumedFields(index).used_declarations() | _captured_bindings(index)
 
     def binds_value(self, node: Node) -> bool:
         """Report a declared name that a bare lexical value reference reaches as a value.

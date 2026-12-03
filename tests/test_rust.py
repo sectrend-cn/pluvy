@@ -540,16 +540,6 @@ def test_rust_macro_arguments_count_by_top_level_position() -> None:
     assert _rules(content, _ENCODING_POLICY, "type.broad") == []
 
 
-def test_rust_shadowed_print_macro_is_not_an_output() -> None:
-    content = (
-        "macro_rules! println { ($($t:tt)*) => { () }; }\n"
-        "struct User;\n"
-        "pub fn run(user: &User) -> Result<(), String> { "
-        'let payload = serde_json::to_string(&user)?; println!("{}", payload); Ok(()) }\n'
-    )
-    assert len(_rules(content, Policy(), "type.broad")) == 1
-
-
 def test_rust_approved_next_line_directive_is_honored() -> None:
     content = (
         "fn first(value: Box<dyn Any>) {}\n"

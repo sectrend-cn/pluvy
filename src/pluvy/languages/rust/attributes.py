@@ -20,16 +20,6 @@ def _attribute_paths(node: Node) -> tuple[str, ...]:
     return tuple(path for item in _attribute_items_ahead(node) for path in _expanded_paths(item))
 
 
-def _module_attribute_paths(node: Node) -> tuple[str, ...]:
-    """Return the paths of every attribute that applies to one module.
-
-    A module carries the outer attributes written ahead of it and the inner attributes its
-    own item list starts with.
-    """
-    items = _attribute_items_ahead(node) + _inner_attribute_items(node)
-    return tuple(path for item in items for path in _expanded_paths(item))
-
-
 def _attribute_items_ahead(node: Node) -> tuple[Node, ...]:
     """Collect the attribute items written ahead of an item, newest first."""
     items: list[Node] = []
@@ -38,20 +28,6 @@ def _attribute_items_ahead(node: Node) -> tuple[Node, ...]:
         if sibling.type == "attribute_item":
             items.append(sibling)
         sibling = sibling.prev_named_sibling
-    return tuple(items)
-
-
-def _inner_attribute_items(node: Node) -> tuple[Node, ...]:
-    """Collect the inner attribute items a module writes at the start of its own list."""
-    body = field(node, "body")
-    if body is None:
-        return ()
-    items: list[Node] = []
-    for child in body.named_children:
-        if child.type == "inner_attribute_item":
-            items.append(child)
-        elif child.type not in _COMMENTS:
-            break
     return tuple(items)
 
 
