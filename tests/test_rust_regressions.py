@@ -2503,6 +2503,31 @@ def test_known_limit_01_only_inline_modules_of_this_file_answer_a_path() -> None
     assert _diagnostics(globbed) == []
 
 
+def test_known_limit_01_a_glob_call_can_bind_to_a_nearer_private_function() -> None:
+    """Known limit 1: a bare glob call binds to the nearer same-named private function.
+
+    This is the ``use crate::*`` control for that limit. rustc binds the call to the
+    crate-root ``h`` and warns the unused ``a::h``, while the audit reports the crate-root
+    ``h`` as ``unused.function`` (false positive) and stays silent about ``a::h`` (false
+    negative). An explicit ``use crate::h;`` resolves correctly, so this case pins the limit's
+    pre-existing behavior without changing the analysis.
+    """
+    globbed = (
+        "fn h() -> i32 { 1 }\n"
+        "mod a {\n"
+        "    fn h() -> i32 { 2 }\n"
+        "    pub mod b {\n"
+        "        use crate::*;\n"
+        "        pub fn go() -> i32 { h() }\n"
+        "    }\n"
+        "}\n"
+        "pub use a::b::go;\n"
+    )
+    assert _diagnostics(globbed) == [("unused.function", 1, 4)]
+    explicit = globbed.replace("use crate::*;", "use crate::h;")
+    assert _diagnostics(explicit) == [("unused.function", 3, 8)]
+
+
 def test_known_limit_04_type_aliases_and_renames_carry_no_type_evidence() -> None:
     """An annotation naming a type alias or a rename carries no type evidence.
 
