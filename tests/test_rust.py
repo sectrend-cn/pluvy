@@ -2423,7 +2423,12 @@ def test_rust_snapshots_cache_import_expansion_and_release_it(
     monkeypatch.setattr(rust_imports, "_expand_use", counted)
     body = "use serde_json::{Value, to_string};\npub fn run(value: Value) {}\n"
     sources = tuple(Source(f"module{index}.rs", body.encode(), Language.RUST) for index in range(3))
-    assert builtin_registry().analyze_sources(sources, Policy()) is not None
+    assert {
+        (finding.path, finding.rule, finding.line, finding.column)
+        for finding in builtin_registry().analyze_sources(sources, Policy())
+    } == {(f"module{index}.rs", "type.broad", 2, 19) for index in range(3)} | {
+        (f"module{index}.rs", "unused.parameter", 2, 12) for index in range(3)
+    }
     assert len(calls) == 3
 
     parser = RustLanguage().parser
