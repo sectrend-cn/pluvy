@@ -116,7 +116,9 @@ _UNIT_CALL = "pub fn unit() { helper(); }\nfn helper() {}\nfn main() { helper();
 _UNIT_PUB = "fn unit() { helper(); }\nfn helper() {}\npub fn run() { unit(); helper(); }\n"
 _EARLY = "pub fn early(x: i32) -> i32 { if x < 0 { return -x; } x }\n"
 _EARLY_MATCH = "pub fn early(x: i32) -> i32 { let y = match x { 0 => return 1, _ => x }; y }\n"
-_TRY = "pub fn main() { let r: Result<i32, ()> = Ok(1); let _value = r?; }\n"
+_TRY = (
+    "pub fn main() -> Result<(), ()> { let r: Result<i32, ()> = Ok(1); let _value = r?; Ok(()) }\n"
+)
 _TRY_UNIT = (
     "pub fn main() -> Result<(), ()> { let _value = fallible()?; Ok(()) }\n"
     "fn fallible() -> Result<i32, ()> { Ok(1) }\n"
@@ -329,7 +331,8 @@ fn run(p: &P) {
 def test_rust_macro_member_tokens_make_same_named_members_uncertain() -> None:
     content = (
         "struct P { x: i64 }\nimpl P { fn get(&self) -> i64 { self.x } }\n"
-        'pub fn run(q: &Q) { println!("{}", q.get()); }\nstruct Q;\n'
+        'pub fn run(q: &Q) { println!("{}", q.get()); }\n'
+        "struct Q;\nimpl Q { fn get(&self) -> i64 { 0 } }\n"
     )
     assert [f for f in _check(content) if f.rule.startswith("unused.")] == []
 

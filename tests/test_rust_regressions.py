@@ -2,10 +2,13 @@
 
 import pytest
 
+from pluvy.analysis.session import AnalysisSession, SemanticBinding
 from pluvy.diagnostics import Finding
 from pluvy.engine import check
 from pluvy.languages.rust.plugin import RustLanguage
+from pluvy.languages.rust.semantic_syntax import RustSemanticSyntax
 from pluvy.policy.models import Checkers, FunctionSizeOptions, Policy
+from pluvy.semantics.index import SemanticIndex
 from pluvy.source import Language, Source
 
 Diagnostic = tuple[str, int, int]
@@ -25,6 +28,15 @@ def _findings(source: str, policy: Policy | None = None) -> tuple[Finding, ...]:
 def _diagnostics(source: str) -> list[Diagnostic]:
     findings = _findings(source)
     return sorted((finding.rule, finding.line, finding.column) for finding in findings)
+
+
+def _rust_index(source: str) -> SemanticIndex:
+    """Build the concrete semantic index the public analysis seam resolves through."""
+    snapshot = Source("Example.rs", source.encode(), Language.RUST)
+    binding = SemanticBinding(_PARSER, RustSemanticSyntax())
+    session = AnalysisSession(Policy())
+    session.prepare((snapshot,), {Language.RUST: binding})
+    return session.context(snapshot, _PARSER).require_index()
 
 
 @pytest.mark.parametrize(
@@ -2528,7 +2540,8 @@ def test_known_limit_07_inline_captures_are_reads_and_macro_names_are_not_inspec
     """
     assert _diagnostics('pub fn f(p: i32) { println!("{p}", p = 1); }\n') == []
     user_capture = (
-        "macro_rules! eprintln { ($s:literal, $v:ident = $e:expr) => { let _ = &$v; }; }\n"
+        "macro_rules! eprintln { ($s:literal, $v:ident = $e:expr) => { let _ = &$v; }; "
+        "($s:literal) => { let _ = &$s; }; }\n"
         'pub fn show(p: i32) { eprintln!("value {p}"); }\n'
     )
     assert _diagnostics(user_capture) == []
@@ -2545,3 +2558,55 @@ def test_known_limit_07_a_named_argument_is_no_read_for_a_same_named_user_macro(
     """
     source = _USER_PRINT_MACRO + 'pub fn f(p: i32) { println!("{}", p = 7); }\n'
     assert _diagnostics(source) == [("unused.parameter", 2, 10)]
+
+
+_REEXPORTED_FREE = "pub mod api {\n    pub use crate::source::*;\n    fn n() -> i32 { 8 }\n}\n"
+_REEXPORTED_ROW = "mod source {\n    pub struct Row;\n    impl Row { fn n(&self) -> i32 { 7 } }\n"
+
+
+def test_a_reexported_path_terminal_gives_no_type_evidence() -> None:
+    """A path terminal that only a re-export reaches carries no type evidence.
+
+    ``crate::api::Row`` names no item the reached inline module declares, so a parameter and
+    a result written with it stay untyped: the member read reaches no in-file method, the
+    method the call runs is therefore not reported, and the same-named free function is not
+    credited with that read.
+    """
+    parameter = (
+        _REEXPORTED_FREE
+        + _REEXPORTED_ROW
+        + "    pub fn run(row: &crate::api::Row) -> i32 { row.n() }\n}\n"
+    )
+    result = (
+        _REEXPORTED_FREE
+        + _REEXPORTED_ROW
+        + "    pub fn make() -> crate::api::Row { Row }\n"
+        + "    pub fn run() -> i32 { make().n() }\n}\n"
+    )
+    assert _diagnostics(parameter) == []
+    assert _diagnostics(result) == []
+    index = _rust_index(parameter)
+    free = next(
+        symbol
+        for symbol in index.symbols()
+        if symbol.kind == "function" and symbol.node.start_point.row == 2
+    )
+    assert free.name == "n" and free.reads == []
+
+
+def test_a_qualified_macro_name_reaches_no_same_named_value() -> None:
+    """A macro name stays in the macro namespace, qualified or not, and its arguments read.
+
+    ``crate::work!()`` and ``work!()`` both leave the same-named private function unused,
+    while a value the call passes to the macro stays a read.
+    """
+    declarations = (
+        "#[macro_export]\nmacro_rules! work { ($($t:tt)*) => { 0 }; }\nfn work() -> i32 { 7 }\n"
+    )
+    assert _diagnostics(declarations + "pub fn run() -> i32 { work!() }\n") == [
+        ("unused.function", 3, 4)
+    ]
+    assert _diagnostics(declarations + "pub fn run() -> i32 { crate::work!() }\n") == [
+        ("unused.function", 3, 4)
+    ]
+    assert _diagnostics(declarations + "pub fn run() -> i32 { crate::work!(work()) }\n") == []

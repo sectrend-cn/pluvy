@@ -64,11 +64,12 @@ def _module_uses(root: Node) -> ModuleUses:
 
     Only a ``crate``, ``self`` or ``super`` root whose middle segments name inline modules of
     this file reaches a declaration. Every other path stays unknown, so its last segment
-    keeps the same-named declarations of the file reachable.
+    keeps the same-named declarations of the file reachable. A path spelled as a macro name
+    names a macro instead of a value, so it keeps no declaration reachable.
     """
     unresolved: set[str] = set()
     for node in walk(root):
-        if node.type not in PATHS:
+        if node.type not in PATHS or _names_a_macro(node):
             continue
         segments = _segments(node)
         if len(segments) < 2 or segments[0] not in MODULES:
@@ -76,6 +77,18 @@ def _module_uses(root: Node) -> ModuleUses:
         if not _targets(node, segments):
             unresolved.add(segments[-1])
     return ModuleUses(frozenset(unresolved), _external_module(root))
+
+
+def _names_a_macro(node: Node) -> bool:
+    """Report a path spelled as the macro name of an invocation.
+
+    A macro name lives in the macro namespace, so a qualified spelling such as
+    ``crate::work!()`` neither reaches nor keeps reachable a same-named item.
+    """
+    parent = node.parent
+    return (
+        parent is not None and parent.type == "macro_invocation" and field(parent, "macro") == node
+    )
 
 
 def _module_rooted(node: Node) -> bool:

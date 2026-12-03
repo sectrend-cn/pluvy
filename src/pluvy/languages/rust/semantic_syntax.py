@@ -1223,12 +1223,18 @@ def _outer_type(annotation: Node) -> Node | None:
 
 
 def _alias_path(path: Node) -> bool:
-    """Report a qualified type path this file cannot confirm or confirms as a type alias."""
+    """Report a qualified type path this file cannot confirm or confirms as a type alias.
+
+    Only a terminal that names an item of the reached inline module confirms the type. A
+    terminal this file reaches only through a ``use`` re-export or a glob stays unconfirmed,
+    because the declaration it names lives outside the module the path spells.
+    """
     segments = _segments(path)
     container = _container(path, segments) if segments else None
     if container is None:
         return True
-    return any(item.type == "type_item" for item in _items(container, segments[-1]))
+    items = _items(container, segments[-1])
+    return not items or any(item.type == "type_item" for item in items)
 
 
 def _declared_type_names(root: Node) -> frozenset[str]:

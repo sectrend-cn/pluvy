@@ -12,6 +12,7 @@ from pluvy.cli import main
 from pluvy.diagnostics import Finding, Report
 from pluvy.engine import check
 from pluvy.languages.rust.imports import UseEntry
+from pluvy.languages.rust.plugin import RustLanguage
 from pluvy.languages.rust.syntax import RustMetrics
 from pluvy.languages.rust.test_syntax import RustTestSyntax
 from pluvy.metrics.contracts import Metrics
@@ -29,6 +30,7 @@ from pluvy.policy.models import (
 from pluvy.source import Language, Source
 
 _TYPE_RULES = ("type.broad", "type.assertion", "type.suppression")
+_RUST_PARSER = RustLanguage().parser
 
 
 type UseExpansion = tuple[UseEntry, ...]
@@ -56,14 +58,14 @@ def _git(root: Path, *arguments: str) -> None:
     [
         ("fn erased(value: Box<dyn Any>) {}", "type.broad"),
         ("fn erased(value: Box<dyn std::any::Any>) {}", "type.broad"),
-        ("fn erased(value: &dyn core::any::Any + Send) {}", "type.broad"),
+        ("fn erased(value: &(dyn core::any::Any + Send)) {}", "type.broad"),
         ("fn erased(value: serde_json::Value) {}", "type.broad"),
         ("use serde_json::Value;\nfn erased(value: Value) {}", "type.broad"),
         ("use serde_json::Value as Json;\nfn erased(value: Json) {}", "type.broad"),
         ("use serde_json::Value;\nfn erased(value: Option<Value>) {}", "type.broad"),
         ("fn erased(value: ::serde_json::Value) {}", "type.broad"),
-        ("fn cast(input: &str) { let raw = input as *const u8; }", "type.assertion"),
-        ("fn cast(input: &str) { let raw = input as *mut u8; }", "type.assertion"),
+        ("fn cast(count: usize) { let raw = count as *const u8; }", "type.assertion"),
+        ("fn cast(count: usize) { let raw = count as *mut u8; }", "type.assertion"),
         (
             "fn cast(bits: u32) -> f32 { unsafe { std::mem::transmute::<u32, f32>(bits) } }",
             "type.assertion",
@@ -115,7 +117,7 @@ struct Point { x: i64, written: i64 }
 impl Point {
     fn new(x: i64) -> Self { Self { x, written: 0 } }
     fn read(&self, ignored: i32) -> i64 { self.x }
-    fn dead(&self, value: i32) -> i64 { value }
+    fn dead(&self, value: i64) -> i64 { value }
 }
 struct Other { x: i64 }
 fn main() { let point = Point::new(1); println!("{}", point.read(1)); }
@@ -198,14 +200,24 @@ def test_rust_inherent_private_method_without_reads_is_reported() -> None:
     assert [(f.rule, f.line, f.column) for f in findings] == [("unused.function", 2, 13)]
 
 
-def test_rust_mirrored_identity_comparisons_are_dispatch() -> None:
-    for expression in [
-        'language == "rust"',
-        "self.language == Lang::RUST",
-        "match language { Lang::PYTHON => 1, Lang::RUST => 2, _ => 0 }",
-    ]:
-        content = "fn select(language: i32) -> i32 { " + expression + " }"
-        assert _rules(content, Policy(), "architecture.dispatch"), expression
+@pytest.mark.parametrize(
+    ("declarations", "selection"),
+    [
+        ("", 'fn select(language: &str) -> bool { language == "rust" }'),
+        (
+            "#[derive(PartialEq)]\nenum Lang { PYTHON, RUST }\nstruct Holder { language: Lang }\n",
+            "impl Holder { fn select(&self) -> bool { self.language == Lang::RUST } }",
+        ),
+        (
+            "#[derive(PartialEq)]\nenum Lang { PYTHON, RUST }\nstruct Holder { language: Lang }\n",
+            "impl Holder { fn select(&self) -> i32 { "
+            "match self.language { Lang::PYTHON => 1, Lang::RUST => 2 } } }",
+        ),
+    ],
+)
+def test_rust_mirrored_identity_comparisons_are_dispatch(declarations: str, selection: str) -> None:
+    content = declarations + selection + "\n"
+    assert _rules(content, Policy(), "architecture.dispatch"), content
 
 
 @pytest.mark.parametrize("expression", ["count == 3", 'name == "rust"', "self.kind == Kind::Plain"])
@@ -265,7 +277,7 @@ def test_rust_module_functions_follow_the_object_model_policy() -> None:
             2,
         ),
         (
-            "fn f() { let g = |a, b, c| a; }",
+            "fn f() { let g = |a: i32, b: i32, c: i32| a; }",
             FunctionSizeOptions(parameters=2),
             "size.parameters",
             3,
@@ -301,7 +313,7 @@ def test_rust_module_functions_follow_the_object_model_policy() -> None:
             3,
         ),
         (
-            "fn f(r: Result<i32, ()>) -> i32 { r? + 1 }",
+            "fn f(r: Result<i32, ()>) -> Result<i32, ()> { Ok(r? + 1) }",
             FunctionSizeOptions(complexity=1),
             "size.complexity",
             2,
@@ -327,10 +339,10 @@ def test_rust_function_metrics(
 
 
 def test_rust_nested_closure_has_independent_complexity() -> None:
-    content = "fn run() { let f = |x| if x > 0 { 1 } else { 0 }; }"
+    content = "fn run() { let f = |x: i32| if x > 0 { 1 } else { 0 }; }"
     policy = Policy(checkers=Checkers(function_size=FunctionSizeOptions(complexity=1)))
     findings = _rules(content, policy, "size.complexity")
-    assert [(f.line, f.column) for f in findings] == [(1, content.index("|x|") + 1)]
+    assert [(f.line, f.column) for f in findings] == [(1, content.index("|x") + 1)]
 
 
 def test_rust_comments_do_not_count_as_function_lines() -> None:
@@ -369,7 +381,7 @@ def test_rust_mirrored_assertions_are_tautologies(body: str) -> None:
 )
 def test_rust_failable_assertions_are_not_tautologies(body: str) -> None:
     content = (
-        "#[test]\nfn checks() { let value = 1; let (first, second) = (1, 2); " + body + " }\n"
+        '#[test]\nfn checks() { let value = "a"; let (first, second) = (1, 2); ' + body + " }\n"
         "fn compute(a: i32, b: i32) -> i32 { a + b }\n"
     )
     findings = _check(content, path="tests/sample.rs")
@@ -394,9 +406,12 @@ def test_rust_tests_without_assertions_are_vacuous(body: str) -> None:
     "declaration",
     [
         "#[test]\nfn checks() { assert_eq!(1 + 1, 2); }",
-        "#[test]\nfn checks() { let value = compute(); }",
-        "#[test]\nfn checks() { if ready() { work(); } }",
-        "#[test]\n#[should_panic]\nfn checks() { boom(); }",
+        "#[test]\nfn checks() { let value = compute(); }\nfn compute() -> i32 { 1 }",
+        (
+            "#[test]\nfn checks() { if ready() { work(); } }\n"
+            "fn ready() -> bool { true }\nfn work() {}"
+        ),
+        "#[test]\n#[should_panic]\nfn checks() { boom(); }\nfn boom() {}",
         "#[tokio::test]\nasync fn checks() { assert!(ready()); }",
     ],
 )
@@ -752,37 +767,71 @@ def test_rust_equal_keyword_path_is_a_discarded_association_result() -> None:
     content = (
         "struct P { x: i32 }\n"
         "impl P { fn new() -> Self { Self { x: 1 } } fn make() { Self::new(); } }\n"
-        "pub fn main() { let _value = P::new(); let p = P { x: 1 }; p.make(); }\n"
+        "pub fn main() { let _value = P::new(); let p = P { x: 1 }; P::make(); }\n"
     )
     findings = [f for f in _check(content) if f.rule == "unused.return"]
     assert [(f.line, f.column, f.message.split("'")[1]) for f in findings] == [(2, 57, "new")]
 
 
 @pytest.mark.parametrize(
-    ("annotation", "reported"),
+    ("annotation", "argument"),
     [
-        ("&Self", True),
-        ("&mut Self", True),
-        ("Option<Self>", False),
-        ("Box<dyn Fn(&Self)>", False),
+        ("&Self", "&other"),
+        ("&mut Self", "&mut other"),
     ],
 )
-def test_rust_self_annotations_resolve_to_the_impl_type(annotation: str, reported: bool) -> None:
+def test_rust_self_annotations_resolve_to_the_impl_type(annotation: str, argument: str) -> None:
     """Only a bare or referenced ``Self`` is the declaring impl's own type name.
 
-    ``Self`` written as the whole parameter type binds the impl type, so the member read
-    reaches it and the other same-named field is reported. A ``Self`` nested inside another
-    generic type keeps the annotation as written, because that outer type is not resolved.
+    ``Self`` written as the whole parameter type, with or without a reference, binds the
+    impl type, so the member read reaches it and the other same-named field is reported.
     """
     content = (
         "struct P { x: i32 }\n"
         "struct Q { x: i32 }\n"
-        "impl P { pub fn same(&self, other: " + annotation + ") -> i32 { "
-        "other.x } }\n"
-        "pub fn run() { let p = P { x: 1 }; let _value = p.same(&p); }\n"
+        "impl P { pub fn same(&self, other: " + annotation + ") -> i32 { other.x } }\n"
+        "pub fn run() { let p = P { x: 1 }; let mut other = P { x: 2 }; "
+        "let _value = p.same(" + argument + "); }\n"
     )
-    expected = [("unused.field", 2, 12)] if reported else []
-    assert [(f.rule, f.line, f.column) for f in _check(content)] == expected
+    assert [(f.rule, f.line, f.column) for f in _check(content)] == [("unused.field", 2, 12)]
+
+
+@pytest.mark.parametrize(
+    ("annotation", "argument"),
+    [
+        ("Option<Self>", "None"),
+        ("Box<dyn Fn(&Self)>", "Box::new(|_item: &P| ())"),
+    ],
+)
+def test_rust_nested_self_annotations_keep_the_written_type(annotation: str, argument: str) -> None:
+    """A ``Self`` nested inside another generic type keeps the annotation as written.
+
+    The written outer type is not this impl, so the parameter keeps the annotation this file
+    writes instead of the impl type; that outer type then carries no type evidence.
+    """
+    from pluvy.analysis.session import AnalysisSession, SemanticBinding
+    from pluvy.languages.rust.semantic_syntax import RustSemanticSyntax
+    from pluvy.parsing.treesitter import node_text
+
+    content = (
+        "struct P { x: i32 }\n"
+        "impl P { pub fn same(&self, other: " + annotation + ") -> i32 { self.x } }\n"
+        "pub fn run() { let p = P { x: 1 }; let _value = p.same(" + argument + "); }\n"
+    )
+    snapshot = Source("Example.rs", content.encode(), Language.RUST)
+    assert not _RUST_PARSER.tree(snapshot).root_node.has_error
+    session = AnalysisSession(Policy())
+    session.prepare(
+        (snapshot,), {Language.RUST: SemanticBinding(_RUST_PARSER, RustSemanticSyntax())}
+    )
+    index = session.context(snapshot, _RUST_PARSER).require_index()
+    declared = next(
+        symbol
+        for symbol in index.symbols()
+        if symbol.kind == "parameter" and symbol.name == "other"
+    )
+    assert declared.annotation is not None and node_text(declared.annotation) == annotation
+    assert [(f.rule, f.line) for f in _check(content) if f.rule == "unused.field"] == []
 
 
 @pytest.mark.parametrize(
@@ -890,6 +939,31 @@ def test_rust_macro_member_access_with_comment_counts_as_read() -> None:
         'pub fn run(p: &P) { println!("{}", p. /* logged */ get()); }\n'
     )
     assert [f for f in _check(content) if f.rule == "unused.function"] == []
+
+
+def _changed(content: str, lines: frozenset[int]) -> list[tuple[str, int]]:
+    source = Source("Example.rs", content.encode(), Language.RUST, lines)
+    return sorted((finding.rule, finding.line) for finding in check(source, Policy()))
+
+
+def test_rust_changed_lines_keep_an_associated_constant_diagnostic() -> None:
+    """An edit on the last initializer line keeps that constant's own diagnostic.
+
+    The pointer cast the constant reports sits on an earlier line of the same initializer,
+    while the method declared next to it stays independent of the edit.
+    """
+    content = (
+        "pub struct Holder;\n"
+        "impl Holder {\n"
+        "    pub const SIZE: usize = {\n"
+        "        let _marker = 1usize as *const u8;\n"
+        "        2\n"
+        "    };\n"
+        "    pub fn width() -> usize { 1usize as *const u8 as usize }\n"
+        "}\n"
+    )
+    assert _changed(content, frozenset({5})) == [("type.assertion", 4)]
+    assert _changed(content, frozenset({7})) == [("type.assertion", 7)]
 
 
 def test_rust_conditional_attributes_distinguish_predicates_from_attributes() -> None:
@@ -1334,7 +1408,7 @@ def test_rust_declared_wrapper_keeps_field_ownership() -> None:
         "struct Wrap<T> { size: usize, inner: T }\n"
         "impl P { pub fn get(h: &Wrap<Self>) -> usize { h.size } }\n"
         "pub fn run() { let w = Wrap { size: 1, inner: P { size: 2 } }; "
-        "let _value = w.inner.get(&w); }\n"
+        "let _value = P::get(&w); let _ = w.inner; }\n"
     )
     assert [(f.line, f.column) for f in _check(content) if f.rule == "unused.field"] == [(1, 12)]
 
@@ -1425,16 +1499,24 @@ def test_rust_inline_module_constants_are_not_fields() -> None:
 
 
 @pytest.mark.parametrize(
-    ("pattern", "reported"),
+    ("content", "reported"),
     [
-        ("P { v: 0 }", False),
-        ("P { v: Some(_) }", False),
-        ("P { v: bound }", False),
-        ("P { v: _ }", True),
+        (
+            "struct P { v: i32 }\npub fn run(p: P) { match p { P { v: 0 } => {}, _ => {} } }\n",
+            False,
+        ),
+        (
+            "struct P { v: Option<i32> }\npub fn run(p: P) { if let P { v: Some(_) } = p {} }\n",
+            False,
+        ),
+        (
+            "struct P { v: Option<i32> }\npub fn run(p: P) { if let P { v: bound } = p {} }\n",
+            False,
+        ),
+        ("struct P { v: Option<i32> }\npub fn run(p: P) { let P { v: _ } = p; }\n", True),
     ],
 )
-def test_rust_struct_pattern_reads_every_bound_subpattern(pattern: str, reported: bool) -> None:
-    content = "struct P { v: Option<i32> }\npub fn run(p: P) { let " + pattern + " = p; }\n"
+def test_rust_struct_pattern_reads_every_bound_subpattern(content: str, reported: bool) -> None:
     findings = [f for f in _check(content) if f.rule == "unused.field"]
     assert bool(findings) is reported
 
@@ -2042,7 +2124,7 @@ def test_rust_alias_imports_resolve_to_the_declaration(
         ),
         (
             "fn h() -> i32 { 1 }\nuse crate::h as k;\n"
-            "pub fn go() { if let Some(k) = None { k(); } }\n",
+            "pub fn go() { if let Some(k) = None::<fn()> { k(); } }\n",
             [],
         ),
     ],
@@ -2099,7 +2181,7 @@ def test_rust_return_values_follow_the_resolved_callee() -> None:
         ),
         ("fn h() -> (/* reviewed */) { }\npub fn main() { h(); }\n", False),
         (
-            "fn outer() { let _v = 1; _v }\npub fn main() { outer(); }\n",
+            "fn outer() { let _v = 1; let _ = _v; }\npub fn main() { outer(); }\n",
             False,
         ),
         (
@@ -2128,7 +2210,7 @@ def test_rust_return_evidence_stays_with_the_discarded_call(content: str, report
     ("body", "reported"),
     [
         ("assert!(first && second == first && second);", False),
-        ("assert!(first < second == first < second);", True),
+        ("assert!((first < second) == (first < second));", True),
         ("assert!(first == second);", False),
         ("assert!((first == first));", True),
         ("assert!(first & second == first & second);", True),
@@ -2146,24 +2228,26 @@ def test_rust_assertion_mirroring_uses_the_outer_operator(body: str, reported: b
     ("body", "reported"),
     [
         (
-            "assert_eq!(pick::<Vec<Vec<u8>>, u8>(value), pick::<Vec<Vec<u8>>, u8>(value));",
+            "let value = Vec::<Vec<u8>>::new(); "
+            "assert_eq!(pick::<Vec<Vec<u8>>, u8>(value.clone()), "
+            "pick::<Vec<Vec<u8>>, u8>(value.clone()));",
             True,
         ),
         (
-            "assert_eq!(pick::/* reviewed */<u8, u8>(value), pick::/* reviewed */<u8, u8>(value));",
+            "let value = 1u8; "
+            "assert_eq!(pick::/* reviewed */<u8, u8>(value), "
+            "pick::/* reviewed */<u8, u8>(value));",
             True,
         ),
         (
+            "let value = Vec::<Vec<u8>>::new(); let other = Vec::<Vec<u8>>::new(); "
             "assert_eq!(pick::<Vec<Vec<u8>>, u8>(value), pick::<Vec<Vec<u8>>, u8>(other));",
             False,
         ),
     ],
 )
 def test_rust_nested_turbofish_keeps_assertion_operands_whole(body: str, reported: bool) -> None:
-    content = (
-        "fn pick<A, B>(v: A) -> A { v }\n#[test]\n"
-        "fn checks() { let value = 1; let other = 2; " + body + " }\n"
-    )
+    content = "fn pick<A, B>(v: A) -> A { v }\n#[test]\nfn checks() { " + body + " }\n"
     findings = _rules(content, Policy(), "test.tautology", path="tests/sample.rs")
     assert bool(findings) is reported
 
@@ -2375,10 +2459,12 @@ def test_rust_fifty_statements_stay_within_the_default_limit() -> None:
 
 
 @pytest.mark.parametrize(
-    "wrapped",
-    ["&Wrap<Self>", "&Self"],
+    ("wrapped", "argument"),
+    [("&Wrap<Self>", "&wrapper"), ("&Self", "&wrapper.inner")],
 )
-def test_rust_generic_wrapper_and_bare_self_keep_field_ownership(wrapped: str) -> None:
+def test_rust_generic_wrapper_and_bare_self_keep_field_ownership(
+    wrapped: str, argument: str
+) -> None:
     """A generic wrapper and a bare ``Self`` annotation keep the member they name.
 
     ``&Wrap<Self>`` keeps its written outer type, whose member read binds the wrapper, while
@@ -2391,7 +2477,7 @@ def test_rust_generic_wrapper_and_bare_self_keep_field_ownership(wrapped: str) -
         "type Alias<T> = Wrap<T>;\n"
         "impl P { pub fn get(h: " + wrapped + ") -> usize { h.size } }\n"
         "pub fn run() { let wrapper = Wrap { size: 1, inner: P { size: 2 } }; "
-        "let _value = wrapper.inner.get(&wrapper); }\n"
+        "let _value = P::get(" + argument + "); let _ = wrapper.inner; }\n"
     )
     expected = {
         "&Wrap<Self>": [("unused.field", 1, 12)],
@@ -2542,7 +2628,7 @@ def test_rust_same_module_declarations_shadow_external_crates() -> None:
     )
     nested_scope = (
         "mod a { " + _LOCAL_SERDE + "use serde_json::to_string; "
-        "pub fn run(value: &U) { let _encoded = to_string(&value); } }\nstruct U;\n"
+        "pub fn run(value: &super::U) { let _encoded = to_string(&value); } }\nstruct U;\n"
     )
     assert _rules(nested_scope, Policy(), "type.broad") == []
 
@@ -2680,12 +2766,12 @@ def test_rust_local_and_absolute_paths_keep_their_own_receiver() -> None:
         ),
         (
             "pub fn f(x: i32, y: i32) -> i32 { "
-            "let y @ Some(x) = Some(1) else { return 0; }; x + y }\n",
+            "let y @ Some(x) = Some(1) else { return 0; }; let _ = (x, y); 0 }\n",
             [("unused.parameter", 1, 10), ("unused.parameter", 1, 18)],
         ),
         (
             "pub fn f(x: i32, y: i32) -> i32 { "
-            "let y @ Some(x) = Some((x, y)); let _ = (x, y); 0 }\n",
+            "let y @ Some(x) = Some((x, y)) else { return 0; }; let _ = (x, y); 0 }\n",
             [],
         ),
     ],
@@ -2757,8 +2843,8 @@ def test_rust_closure_tail_keeps_the_count_it_had() -> None:
 
 def test_rust_macro_name_lives_in_its_own_namespace() -> None:
     """A macro call reads no same-named function value and discards no result of its own."""
-    shadowed = "fn work() {}\npub fn run() { work!(); }\n"
-    assert [(f.rule, f.line, f.column) for f in _check(shadowed)] == [("unused.function", 1, 4)]
+    shadowed = "macro_rules! work { () => {} }\nfn work() {}\npub fn run() { work!(); }\n"
+    assert [(f.rule, f.line, f.column) for f in _check(shadowed)] == [("unused.function", 2, 4)]
     returning = "macro_rules! give { () => { 1 }; }\npub fn run() { give!(); }\n"
     assert _check(returning) == ()
 

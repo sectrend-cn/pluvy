@@ -45,8 +45,9 @@ def _chain_index() -> SemanticIndex:
         "    if let Some(x) = d && let Some(y) = e {\n"
         "        let _ = (x, y);\n"
         "    } else {\n"
-        "        x\n"
+        "        let _ = x;\n"
         "    }\n"
+        "    0\n"
         "}\n",
         SemanticBinding(RustLanguage().parser, RustSemanticSyntax()),
     )

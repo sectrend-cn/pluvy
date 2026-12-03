@@ -449,6 +449,93 @@ def test_changed_scope_keeps_an_attributed_function_diagnostic(
     assert {(finding.line, finding.rule) for finding in report.findings} == {(7, "type.broad")}
 
 
+_RUST_COMMENTED_IMPL = """struct Holder {{
+    value: i32,
+}}
+
+impl Holder where Self: Sized {{{comment}
+    fn alpha(&self) -> i32 {{
+        let encoded = serde_json::to_string(&self.value);
+        self.value
+    }}
+
+    fn beta(&self) -> i32 {{
+        let encoded = serde_json::to_string(&self.value);
+        self.value
+    }}
+}}
+"""
+
+_RUST_COMMENTED_TRAIT = """trait Holder {{{comment}
+    fn alpha(&self) -> i32 {{
+        let encoded = serde_json::to_string(&1);
+        1
+    }}
+
+    fn beta(&self) -> i32 {{
+        let encoded = serde_json::to_string(&2);
+        2
+    }}
+}}
+"""
+
+_RUST_COMMENTED_MODULE = """mod block {{{comment}
+    pub fn alpha() -> i32 {{
+        let encoded = serde_json::to_string(&1);
+        1
+    }}
+
+    pub fn beta() -> i32 {{
+        let encoded = serde_json::to_string(&2);
+        2
+    }}
+}}
+"""
+
+
+@pytest.mark.parametrize("mode", ["--base", "--staged"])
+@pytest.mark.parametrize("comment", [" // numeric helpers", " /* numeric helpers */"])
+@pytest.mark.parametrize(
+    "block",
+    [
+        (
+            _RUST_COMMENTED_IMPL,
+            5,
+            {
+                (6, "unused.function"),
+                (7, "type.broad"),
+                (11, "unused.function"),
+                (12, "type.broad"),
+            },
+        ),
+        (_RUST_COMMENTED_TRAIT, 1, {(3, "type.broad"), (8, "type.broad")}),
+        (_RUST_COMMENTED_MODULE, 1, {(3, "type.broad"), (8, "type.broad")}),
+    ],
+    ids=["impl", "trait", "mod"],
+)
+def test_changed_scope_selects_a_block_whose_header_carries_a_comment(
+    repository: Path,
+    capsys: pytest.CaptureFixture[str],
+    mode: str,
+    comment: str,
+    block: tuple[str, int, set[tuple[int, str]]],
+) -> None:
+    """An edit on a commented block header still speaks for the whole block."""
+    template, header_line, expected = block
+    source = repository / "sample.rs"
+    source.write_text(template.format(comment=""))
+    assert _git(repository, "add", "sample.rs") == ""
+    assert _git(repository, "commit", "-qm", "rust commented header fixture") == ""
+    source.write_text(template.format(comment=comment))
+    assert source.read_text().splitlines()[header_line - 1].startswith(("impl", "trait", "mod"))
+    options = ["HEAD"] if mode == "--base" else []
+    if mode == "--staged":
+        assert _git(repository, "add", "sample.rs") == ""
+    assert main(["--root", str(repository), mode, *options, "--format", "json"]) == 1
+    report = Report.model_validate_json(capsys.readouterr().out)
+    assert {(finding.line, finding.rule) for finding in report.findings} == expected
+
+
 def test_global_exclusion_keeps_other_files_in_the_audit(
     repository: Path,
     capsys: pytest.CaptureFixture[str],

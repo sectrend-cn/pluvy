@@ -4,7 +4,7 @@ from tree_sitter import Node
 
 from pluvy.languages.rust.attributes import _attribute_paths
 from pluvy.languages.rust.imports import MODULES, PATHS, _expand_use, _module_root
-from pluvy.languages.rust.modules import _module_rooted, _path_target, _target
+from pluvy.languages.rust.modules import _module_rooted, _names_a_macro, _path_target, _target
 from pluvy.parsing.treesitter import field, node_text, walk
 from pluvy.semantics.index import SemanticIndex
 
@@ -85,10 +85,14 @@ def _declared_name(node: Node) -> tuple[Node, ...]:
 
 
 def _path_targets(root: Node) -> set[int]:
-    """Count the declarations in-file keyword paths and imports resolve to."""
+    """Count the declarations in-file keyword paths and imports resolve to.
+
+    A path spelled as a macro name stays out: a macro name reaches the macro namespace, so
+    it counts no same-named value as read even when the macro takes arguments.
+    """
     targets: set[int] = set()
     for node in walk(root):
-        if node.type not in PATHS or not _module_rooted(node):
+        if node.type not in PATHS or not _module_rooted(node) or _names_a_macro(node):
             continue
         target = _path_target(node)
         if target is not None:
