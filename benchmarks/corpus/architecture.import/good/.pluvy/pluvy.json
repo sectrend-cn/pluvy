@@ -1,0 +1,1 @@
+{"version": 2, "include": ["src/*"], "checkers": {"architecture.import": {"boundaries": [{"name": "domain does not depend on adapters", "sources": ["src/domain/*"], "forbidden_imports": ["adapters", "adapters.*"]}]}}}

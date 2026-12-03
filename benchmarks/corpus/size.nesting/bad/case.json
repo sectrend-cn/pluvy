@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "kind": "bad",
+  "pair": "size.nesting",
+  "expected": [
+    {
+      "path": "src/module.py",
+      "line": 1,
+      "rule": "size.nesting",
+      "severity": "error"
+    }
+  ]
+}

@@ -1,0 +1,1 @@
+{"version": 2, "include": ["src/*"], "checkers": {"function_size": {"complexity": 2}}}

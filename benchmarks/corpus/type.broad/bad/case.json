@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "kind": "bad",
+  "pair": "type.broad",
+  "expected": [
+    {
+      "path": "src/module.py",
+      "line": 3,
+      "rule": "type.broad",
+      "severity": "error"
+    }
+  ]
+}

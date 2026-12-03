@@ -1,0 +1,1 @@
+{"version": 2, "include": ["src/*"], "checkers": {"architecture.structure": {"placements": [{"name": "modules belong with the domain", "paths": ["src/*"], "allowed_paths": ["src/*"]}]}}}

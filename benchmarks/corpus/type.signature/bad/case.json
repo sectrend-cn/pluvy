@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "kind": "bad",
+  "pair": "type.signature",
+  "expected": [
+    {
+      "path": "src/module.py",
+      "line": 1,
+      "rule": "type.signature",
+      "severity": "error"
+    }
+  ]
+}

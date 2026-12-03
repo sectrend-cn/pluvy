@@ -97,6 +97,12 @@
           ]
         },
         {
+          "name": "benchmark evaluation",
+          "paths": [
+            "src/pluvy/benchmark/*"
+          ]
+        },
+        {
           "name": "verification",
           "paths": [
             "tests/*"

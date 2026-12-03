@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "kind": "bad",
+  "pair": "test.vacuous",
+  "expected": [
+    {
+      "path": "tests/test_sample.py",
+      "line": 1,
+      "rule": "test.vacuous",
+      "severity": "error"
+    }
+  ]
+}

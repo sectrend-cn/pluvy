@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "kind": "bad",
+  "pair": "architecture.object_model",
+  "expected": [
+    {
+      "path": "src/module.py",
+      "line": 1,
+      "rule": "architecture.object_model",
+      "severity": "error"
+    }
+  ]
+}

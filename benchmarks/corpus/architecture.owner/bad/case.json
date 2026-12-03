@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "kind": "bad",
+  "pair": "architecture.owner",
+  "expected": [
+    {
+      "path": "src/module.py",
+      "line": 1,
+      "rule": "architecture.owner",
+      "severity": "error"
+    }
+  ]
+}

@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "kind": "bad",
+  "pair": "unused.function",
+  "expected": [
+    {
+      "path": "src/module.py",
+      "line": 1,
+      "rule": "unused.function",
+      "severity": "error"
+    }
+  ]
+}
