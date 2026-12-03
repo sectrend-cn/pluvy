@@ -966,6 +966,90 @@ def test_rust_changed_lines_keep_an_associated_constant_diagnostic() -> None:
     assert _changed(content, frozenset({7})) == [("type.assertion", 7)]
 
 
+def _changed_with(content: str, lines: frozenset[int], policy: Policy) -> list[tuple[str, int]]:
+    source = Source("Example.rs", content.encode(), Language.RUST, lines)
+    return sorted((finding.rule, finding.line) for finding in check(source, policy))
+
+
+_RUST_BLOCK_ITEMS = (
+    "mod inner {\n"
+    "    pub struct Record {\n"
+    "        raw: Box<dyn Any>,\n"
+    "        name: String,\n"
+    "    }\n"
+    "    pub fn run(r: &Record) -> String { r.name.clone() }\n"
+    "}\n"
+)
+
+_RUST_ASSOCIATED_TYPE = (
+    "pub trait Holder {\n"
+    "    type Erased;\n"
+    "    fn value(&self) -> i32;\n"
+    "}\n"
+    "pub struct Item;\n"
+    "impl Holder for Item {\n"
+    "    type Erased = Box<\n"
+    "        dyn Any,\n"
+    "    >;\n"
+    "    fn value(&self) -> i32 { 1 }\n"
+    "}\n"
+)
+
+_RUST_IMPORT_BOUNDARY = Boundary(name="domain", sources=("*.rs",), forbidden_imports=("vendor::*",))
+_RUST_BOUNDARY_POLICY = Policy(
+    checkers=Checkers(architecture_import=ImportOptions(boundaries=(_RUST_IMPORT_BOUNDARY,)))
+)
+
+
+def test_rust_changed_lines_keep_a_direct_block_item_whole() -> None:
+    """An edit on any line of a direct block item keeps that item's own diagnostics.
+
+    A struct declared in an inline module, an associated type written across lines and a
+    nested struct are units of their own body, so an edit on a continuation line still
+    reports the diagnostic the item's first line anchors. The function next to them stays
+    unrelated to those edits.
+    """
+    struct_findings = [("type.broad", 3), ("unused.field", 3)]
+    assert _changed(_RUST_BLOCK_ITEMS, frozenset({4})) == struct_findings
+    assert _changed(_RUST_BLOCK_ITEMS, frozenset({5})) == struct_findings
+    assert _changed(_RUST_BLOCK_ITEMS, frozenset({6})) == []
+    assert _changed(_RUST_ASSOCIATED_TYPE, frozenset({9})) == [("type.broad", 8)]
+    assert _changed(_RUST_ASSOCIATED_TYPE, frozenset({10})) == []
+
+
+def test_rust_changed_lines_keep_a_comment_and_an_attribute_on_their_line() -> None:
+    """A documentation comment or an outer attribute is no item of the item it decorates.
+
+    Editing only that line selects that line, while the item's own body keeps its
+    diagnostics; the attribute stays outside the block header too.
+    """
+    documented = (
+        "mod inner {\n"
+        "    /// Documented record.\n"
+        "    pub struct Record {\n"
+        "        raw: Box<dyn Any>,\n"
+        "        name: String,\n"
+        "    }\n"
+        "    pub fn run(r: &Record) -> String { r.name.clone() }\n"
+        "}\n"
+    )
+    attributed = documented.replace("    /// Documented record.", "    #[repr(C)]")
+    item_findings = [("type.broad", 4), ("unused.field", 4)]
+    assert _changed(documented, frozenset({2})) == []
+    assert _changed(documented, frozenset({5})) == item_findings
+    assert _changed(attributed, frozenset({2})) == []
+    assert _changed(attributed, frozenset({5})) == item_findings
+
+
+def test_rust_changed_lines_locate_a_multi_line_use_inside_an_inline_module() -> None:
+    """A continuation line of a multi-line use reports the anchor the use itself spells."""
+    content = "mod inner {\n    use vendor::{\n        Alpha,\n        Beta,\n    };\n}\n"
+    expected = [("architecture.import", 2), ("architecture.import", 2)]
+    assert _changed_with(content, frozenset({2}), _RUST_BOUNDARY_POLICY) == expected
+    assert _changed_with(content, frozenset({3}), _RUST_BOUNDARY_POLICY) == expected
+    assert _changed_with(content, frozenset({4}), _RUST_BOUNDARY_POLICY) == expected
+
+
 def test_rust_conditional_attributes_distinguish_predicates_from_attributes() -> None:
     assert (
         _rules("#[cfg_attr(allow, derive(Clone))]\npub fn run() {}\n", Policy(), "type.suppression")

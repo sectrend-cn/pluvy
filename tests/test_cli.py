@@ -536,6 +536,34 @@ def test_changed_scope_selects_a_block_whose_header_carries_a_comment(
     assert {(finding.line, finding.rule) for finding in report.findings} == expected
 
 
+@pytest.mark.parametrize("mode", ["--base", "--staged"])
+def test_changed_scope_locates_a_multi_line_use_inside_an_inline_module(
+    repository: Path, capsys: pytest.CaptureFixture[str], mode: str
+) -> None:
+    """An edit on a use continuation line still reports the anchor that use spells."""
+    policy = repository / ".pluvy/pluvy.json"
+    policy.write_text(
+        '{"checkers":{"architecture.import":{"boundaries":[{"name":"domain",'
+        '"sources":["*.rs"],"forbidden_imports":["vendor::*"]}]}}}\n'
+    )
+    before = "mod inner {\n    use vendor::{\n        Alpha,\n    };\n}\n"
+    after = "mod inner {\n    use vendor::{\n        Alpha,\n        Beta,\n    };\n}\n"
+    source = repository / "sample.rs"
+    source.write_text(before)
+    assert _git(repository, "add", ".pluvy/pluvy.json", "sample.rs") == ""
+    assert _git(repository, "commit", "-qm", "rust import fixture") == ""
+    source.write_text(after)
+    options = ["HEAD"] if mode == "--base" else []
+    if mode == "--staged":
+        assert _git(repository, "add", "sample.rs") == ""
+    assert main(["--root", str(repository), mode, *options, "--format", "json"]) == 1
+    report = Report.model_validate_json(capsys.readouterr().out)
+    assert sorted((finding.line, finding.rule) for finding in report.findings) == [
+        (2, "architecture.import"),
+        (2, "architecture.import"),
+    ]
+
+
 def test_global_exclusion_keeps_other_files_in_the_audit(
     repository: Path,
     capsys: pytest.CaptureFixture[str],
