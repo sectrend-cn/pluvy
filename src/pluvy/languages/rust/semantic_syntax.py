@@ -538,9 +538,11 @@ class RustSemanticSyntax(SemanticNodes):
         return _token_parts(node) or super().member_parts(node)
 
     def call(self, node: Node) -> Node | None:
-        """Resolve a call target through turbofish and the alias bound at the call site."""
-        if node.type == "macro_invocation":
-            return field(node, "macro")
+        """Resolve a call target through turbofish and the alias bound at the call site.
+
+        A macro invocation names a macro, which no value binding answers, so it is not a
+        call target.
+        """
         callee = super().call(node)
         if callee is None:
             return None
@@ -591,16 +593,9 @@ class RustSemanticSyntax(SemanticNodes):
 
     def read(self, node: Node) -> bool:
         """Attribute a keyword-rooted path to its target declaration, not to a local name."""
-        if _argument_name_token(node):
+        if _argument_name_token(node) or _names_a_nonvalue(node):
             return False
         parent = node.parent
-        if (
-            parent is not None
-            and parent.type in _PATHS
-            and field(parent, "name") == node
-            and (_module_rooted(parent) or _absolute_path(parent))
-        ):
-            return False
         if parent is not None and parent.type == "compound_assignment_expr":
             return True
         return super().read(node)
@@ -706,8 +701,9 @@ class RustSemanticSyntax(SemanticNodes):
         consumer = self._consumer(node)
         if consumer is None:
             return None
-        callee = self.call(consumer)
-        return callee if consumer.type == "macro_invocation" else self._converter(callee)
+        if consumer.type == "macro_invocation":
+            return field(consumer, "macro")
+        return self._converter(self.call(consumer))
 
     def _consumer(self, node: Node) -> Node | None:
         """Return the innermost call or macro invocation that first consumes the value."""
@@ -1178,6 +1174,22 @@ def _enclosing_impl(node: Node) -> Node | None:
     while current is not None and current.type != "impl_item":
         current = current.parent
     return current
+
+
+def _names_a_nonvalue(node: Node) -> bool:
+    """Report a name that spells a macro, a loop label or a keyword path's own root."""
+    parent = node.parent
+    if parent is None:
+        return False
+    if parent.type == "label":
+        return True
+    if parent.type == "macro_invocation":
+        return field(parent, "macro") == node
+    return (
+        parent.type in _PATHS
+        and field(parent, "name") == node
+        and (_module_rooted(parent) or _absolute_path(parent))
+    )
 
 
 def _self_annotation(node: Node) -> Node | None:

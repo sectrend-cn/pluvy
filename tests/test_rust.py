@@ -12,7 +12,11 @@ from pluvy.cli import main
 from pluvy.diagnostics import Finding, Report
 from pluvy.engine import check
 from pluvy.languages.rust.imports import UseEntry
+from pluvy.languages.rust.syntax import RustMetrics
 from pluvy.languages.rust.test_syntax import RustTestSyntax
+from pluvy.metrics.contracts import Metrics
+from pluvy.metrics.measure import _code_lines, _measure
+from pluvy.parsing.treesitter import walk
 from pluvy.plugins.builtins import builtin_deletion_gate, builtin_registry
 from pluvy.policy.models import (
     Boundary,
@@ -2686,3 +2690,92 @@ def test_rust_sequential_bindings_follow_evaluation_order(
 ) -> None:
     """A rebinding governs later code only; earlier values and items still resolve."""
     assert [(f.rule, f.line, f.column) for f in _check(content)] == expected
+
+
+def _fixture_metrics(content: str, node_type: str) -> Metrics:
+    """Measure the first function or closure a fixture declares."""
+    from pluvy.languages.rust.plugin import RustLanguage
+
+    source = Source("Example.rs", content.encode(), Language.RUST)
+    context = RustLanguage().parser.parse(source, Policy())
+    metrics = RustMetrics()
+    rows = _code_lines(context.root, source, metrics)
+    node = next(
+        item
+        for item in walk(context.root)
+        if item.type == node_type and metrics.is_function(item) and metrics.body(item) is not None
+    )
+    return _measure(node, source, rows, metrics)
+
+
+def _statements(content: str) -> int:
+    """Measure the statement count of the first function a fixture declares."""
+    return _fixture_metrics(content, "function_item").statements
+
+
+def _closure_statements(content: str) -> int:
+    """Measure the statement count of the closure a fixture declares."""
+    return _fixture_metrics(content, "closure_expression").statements
+
+
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        ("pub fn f(flag: bool) -> i32 { let a = 1; if flag { a } else { 0 } }\n", 1),
+        ("pub fn f(a: i32) -> i32 { let b = 1; b + a }\n", 1),
+        ('pub fn f(flag: bool) { let a = 1; if flag { println!("{a}") } else {} }\n', 2),
+        ("pub fn f(a: i32) { let b = 1; b + a; }\n", 2),
+        ('pub fn f(values: [i32; 1]) { for _value in values { println!("{_value}") } }\n', 2),
+    ],
+    ids=[
+        "valued-control-tail",
+        "valued-plain-tail",
+        "unit-control-tail",
+        "unit-semicolon",
+        "unit-for",
+    ],
+)
+def test_rust_tail_expression_statement_counts(content: str, expected: int) -> None:
+    """A value tail is not a statement, while a unit tail counts once like its semicolon form.
+
+    A function that declares a result keeps its control-flow tail out of the count, and a
+    function that returns ``()`` counts that same tail once, matching the semicolon form.
+    """
+    assert _statements(content) == expected
+
+
+def test_rust_closure_tail_keeps_the_count_it_had() -> None:
+    """A closure body stays a value block, so its control tail keeps counting as before."""
+    content = "pub fn f(a: i32) { let g = || { if a > 0 { a } else { 0 } }; let _ = g(); }\n"
+    assert _closure_statements(content) == 1
+
+
+def test_rust_macro_name_lives_in_its_own_namespace() -> None:
+    """A macro call reads no same-named function value and discards no result of its own."""
+    shadowed = "fn work() {}\npub fn run() { work!(); }\n"
+    assert [(f.rule, f.line, f.column) for f in _check(shadowed)] == [("unused.function", 1, 4)]
+    returning = "macro_rules! give { () => { 1 }; }\npub fn run() { give!(); }\n"
+    assert _check(returning) == ()
+
+
+def test_rust_phantom_data_field_is_read() -> None:
+    """A ``PhantomData`` field owns a type parameter, so it is never reported unused."""
+    qualified = "pub struct Wrap { ghost: std::marker::PhantomData<&'static ()> }\n"
+    assert _check(qualified) == ()
+    imported = "use std::marker::PhantomData;\npub struct Wrap<T> { marker: PhantomData<T> }\n"
+    assert _check(imported) == ()
+
+
+def test_rust_loop_label_is_not_a_value_read() -> None:
+    """A label names a loop, so a parameter of the same name keeps its diagnostic."""
+    content = "pub fn run(outer: i32) { 'outer: loop { break 'outer; } }\n"
+    assert [(f.rule, f.line, f.column) for f in _check(content)] == [("unused.parameter", 1, 12)]
+
+
+@pytest.mark.parametrize(
+    ("macro", "arguments"), [("std::assert_eq!", "(1, 2)"), ("core::assert_ne!", "(1, 2)")]
+)
+def test_rust_standard_assertion_path_counts_as_an_assertion(macro: str, arguments: str) -> None:
+    """A qualified standard assertion keeps a test from being reported as assertion-free."""
+    content = "#[test]\nfn checks() { " + macro + arguments + "; }\n"
+    assert _check(content, Policy(), path="tests/sample.rs") == ()

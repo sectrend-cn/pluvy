@@ -32,7 +32,7 @@ class RustConsumedFields:
             return self._pattern(node)
         if node.type in _MODULE_VALUES:
             return _declared_name(node)
-        return ()
+        return _phantom(node)
 
     def _pattern(self, pattern: Node) -> tuple[Node, ...]:
         owner = self._owner(field(pattern, "type"))
@@ -43,6 +43,22 @@ class RustConsumedFields:
     def _owner(self, type_node: Node | None) -> Node | None:
         symbol = self.index.resolve(type_node) if type_node is not None else None
         return symbol.class_scope.node if symbol is not None and symbol.class_scope else None
+
+
+def _phantom(node: Node) -> tuple[Node, ...]:
+    """Report a field whose declared type names the ``PhantomData`` marker.
+
+    The marker owns a type parameter instead of a value, so rustc never reports the field
+    as unused and neither does this analysis. Any other field declaration reads nothing.
+    """
+    if node.type != "field_declaration":
+        return ()
+    name = field(node, "name")
+    declared = field(node, "type")
+    if name is None or declared is None:
+        return ()
+    path = node_text(declared).split("<", 1)[0].replace(" ", "")
+    return (name,) if path.rsplit("::", 1)[-1] == "PhantomData" else ()
 
 
 def _bound(pattern: Node) -> tuple[str, ...]:

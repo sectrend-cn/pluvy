@@ -91,8 +91,10 @@ def _value_block(block: Node) -> bool:
     parent = block.parent
     if parent is None:
         return False
-    if parent.type in _VALUE_SLOTS or _function_body(block):
+    if parent.type in _VALUE_SLOTS or _valued_body(block):
         return True
+    if _unit_body(block):
+        return False
     if parent.type == "block":
         return _value_block(parent)
     if parent.type == "expression_statement":
@@ -103,13 +105,60 @@ def _value_block(block: Node) -> bool:
     return owner is not None and _value_position(owner)
 
 
-def _function_body(block: Node) -> bool:
-    """Report a block written as the body of a function or closure."""
+def _valued_body(block: Node) -> bool:
+    """Report a block whose tail expression may carry the owner's value.
+
+    A closure body is always a value block. A function body is one only when it declares a
+    non-unit result: a function that returns ``()`` has no value to inherit, so its tail
+    expression counts like a statement.
+    """
+    if _closure_body(block):
+        return True
+    item = _function_item(block)
+    if item is None:
+        return False
+    declared = field(item, "return_type")
+    return declared is not None and not _unit_result(declared)
+
+
+def _function_item(block: Node) -> Node | None:
+    """Return the function item whose body this block is written as."""
     parent = block.parent
-    if parent is None or parent.type not in {"function_item", "closure_expression"}:
+    if parent is None or parent.type != "function_item":
+        return None
+    body = field(parent, "body")
+    return parent if body is not None and body.id == block.id else None
+
+
+def _closure_body(block: Node) -> bool:
+    """Report a block written as the body of a closure."""
+    parent = block.parent
+    if parent is None or parent.type != "closure_expression":
         return False
     body = field(parent, "body")
     return body is not None and body.id == block.id
+
+
+def _unit_body(block: Node) -> bool:
+    """Report a function body whose owner declares the unit result."""
+    item = _function_item(block)
+    if item is None:
+        return False
+    declared = field(item, "return_type")
+    return declared is None or _unit_result(declared)
+
+
+def _unit_result(declared: Node) -> bool:
+    """Report a declared result that only spells the unit type."""
+    current = declared
+    while current.type in {"tuple_type", "parenthesized_type"}:
+        if any(child.type == "," for child in current.children):
+            return False
+        children = _children(current)
+        if len(children) != 1:
+            return False
+        current = children[0]
+    return current.type == "unit_type"
 
 
 def _two_armed(node: Node) -> bool:
@@ -149,7 +198,7 @@ def _value_position(node: Node) -> bool:
     if parent.type in _VALUE_SLOTS or _declaration_value(parent, node):
         return True
     if parent.type == "block":
-        return _value_block(parent) and _is_tail(node, parent)
+        return _block_value_position(node, parent)
     if parent.type == "expression_statement":
         return _statement_value_position(parent)
     if parent.type == "else_clause":
@@ -158,6 +207,11 @@ def _value_position(node: Node) -> bool:
     if parent.type in {"closure_expression", "match_arm"}:
         return _branch_value_position(parent)
     return False
+
+
+def _block_value_position(node: Node, block: Node) -> bool:
+    """Report a node whose own value is the tail of a value or unit-result block."""
+    return (_value_block(block) or _unit_body(block)) and _is_tail(node, block)
 
 
 def _declaration_value(parent: Node, node: Node) -> bool:
@@ -176,7 +230,7 @@ def _statement_value_position(statement: Node) -> bool:
     outer = statement.parent
     if outer is None or outer.type != "block":
         return False
-    return _value_block(outer) and _is_tail(statement, outer)
+    return (_value_block(outer) or _unit_body(outer)) and _is_tail(statement, outer)
 
 
 def _receiver(node: Node) -> bool:
@@ -226,7 +280,7 @@ class RustMetrics(GrammarMetrics):
             return False
         if node.type == "expression_statement" and _semicolon(node):
             return True
-        if _function_body(parent) and _control_statement(node):
+        if _closure_body(parent) and _control_statement(node):
             return True
         return not (_value_block(parent) and _is_tail(node, parent))
 

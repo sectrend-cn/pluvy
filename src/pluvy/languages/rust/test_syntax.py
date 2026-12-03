@@ -4,7 +4,7 @@ from tree_sitter import Node
 
 from pluvy.languages.rust.attributes import _attribute_paths
 from pluvy.languages.rust.captures import _token_groups, _top_level_operators
-from pluvy.languages.rust.imports import COMMENTS
+from pluvy.languages.rust.imports import COMMENTS, _path_text
 from pluvy.parsing.treesitter import field, node_text, walk
 from pluvy.semantics.testing.contracts import TestAssertion, TestDeclaration
 
@@ -29,8 +29,15 @@ _CONTROL = frozenset(
 
 
 def _macro(node: Node) -> str:
+    """Read the last segment of the macro path one invocation spells.
+
+    A path such as ``std::assert_eq`` names the same macro as its bare form, while a local
+    redefinition of that name is not distinguished from the standard macro.
+    """
     macro = field(node, "macro") if node.type == "macro_invocation" else None
-    return node_text(macro) if macro is not None else ""
+    if macro is None:
+        return ""
+    return _path_text(macro).rsplit("::", 1)[-1]
 
 
 def _groups(node: Node) -> tuple[tuple[Node, ...], ...]:
