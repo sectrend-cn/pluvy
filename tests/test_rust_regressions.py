@@ -9,6 +9,7 @@ from pluvy.languages.rust.plugin import RustLanguage
 from pluvy.languages.rust.semantic_syntax import RustSemanticSyntax
 from pluvy.policy.models import Checkers, FunctionSizeOptions, Policy
 from pluvy.semantics.index import SemanticIndex
+from pluvy.semantics.model import Symbol
 from pluvy.source import Language, Source
 
 Diagnostic = tuple[str, int, int]
@@ -2594,6 +2595,82 @@ def test_a_reexported_path_terminal_gives_no_type_evidence() -> None:
     assert free.name == "n" and free.reads == []
 
 
+_ID_VALUES = ("pub const ID: usize = 1;", "pub static ID: usize = 1;", "fn ID() -> i32 { 8 }")
+_GLOBBED_ID_PARAMETER = (
+    "mod source {\n"
+    "    pub struct ID {}\n"
+    "    impl ID { fn n(&self) -> i32 { 7 } }\n"
+    "    pub fn run(row: &crate::api::ID) -> i32 { row.n() }\n"
+    "}\n"
+)
+_GLOBBED_ID_RESULT = (
+    "mod source {\n"
+    "    pub struct ID {}\n"
+    "    impl ID { fn n(&self) -> i32 { 7 } }\n"
+    "    pub fn make() -> crate::api::ID { ID {} }\n"
+    "    pub fn run() -> i32 { make().n() }\n"
+    "}\n"
+)
+
+
+def _globbing_api(value: str) -> str:
+    """Spell the module that globs ``ID`` and declares a value under the same name."""
+    leader = "pub mod api {\n    pub use crate::source::*;\n    "
+    return leader + value + "\n    fn n() -> i32 { 8 }\n}\n"
+
+
+def _declaring_api(declaration: str) -> str:
+    """Spell the module that declares ``ID`` itself beside a same-named free function."""
+    leader = "pub mod api {\n    " + declaration + "\n"
+    return (
+        leader
+        + "    fn n() -> i32 { 8 }\n    pub fn run(row: &crate::api::ID) -> i32 { row.n() }\n}\n"
+    )
+
+
+def _declared(source: str, kind: str, row: int) -> Symbol:
+    """Return the declaration of one kind that starts on a zero-based source row."""
+    return next(
+        symbol
+        for symbol in _rust_index(source).symbols()
+        if symbol.kind == kind and symbol.node.start_point.row == row
+    )
+
+
+def test_a_value_namespace_terminal_is_no_type_evidence() -> None:
+    """A constant, static or function named like a globbed type is no type evidence.
+
+    ``api`` declares ``ID`` only in the value namespace and reaches the struct through a
+    glob, so a parameter and a result written with ``crate::api::ID`` stay untyped: the free
+    function gains no read, the ``ID::n`` the call actually runs is not reported, and a
+    value-namespace entry is never taken for a direct type declaration.
+    """
+    for value in _ID_VALUES:
+        parameter = _globbing_api(value) + _GLOBBED_ID_PARAMETER
+        result = _globbing_api(value) + _GLOBBED_ID_RESULT
+        assert _diagnostics(parameter) == []
+        assert _diagnostics(result) == []
+        assert _declared(parameter, "parameter", 8).type_evidence() is None
+        assert _declared(result, "function", 8).result_type is None
+        assert _declared(parameter, "function", 3).reads == []
+
+
+def test_every_type_category_that_declares_the_terminal_confirms_the_path() -> None:
+    """A module that declares the type itself still confirms the path it spells.
+
+    A struct, an enum and a union each confirm the terminal, so the method the call runs is
+    credited with the read and only the same-named free function is reported; a type alias
+    keeps its own criterion in the alias and rename regression above.
+    """
+    declarations = (
+        "pub struct ID {}\n    impl ID { fn n(&self) -> i32 { 7 } }",
+        "pub enum ID { A }\n    impl ID { fn n(&self) -> i32 { 7 } }",
+        "pub union ID { value: i32 }\n    impl ID { fn n(&self) -> i32 { unsafe { self.value } } }",
+    )
+    for declaration in declarations:
+        assert _diagnostics(_declaring_api(declaration)) == [("unused.function", 4, 8)]
+
+
 def test_a_qualified_macro_name_reaches_no_same_named_value() -> None:
     """A macro name stays in the macro namespace, qualified or not, and its arguments read.
 
@@ -2610,3 +2687,58 @@ def test_a_qualified_macro_name_reaches_no_same_named_value() -> None:
         ("unused.function", 3, 4)
     ]
     assert _diagnostics(declarations + "pub fn run() -> i32 { crate::work!(work()) }\n") == []
+
+
+def _unresolved(source: str) -> frozenset[str]:
+    """Return the names this snapshot's in-file keyword paths leave unresolved."""
+    from pluvy.languages.rust.modules import _module_uses
+
+    snapshot = Source("Example.rs", source.encode(), Language.RUST)
+    return _module_uses(_PARSER.tree(snapshot).root_node).unresolved
+
+
+def _aliased_macro_call(call: str) -> str:
+    """Spell the fixture whose macro is reached through a renamed re-export of ``std``."""
+    return (
+        "mod api { pub(crate) use std::println as work; }\n"
+        "use crate::api as work;\n"
+        "mod jobs { fn work() {} }\n"
+        "pub fn run() { " + call + " }\n"
+    )
+
+
+def _reexport_prefix_macro_call(call: str) -> str:
+    """Spell the fixture whose macro module is a renamed re-export of ``std::println``."""
+    return (
+        "mod api { pub(crate) use std::println; }\n"
+        "use crate::api as out;\n"
+        "mod task { fn out() {} }\n"
+        "pub fn run() { " + call + " }\n"
+    )
+
+
+def test_no_segment_of_a_qualified_macro_name_keeps_a_same_named_item_reachable() -> None:
+    """Every segment of a qualified macro name stays in the macro namespace.
+
+    ``crate::work::work!()`` and ``crate::out::println!()`` reach their macro through a
+    renamed re-export, so neither the alias segment nor a middle segment may keep the private
+    function of the same name reachable; the relative spellings agree, and a path the call
+    passes as a macro argument stays a read.
+    """
+    for build, call in (
+        (_aliased_macro_call, 'work::work!("ok");'),
+        (_reexport_prefix_macro_call, 'out::println!("hi");'),
+    ):
+        qualified = build("crate::" + call)
+        relative = build(call)
+        assert _diagnostics(qualified) == [("unused.function", 3, 15)]
+        assert _diagnostics(relative) == [("unused.function", 3, 15)]
+        assert _unresolved(qualified) == frozenset()
+        assert _unresolved(relative) == frozenset()
+    argument = (
+        "#[macro_export]\nmacro_rules! wrap { ($e:expr) => { $e }; }\n"
+        "fn helper() -> i32 { 9 }\n"
+        "pub fn run() -> i32 { crate::wrap!(crate::helper()) }\n"
+    )
+    assert _diagnostics(argument) == []
+    assert _unresolved(argument) == frozenset()

@@ -80,14 +80,19 @@ def _module_uses(root: Node) -> ModuleUses:
 
 
 def _names_a_macro(node: Node) -> bool:
-    """Report a path spelled as the macro name of an invocation.
+    """Report a path spelled inside the macro name of an invocation.
 
     A macro name lives in the macro namespace, so a qualified spelling such as
-    ``crate::work!()`` neither reaches nor keeps reachable a same-named item.
+    ``crate::work::work!()`` neither reaches nor keeps reachable a same-named item. That
+    holds for every segment of the qualified name, while the arguments stay a token tree
+    whose identifiers keep their reads.
     """
+    outer = node
     parent = node.parent
+    while parent is not None and parent.type in PATHS and field(parent, "path") == outer:
+        outer, parent = parent, parent.parent
     return (
-        parent is not None and parent.type == "macro_invocation" and field(parent, "macro") == node
+        parent is not None and parent.type == "macro_invocation" and field(parent, "macro") == outer
     )
 
 

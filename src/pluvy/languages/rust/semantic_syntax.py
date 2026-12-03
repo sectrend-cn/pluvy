@@ -150,6 +150,9 @@ _VALUE_EXPRESSIONS = frozenset(
 _ELEMENTS = frozenset(
     {b"Vec", b"VecDeque", b"LinkedList", b"HashSet", b"BTreeSet", b"BinaryHeap", b"Box", b"Cow"}
 )
+_TYPE_DECLARATIONS = frozenset(
+    {"struct_item", "enum_item", "trait_item", "union_item", "type_item"}
+)
 _CONTAINERS = frozenset({"parenthesized_expression"})
 _TYPE_NODES = frozenset(
     {
@@ -1225,16 +1228,26 @@ def _outer_type(annotation: Node) -> Node | None:
 def _alias_path(path: Node) -> bool:
     """Report a qualified type path this file cannot confirm or confirms as a type alias.
 
-    Only a terminal that names an item of the reached inline module confirms the type. A
-    terminal this file reaches only through a ``use`` re-export or a glob stays unconfirmed,
-    because the declaration it names lives outside the module the path spells.
+    Only a terminal that names a type declaration of the reached inline module confirms the
+    type. A same-named function, constant or static lives in the value namespace, so it is no
+    type evidence; a terminal this file reaches only through a ``use`` re-export or a glob
+    stays unconfirmed, because the declaration it names lives outside the spelled module.
     """
     segments = _segments(path)
     container = _container(path, segments) if segments else None
     if container is None:
         return True
-    items = _items(container, segments[-1])
+    items = _type_items(container, segments[-1])
     return not items or any(item.type == "type_item" for item in items)
+
+
+def _type_items(container: Node, name: str) -> tuple[Node, ...]:
+    """Collect the type declarations one container declares under a name.
+
+    A function, constant, static or module of the same name is no type evidence, so a type
+    path naming it is left as unconfirmed as a path only a re-export reaches.
+    """
+    return tuple(item for item in _items(container, name) if item.type in _TYPE_DECLARATIONS)
 
 
 def _declared_type_names(root: Node) -> frozenset[str]:
