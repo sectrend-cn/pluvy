@@ -1,4 +1,4 @@
-"""Incremental scope identification for Rust attributes and block headers."""
+"""Incremental scope identification for Rust block headers."""
 
 from dataclasses import dataclass
 
@@ -12,20 +12,7 @@ _HEADED = frozenset({"impl_item", "trait_item", "mod_item"})
 
 @dataclass(frozen=True)
 class RustScopes(GrammarScopes):
-    """Extend a Rust definition over its attributes and keep block headers narrow."""
-
-    def extent(self, node: Node) -> Node:
-        """Start a definition at the first outer attribute written directly ahead of it.
-
-        An attribute is a sibling of the item it applies to, so an edit that only touches
-        ``#[test]`` has to reach the function it decorates.
-        """
-        start = node
-        sibling = node.prev_named_sibling
-        while sibling is not None and sibling.type == "attribute_item":
-            start = sibling
-            sibling = sibling.prev_named_sibling
-        return super().extent(start)
+    """Keep a Rust block header from speaking for the items it contains."""
 
     def header_end(self, node: Node) -> int | None:
         """Report the last header line of an impl, trait or inline module.

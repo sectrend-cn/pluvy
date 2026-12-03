@@ -421,6 +421,34 @@ def test_changed_scope_selects_only_the_edited_rust_impl_method(
     }
 
 
+_RUST_ATTRIBUTED = """struct Holder {
+    value: i32,
+}
+
+#[inline]
+fn alpha(h: &Holder) -> i32 {
+    let encoded = serde_json::to_string(&h.value);
+    h.value + 1
+}
+
+pub fn run(h: &Holder) -> i32 { alpha(h) }
+"""
+
+
+def test_changed_scope_keeps_an_attributed_function_diagnostic(
+    repository: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An edit inside an attributed function keeps that function's own diagnostics."""
+    source = repository / "sample.rs"
+    source.write_text(_RUST_ATTRIBUTED)
+    assert _git(repository, "add", "sample.rs") == ""
+    assert _git(repository, "commit", "-qm", "rust attribute fixture") == ""
+    source.write_text(_RUST_ATTRIBUTED.replace("    h.value + 1\n", "    h.value + 2\n", 1))
+    assert main(["--root", str(repository), "--base", "HEAD", "--format", "json"]) == 1
+    report = Report.model_validate_json(capsys.readouterr().out)
+    assert {(finding.line, finding.rule) for finding in report.findings} == {(7, "type.broad")}
+
+
 def test_global_exclusion_keeps_other_files_in_the_audit(
     repository: Path,
     capsys: pytest.CaptureFixture[str],
