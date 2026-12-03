@@ -54,9 +54,11 @@ Each `.rs` file is analyzed independently. Only keyword-rooted paths (`crate::`,
 declarations in the same file resolve to a directly declared type. Parameter
 and return type annotations written with a local `type` alias (`type A = B;`
 followed by `A`), a `use … as` rename (`use crate::C as B;` followed by `B`),
-or a qualified path not confirmed to a directly declared item through this
-file's inline `mod` declarations (`A::L`, `other::m::T`, or `crate::api::Row`
-when `api` exposes `Row` only through `pub use crate::source::*;`) carry no
+or a qualified path not confirmed to a directly declared type (`struct`,
+`enum`, `union` or `trait`) through this file's inline `mod` declarations
+(`A::L`, `other::m::T`, or `crate::api::Row` when `api` exposes `Row` only
+through `pub use crate::source::*;`—even if `api` also declares a same-named
+`fn`, `const`, `static` or `mod`, which gives no type evidence) carry no
 type evidence: member reads through them stay unresolved by member name instead
 of binding to a same-named local type, so same-named fields are not reported.
 Member reads whose receiver type is unknown (generics, trait objects, pattern
@@ -69,7 +71,8 @@ collection, so fields referenced only inside a macro definition (for example
 reported as `unused.field`; `#[cfg(...)]` and `#[cfg_attr(...)]` predicates
 (including `#[cfg(any())]`, `#[cfg(test)]` and features) are not evaluated, so
 gated items and field reads count as enabled; type aliases, `use … as` renames
-and unconfirmed type paths (including re-exported terminals) are not followed
+and unconfirmed type paths (including re-exported terminals and terminals
+matched only by a same-named `fn`, `const`, `static` or `mod`) are not followed
 (so fields read only through them stay unreported rather than attributed to one
 type); `Self` is substituted only for bare `Self` and reference forms such as
 `&Self`, `&mut Self` and `&'a Self` (not `Wrap<Self>` or `Option<&Self>`); and

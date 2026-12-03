@@ -103,18 +103,24 @@ both suppress false positives rather than guessing:
   unreached local function called only through a leading `::` path (such as
   `::api::work()` with `extern crate self as api;`) can still be reported; bare
   identifier calls imported via a glob do not enter `ModuleUses.unresolved`
-  either, though in valid Rust a glob-imported item either carries visibility
-  or resolves in scope through the shared index.
+  either—the shared index resolves them lexically, innermost scope first, so a
+  glob-imported call usually binds correctly, yet when an enclosing module
+  declares a same-named private function nearer than the glob's source the call
+  binds to that nearer item (reporting the crate-root function as a false
+  positive and leaving the unused nearer function unreported; an explicit
+  `use crate::h;` resolves correctly, see limit 1 below).
 - **Unconfirmed type annotations**: `result_type` (result position) and
   `parameter_annotation` (parameter position) withhold type evidence (`None`)
   when the annotation's outer type (looking through `&`/`&mut` and generic
   wrappers such as `A<T>`) is a qualified path whose intermediate segments do
   not descend through inline `mod` declarations in this file or whose terminal
-  is not directly declared in the reached inline module (a terminal provided
-  only via `pub use` / glob re-export stays unconfirmed), confirms to a `type`
-  alias, or uses a bare name declared as a `type` alias or `use … as` rename in
-  the same file. Member reads on that value therefore stay unresolved by member
-  name instead of binding to a same-named local type.
+  is not a directly declared type (`struct`, `enum`, `union` or `trait`) in the
+  reached inline module (a terminal provided only via `pub use` / glob
+  re-export, or matched only by a same-named `fn`, `const`, `static` or `mod`,
+  gives no type evidence and stays unconfirmed), confirms to a `type` alias, or
+  uses a bare name declared as a `type` alias or `use … as` rename in the same
+  file. Member reads on that value therefore stay unresolved by member name
+  instead of binding to a same-named local type.
 
 Conditional compilation (`#[cfg(...)]` / `#[cfg_attr(...)]`) is not evaluated:
 gated items and reads count as enabled, and same-named items in one container
@@ -145,9 +151,12 @@ literals count as reads of the visible value binding `name` at the call site
 (`println!`, `print!`, `eprintln!`, `eprint!`, `format!`, `format_args!`) are
 recognized solely by final path segment without modeling `macro_rules!`
 shadowing; macro names—both bare (`work!()`) and qualified (`crate::work!()`,
-`self::m::work!()`)—match macros only, never count as value reads or call
-targets and never enter `ModuleUses.unresolved`, and loop labels (`'label:`)
-are not value reads. Files declaring an
+`crate::m::work!()`, `self::m::work!()`)—stay in the macro namespace at every
+path level of the macro-name field (including intermediate prefixes such as
+`crate::m` in `crate::m::work!()`): they match macros only, never count as
+value reads or call targets and never enter `ModuleUses.unresolved`, while
+reads inside macro invocation arguments remain unaffected. Loop labels
+(`'label:`) are not value reads. Files declaring an
 external submodule (`mod child;`) exempt private functions and methods declared
 directly at file level or inside inline `mod`/`impl`/`trait` bodies as well as
 all `struct`/`union` fields (including `pub`), without exempting nested
@@ -225,11 +234,13 @@ a function and `annotation` for every other declaration. The index calls the
 hook only when a result is declared, so an undeclared result never has type
 evidence. Rust does not follow type alias chains: it returns `None` when the
 declared result's outer type (looking through `&`/`&mut` and generic wrappers)
-is a qualified path that cannot be confirmed to a directly declared item
-through this file's inline `mod` declarations (including a terminal supplied
-only through a `pub use` / glob re-export), confirms to a `type` alias, or uses
-a bare name declared as a `type` alias or `use … as` rename in the same file
-(`Self` is substituted only for bare `Self` and reference forms such as `&Self`,
+is a qualified path that cannot be confirmed to a directly declared type
+(`struct`, `enum`, `union` or `trait`) through this file's inline `mod`
+declarations (a terminal supplied only through a `pub use` / glob re-export, or
+matched only by a same-named `fn`, `const`, `static` or `mod`, gives no type
+evidence and stays unconfirmed), confirms to a `type` alias, or uses a bare
+name declared as a `type` alias or `use … as` rename in the same file (`Self`
+is substituted only for bare `Self` and reference forms such as `&Self`,
 `&mut Self` and `&'a Self`, leaving wrapped forms such as `Wrap<Self>` and
 `Option<&Self>` as written).
 Member reads on such a result stay unresolved instead of binding to a same-named
@@ -259,13 +270,20 @@ Twelve known Rust name-resolution, macro and changed-scope limits apply
    exemption, so an unreached local function called only through a leading `::`
    path (such as `extern crate self as api; fn work() {} pub fn go() { ::api::work(); }`)
    still reports `unused.function` (a pre-existing false-positive limit).
-   Glob-imported items in valid compilable Rust either carry visibility—such as
-   `mod m { pub(crate) fn hidden() {} } use crate::m::*; pub fn go() { hidden(); }`—and
-   are already exempt as visible items, or resolve in scope through the shared
-   index when a submodule calls a parent module's private function via
-   `use super::*;`, so bare glob calls do not cause false positives on valid
-   code (known under-reporting: when two inline modules both declare
-   `pub fn hidden` and only one is glob-imported, the unused sibling is not
+   Bare calls imported through a glob do not enter `ModuleUses.unresolved`; the
+   shared index resolves them lexically, innermost scope first. That usually
+   binds correctly—for example when the glob-imported item carries visibility
+   (`mod m { pub(crate) fn hidden() {} } use crate::m::*; pub fn go() { hidden(); }`)
+   or when a submodule calls a parent module's private function via
+   `use super::*;`—but when a module enclosing the call declares a same-named
+   private function nearer than the glob's source, the call binds to that
+   nearer item: in
+   `fn h() {} mod k { fn h() {} pub mod j { use crate::*; pub fn go() { h(); } } } pub use k::j::go;`
+   rustc calls the crate-root `h`, yet the crate-root `h` is reported as
+   `unused.function` (false positive) while the unused `k::h` is not reported
+   (false negative); an explicit `use crate::h;` resolves correctly (known
+   under-reporting also applies when two inline modules both declare
+   `pub fn hidden` and only one is glob-imported: the unused sibling is not
    reported).
 2. **Files declaring an out-of-line module.** Whenever a file contains
    `mod child;`, private functions and methods declared at file root or inside
@@ -286,10 +304,12 @@ Twelve known Rust name-resolution, macro and changed-scope limits apply
 4. **Type aliases and unconfirmed type paths are not followed.** A parameter or
    return type annotation written with a local `type` alias (`type A = B;`
    followed by `A`), a `use … as` rename (`use crate::C as B;` followed by `B`),
-   or a qualified path not confirmed to a directly declared item through this
-   file's inline `mod` declarations (`A::L`, `other::m::T`, or `crate::api::Row`
-   when `api` exposes `Row` only through `pub use crate::source::*;` rather than
-   declaring it directly) provides no type evidence: member reads
+   or a qualified path not confirmed to a directly declared type (`struct`,
+   `enum`, `union` or `trait`) through this file's inline `mod` declarations
+   (`A::L`, `other::m::T`, or `crate::api::Row` when `api` exposes `Row` only
+   through `pub use crate::source::*;`—even if `api` also declares a same-named
+   `fn`, `const`, `static` or `mod`, which gives no type evidence) provides no
+   type evidence: member reads
    through it are not attributed to any type and stay unresolved by member name,
    so same-named fields and methods are **not reported** (and unconverted
    callback parameters annotated with qualified or renamed `serde_json::Value`
@@ -329,8 +349,12 @@ Twelve known Rust name-resolution, macro and changed-scope limits apply
    string (such as `println!("{}", p = 7)` invoking a local `println!` whose
    macro body actually reads `$v`) can still report `unused.parameter`. Macro
    names—both bare (`work!()`) and qualified (`crate::work!()`,
-   `self::m::work!()`)—match macros only, never match same-named functions or
-   values and never enter `ModuleUses.unresolved`.
+   `crate::m::work!()`, `self::m::work!()`)—stay in the macro namespace at every
+   path level of the macro-name field (including intermediate prefixes such as
+   `crate::m` in `crate::m::work!()`): they match macros only, never match or
+   consume same-named functions or values and never enter
+   `ModuleUses.unresolved`, while reads inside macro invocation arguments remain
+   unaffected.
 8. **Assertion macro recognition.** `assert!`, `assert_eq!`, `assert_ne!`,
    `debug_assert!`, `debug_assert_eq!` and `debug_assert_ne!` are recognized by
    final path segment (`std::` and `core::` prefixes match as well); locally
@@ -390,13 +414,14 @@ analyzed offline against static source snapshots, and regression fixtures that
 reference external crates or unstable syntax cannot be compiled standalone
 without those dependencies. In the converged Rust test-suite audit snapshot
 (not a permanent fixture count), collecting unique `Source(..., Language.RUST)`
-snapshots across the repository's test suite yielded 946 snapshots; compiling
+snapshots across the repository's test suite yielded 962 snapshots; compiling
 them offline with `rustc 1.91.1 --edition 2024 --test --emit=metadata` (so
-`#[test]` bodies are type-checked rather than skipped) compiled 547 cleanly and
-classified the remaining 399 as 333 external-crate/import inputs, 48 unstable
+`#[test]` bodies are type-checked rather than skipped) compiled 563 cleanly and
+classified the remaining 399 as 333 external-crate/import inputs (including 75
+E0432 unresolved-import cases), 48 unstable
 `if let` match guards (E0658 on stable rustc 1.91.1) and 18 intentionally
 invalid, single-file modeling or syntax-recovery fixtures. That audit does not
-claim that all 946 snapshots compile standalone.
+claim that all 962 snapshots compile standalone.
 
 ## Shared alias and output analysis
 

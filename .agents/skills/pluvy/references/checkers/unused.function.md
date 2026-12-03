@@ -59,13 +59,22 @@ reachable across the file without producing `unused.return`. Explicitly absolute
 `::`-prefixed paths (such as `extern crate self as api; fn work() {} pub fn go() { ::api::work(); }`)
 do not receive that exemption, so an unreached local function called only
 through a leading `::` path still reports `unused.function` (a pre-existing
-false-positive limit). Glob-imported items in valid compilable Rust either carry
-visibility—such as `mod m { pub(crate) fn hidden() {} } use crate::m::*; pub fn go() { hidden(); }`—and
-are already exempt as visible items, or resolve in scope through the shared
-index when a submodule calls a parent module's private function via
-`use super::*;`, so bare glob calls do not cause false positives on valid code
-(known under-reporting: when two inline modules both declare `pub fn hidden` and
-only one is glob-imported, the unused sibling is not reported).
+false-positive limit). Bare calls imported through a glob do not enter
+`ModuleUses.unresolved`; the shared index resolves them lexically, innermost
+scope first. That usually binds correctly—for example when the glob-imported
+item carries visibility
+(`mod m { pub(crate) fn hidden() {} } use crate::m::*; pub fn go() { hidden(); }`)
+or when a submodule calls a parent module's private function via
+`use super::*;`—but when a module enclosing the call declares a same-named
+private function nearer than the glob's source, the call binds to that nearer
+item: in
+`fn h() {} mod k { fn h() {} pub mod j { use crate::*; pub fn go() { h(); } } } pub use k::j::go;`
+rustc calls the crate-root `h`, yet the crate-root `h` is reported as
+`unused.function` (false positive) while the unused `k::h` is not reported
+(false negative); an explicit `use crate::h;` resolves correctly (known
+under-reporting also applies when two inline modules both declare
+`pub fn hidden` and only one is glob-imported: the unused sibling is not
+reported).
 
 Value bindings and `use` aliases compete innermost scope first and stop at the
 innermost `mod` boundary (non-alias bare calls still resolve across `mod`
@@ -83,9 +92,13 @@ bindings in evaluation order (visible to later guard operands and the guarded
 branch or arm body, not to `else` branches or plain blocks within a guard).
 
 Macro names—both bare (`work!()`) and qualified (`crate::work!()`,
-`self::m::work!()`)—match macros only, never count as calls or reads of a
-same-named function and never enter the file-level unknown-path exemption (both
-`work!()` and `crate::work!()` leave a private `fn work()` unused). Unresolved
+`crate::m::work!()`, `self::m::work!()`)—stay in the macro namespace at every
+path level of the macro-name field (including intermediate prefixes such as
+`crate::m` in `crate::m::work!()`): they match macros only, never count as
+calls or reads of a same-named function and never enter the file-level
+unknown-path exemption (`work!()`, `crate::work!()` and `crate::m::work!()` all
+leave a same-named private `fn work()` or `fn m()` unused), while reads inside
+macro invocation arguments remain unaffected. Unresolved
 member reads inside macro invocation arguments or on unknown receivers defer
 same-named Rust methods only and never affect other languages. Files declaring
 an external submodule (`mod child;`) exempt private functions and methods
