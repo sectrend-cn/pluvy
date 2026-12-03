@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "kind": "bad",
+  "pair": "type.assertion",
+  "expected": [
+    {
+      "path": "src/module.py",
+      "line": 5,
+      "rule": "type.assertion",
+      "severity": "error"
+    }
+  ]
+}

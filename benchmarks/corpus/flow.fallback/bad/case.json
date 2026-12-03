@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "kind": "bad",
+  "pair": "flow.fallback",
+  "expected": [
+    {
+      "path": "src/module.ts",
+      "line": 2,
+      "rule": "flow.fallback",
+      "severity": "error"
+    }
+  ]
+}

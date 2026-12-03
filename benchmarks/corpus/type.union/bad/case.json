@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "kind": "bad",
+  "pair": "type.union",
+  "expected": [
+    {
+      "path": "src/module.ts",
+      "line": 1,
+      "rule": "type.union",
+      "severity": "error"
+    }
+  ]
+}

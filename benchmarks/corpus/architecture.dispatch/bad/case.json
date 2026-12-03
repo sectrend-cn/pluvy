@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "kind": "bad",
+  "pair": "architecture.dispatch",
+  "expected": [
+    {
+      "path": "src/module.py",
+      "line": 2,
+      "rule": "architecture.dispatch",
+      "severity": "error"
+    }
+  ]
+}

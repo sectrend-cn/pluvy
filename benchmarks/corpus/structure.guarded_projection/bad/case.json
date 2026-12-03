@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "kind": "bad",
+  "pair": "structure.guarded_projection",
+  "expected": [
+    {
+      "path": "src/module.py",
+      "line": 2,
+      "rule": "structure.guarded_projection",
+      "severity": "error"
+    }
+  ]
+}

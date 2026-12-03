@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "kind": "bad",
+  "pair": "size.statements",
+  "expected": [
+    {
+      "path": "src/module.py",
+      "line": 1,
+      "rule": "size.statements",
+      "severity": "error"
+    }
+  ]
+}

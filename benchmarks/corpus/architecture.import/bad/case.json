@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "kind": "bad",
+  "pair": "architecture.import",
+  "expected": [
+    {
+      "path": "src/domain/service.py",
+      "line": 1,
+      "rule": "architecture.import",
+      "severity": "error"
+    }
+  ]
+}

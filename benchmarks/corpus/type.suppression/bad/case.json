@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "kind": "bad",
+  "pair": "type.suppression",
+  "expected": [
+    {
+      "path": "src/module.py",
+      "line": 4,
+      "rule": "type.suppression",
+      "severity": "error"
+    }
+  ]
+}

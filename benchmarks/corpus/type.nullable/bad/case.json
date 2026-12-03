@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "kind": "bad",
+  "pair": "type.nullable",
+  "expected": [
+    {
+      "path": "src/module.ts",
+      "line": 2,
+      "rule": "type.nullable",
+      "severity": "error"
+    }
+  ]
+}

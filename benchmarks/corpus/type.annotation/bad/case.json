@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "kind": "bad",
+  "pair": "type.annotation",
+  "expected": [
+    {
+      "path": "src/module.py",
+      "line": 1,
+      "rule": "type.annotation",
+      "severity": "error"
+    }
+  ]
+}

@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "kind": "bad",
+  "pair": "unused.field",
+  "expected": [
+    {
+      "path": "src/module.py",
+      "line": 2,
+      "rule": "unused.field",
+      "severity": "error"
+    }
+  ]
+}

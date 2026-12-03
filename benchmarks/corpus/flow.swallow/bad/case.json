@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "kind": "bad",
+  "pair": "flow.swallow",
+  "expected": [
+    {
+      "path": "src/module.py",
+      "line": 4,
+      "rule": "flow.swallow",
+      "severity": "error"
+    }
+  ]
+}
