@@ -72,35 +72,41 @@ where earlier chain bindings are visible and its own binding is not yet visible,
 and `if let Some(x) = d && let Some(y) = e { y } else { x }`). Trait implementations do not share
 parameter-read evidence across `impl` blocks: each `impl` is checked
 independently, matching rustc's `unused_variables` behavior. Explicit argument
-reads inside macro bodies (`println!("{}", value)`) and inline format captures
-(`{value}`) inside string literals of any macro invocation (`println!("{value}")`,
-`write!`, `panic!`, `todo!`, `log::info!`, custom macros) count as reads of the
-visible value binding `value` at the call site. Even when the same call also
-passes an explicit `name = …` named argument, `{name}` still counts as a read,
-so an actually unused `p` in `println!("{p}", p = 7)` is not reported
-(under-reporting). Format macros (`println!`, `print!`, `eprintln!`, `eprint!`,
-`format!`, `format_args!`) are recognized solely by final path segment without
-distinguishing locally redefined macros of the same name: their explicit
-`name = …` argument name is not counted as a read (so
-`println!("{}", msg = p)` still reports an unread parameter `msg`, and a local
-user-defined `println!` called as `println!("{}", p = 7)` without `{p}` in the
-format string can still report `unused.parameter` even if the macro body reads
-`$v`); in macros whose final path segment is not one of those format names
-(such as `take!(p = 1)`), `p` counts as an ordinary read. Macro names
-(`work!()`) match macros only and loop labels (`'outer: loop`) are not value
-reads, so neither counts as reading a same-named parameter. A method called
-only inside a macro (`p.len()` in `println!`) leaves the receiver read resolved
-and records the member as uncertain within Rust files only.
+reads inside macro invocation arguments (`println!("{}", value)`) and inline
+format captures (`{value}`) inside string literals of any macro invocation
+(`println!("{value}")`, `write!`, `panic!`, `todo!`, `log::info!`, custom
+macros) count as reads of the visible value binding `value` at the call site.
+Even when the same call also passes an explicit `name = …` named argument,
+`{name}` still counts as a read, so an actually unused `p` in
+`println!("{p}", p = 7)` is not reported (under-reporting). Format macros
+(`println!`, `print!`, `eprintln!`, `eprint!`, `format!`, `format_args!`) are
+recognized solely by final path segment without distinguishing locally redefined
+macros of the same name: their explicit `name = …` argument name is not counted
+as a read (so `println!("{}", msg = p)` still reports an unread parameter `msg`,
+and a local user-defined `println!` called as `println!("{}", p = 7)` without
+`{p}` in the format string can still report `unused.parameter` even if the macro
+body reads `$v`); in macros whose final path segment is not one of those format
+names (such as `take!(p = 1)`), `p` counts as an ordinary read. Macro names
+(`work!()`, `crate::work!()`) match macros only and loop labels (`'outer: loop`)
+are not value reads, so neither counts as reading a same-named parameter. A
+method called only inside a macro invocation (`p.len()` in `println!`) leaves
+the receiver read resolved and records the member as uncertain within Rust files
+only; `macro_rules!` definition bodies are skipped completely by read
+collection.
 
 Known limits: declarations and references match by source spelling, so raw
 identifiers such as `r#p` do not match `p` (for example,
 `pub fn go(r#p: String) { println!("{}", p); }` reports `unused.parameter` on
 `r#p`); `#[cfg(...)]` and `#[cfg_attr(...)]` predicates are not evaluated; and
-in changed modes (`--base` / `--staged`), editing an item inside an `impl`,
-`trait` or inline `mod` body selects only that item, editing the block header
-selects the whole block, and adding or editing only an outer attribute line
-above a function does not select the function (use `--all` or edit the function
-itself).
+in changed modes (`--base` / `--staged`), editing any line of a direct item
+declared inside an `impl`, `trait` or inline `mod` body (excluding comments and
+outer attributes—including methods, functions, associated `const`/`type` items,
+`static` items, multi-line `use` declarations and `struct` declarations with
+their fields) selects only that item, editing the block header (through the
+opening `{` line and any trailing comment on that line) selects the whole block,
+and adding or editing only an outer attribute line or standalone doc-comment
+line above a function does not select the function (use `--all` or edit the
+function itself).
 
 ## Configuration
 

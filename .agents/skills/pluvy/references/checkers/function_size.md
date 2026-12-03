@@ -83,11 +83,15 @@ count as statements): a
 `let x = {{1}};` counts as one statement, whereas inner statements inside a
 multi-statement value block such as `let x = { one(); two(); 3 };` are still
 counted (excluding only its tail value). Nested closures and nested items are
-measured independently. In changed modes (`--base` / `--staged`), editing a
-function or method inside an `impl`, `trait` or inline `mod` body selects only
-that item, editing the block header selects the whole block, and adding or
-editing only an outer attribute line above a function does not select the
-function (use `--all` or edit the function itself).
+measured independently. In changed modes (`--base` / `--staged`), editing any line of a direct item
+declared inside an `impl`, `trait` or inline `mod` body (excluding comments and
+outer attributes—including functions, methods, associated `const`/`type` items,
+`static` items, multi-line `use` declarations and `struct` declarations with
+their fields) selects only that item, editing the block header (through the
+opening `{` line and any trailing comment on that line) selects the whole
+block, and adding or editing only an outer attribute line or standalone
+doc-comment line above a function does not select the function (use `--all` or
+edit the function itself).
 
 ## Configuration
 

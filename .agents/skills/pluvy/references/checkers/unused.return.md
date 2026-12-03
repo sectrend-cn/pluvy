@@ -52,22 +52,31 @@ identifiers, paths, `if`/`match` expressions, method calls (including generic
 turbofish method calls such as `|| p.n()` and `|| p.n::<i32>()`), unannotated or
 unresolved callees (such as `let f = || { helper() }; f();` when `helper` has
 no return annotation, whereas `fn helper() -> i32` warns), cross-file or
-imported callees, macro invocations (`work!()` matches macros only and never
-warns even when a same-named function returns a value), and calls inside macro
-bodies are not treated as value expressions.
+imported callees, macro invocations (`work!()` and `crate::work!()` match macros
+only and never warn even when a same-named function returns a value), and calls
+inside macro bodies are not treated as value expressions.
 
-Known limits: discarding an `async fn`'s `Future`, `#[must_use]` attributes and
-unit return types written through a type alias (`type U = (); fn act() -> U`,
-which is read as returning a value and warns when discarded) are not modeled;
-`#[cfg(...)]` and `#[cfg_attr(...)]` predicates are not evaluated, so when
-`cfg`-gated same-named items coexist in one container (such as
+Known limits: `unused.return` inspects only the written return annotation (or
+proven value body) without modeling `async`, `#[must_use]` or type-alias
+targets—discarding the `Future` of an unannotated `async fn`
+(`async fn work() {}` followed by `work();`) or a value from a `#[must_use]`
+function without a return annotation is not reported (under-reporting), whereas
+a unit return type written through a type alias (`type U = (); fn act() -> U`)
+is treated as non-unit and still warns when discarded; `#[cfg(...)]` and
+`#[cfg_attr(...)]` predicates are not evaluated, so when `cfg`-gated same-named
+items coexist in one container (such as
 `#[cfg(windows)] mod sys { pub fn f() -> i32 { 1 } }` and
 `#[cfg(unix)] mod sys { pub fn f() {} }`), a keyword-rooted call resolves to the
 first declaration in source order and can warn `unused.return`; and in changed
-modes (`--base` / `--staged`), editing an item inside an `impl`, `trait` or
-inline `mod` body selects only that item, editing the block header selects the
-whole block, and adding or editing only an outer attribute line above an item
-does not select the item (use `--all` or edit the item itself).
+modes (`--base` / `--staged`), editing any line of a direct item declared inside
+an `impl`, `trait` or inline `mod` body (excluding comments and outer
+attributes—including methods, functions, associated `const`/`type` items,
+`static` items, multi-line `use` declarations and `struct` declarations with
+their fields) selects only that item, editing the block header (through the
+opening `{` line and any trailing comment on that line) selects the whole block,
+and adding or editing only an outer attribute line or standalone doc-comment
+line above an item does not select the item (use `--all` or edit the item
+itself).
 
 ## Configuration
 

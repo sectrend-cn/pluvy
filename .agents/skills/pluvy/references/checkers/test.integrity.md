@@ -76,9 +76,10 @@ with those names are not distinguished). The print family (`println!`, `print!`,
 Tautology detection covers `assert!(true)`, `debug_assert!(true)`, mirrored
 operands of `assert_eq!` and `debug_assert_eq!`, and `assert!` / `debug_assert!`
 when the first argument (after stripping outer parentheses) has `==` as its
-outermost operator with identical operand token spans (`assert!(a < b == a < b)`
-and `assert!(a & b == a & b)` are reported because `&`, `|` and `^` bind tighter
-than `==` in Rust, whereas `assert!(a && b == a && b)` is not); `assert_ne!` and
+outermost operator with identical operand token spans
+(`assert!((a < b) == (a < b))` and `assert!(a & b == a & b)` are reported
+because `&`, `|` and `^` bind tighter than `==` in Rust, whereas
+`assert!(a && b == a && b)` is not); `assert_ne!` and
 `debug_assert_ne!` are recognized assertions but are never reported as
 tautologies. Operands are compared by full token span (including unary operators
 such as `!` and `-`), so `assert!(!true)` and `assert_eq!(-1, 1)` are not
@@ -92,11 +93,13 @@ are `if`, `while`, `loop`, `for`, `match`, `return`, `break`, `continue` and the
 `?` operator. Because the default `paths` match `tests/*` and `*/tests/*` rather
 than `src/*`, inline `#[cfg(test)] mod tests` modules in source files are not
 checked unless `paths` is configured to include them. In changed modes
-(`--base` / `--staged`), editing a test inside an inline `mod` selects only
-that test, editing the `mod` header selects the whole module, and adding or
-editing only an outer attribute line (such as `#[test]`) above an existing
-function does not select that function (use `--all` or edit the function
-itself).
+(`--base` / `--staged`), editing any line of a test or other direct item
+declared inside an inline `mod` (excluding comments and outer attributes)
+selects only that item, editing the `mod` header (through the opening `{` line
+and any trailing comment on that line) selects the whole module, and adding or
+editing only an outer attribute line (such as `#[test]`) or standalone
+doc-comment line above an existing function does not select that function (use
+`--all` or edit the function itself).
 
 ## Configuration
 

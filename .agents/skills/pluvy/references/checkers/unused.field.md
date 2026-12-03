@@ -43,34 +43,45 @@ field whose subpattern is not a bare wildcard (`_`) counts as a read—concrete,
 nested and binding patterns such as `v: 0`, `v: Some(_)`, `v: x @ 1` and
 shorthand `v` all count as reads, while `v: _` and fields omitted via `..` do
 not. `self.field` reads resolve through the `impl` type, and `Self` annotations
-resolve to the `impl` type only when written as bare `Self`, `&Self` or
-`&mut Self` (wrapped forms such as `Wrap<Self>` keep `Wrap` as written). A bare
+resolve to the `impl` type only when written as bare `Self` or a reference form
+such as `&Self`, `&mut Self` or `&'a Self` (wrapped forms such as `Wrap<Self>`
+and `Option<&Self>` keep their outer type as written). A bare
 `Self` in a trait is not resolved, and `pub` fields never read in the selected
 snapshots remain candidates, as in Go and Java.
 
 Each `.rs` file is analyzed independently. Only keyword-rooted paths (`crate::`,
 `self::`, `super::`) whose intermediate segments descend through inline `mod`
-declarations in the same file resolve to a declared type. Parameter and return
-type annotations written with a local `type` alias (`type A = B;` followed by
-`A`), a `use … as` rename (`use crate::C as B;` followed by `B`), or a qualified
-path not confirmed through this file's inline `mod` declarations (`A::L`,
-`other::m::T`) carry no type evidence: member reads through them stay unresolved
-by member name instead of binding to a same-named local type, so same-named
-fields are not reported. Member reads whose receiver type is unknown (generics,
-trait objects, pattern bindings, or `.name` / `::name` tokens inside macro
-bodies) defer same-named fields across Rust files only and never affect other
-languages.
+declarations in the same file resolve to a directly declared type. Parameter
+and return type annotations written with a local `type` alias (`type A = B;`
+followed by `A`), a `use … as` rename (`use crate::C as B;` followed by `B`),
+or a qualified path not confirmed to a directly declared item through this
+file's inline `mod` declarations (`A::L`, `other::m::T`, or `crate::api::Row`
+when `api` exposes `Row` only through `pub use crate::source::*;`) carry no
+type evidence: member reads through them stay unresolved by member name instead
+of binding to a same-named local type, so same-named fields are not reported.
+Member reads whose receiver type is unknown (generics, trait objects, pattern
+bindings, or `.name` / `::name` tokens inside macro invocation arguments) defer
+same-named fields across Rust files only and never affect other languages.
 
-Known limits: `#[cfg(...)]` and `#[cfg_attr(...)]` predicates (including
-`#[cfg(any())]`, `#[cfg(test)]` and features) are not evaluated, so gated items
-and field reads count as enabled; type aliases, `use … as` renames and
-unconfirmed type paths are not followed (so fields read only through them stay
-unreported rather than attributed to one type); `Self` is substituted only for
-bare `Self`, `&Self` and `&mut Self`; and in changed modes (`--base` /
-`--staged`), editing an item inside an `impl`, `trait` or inline `mod` body
-selects only that item, editing the block header selects the whole block, and
-adding or editing only an outer attribute line above an item does not select the
-item (use `--all` or edit the item itself).
+Known limits: `macro_rules!` definition bodies are skipped completely by read
+collection, so fields referenced only inside a macro definition (for example
+`secret` in `macro_rules! peek { ($s:expr) => { $s.secret }; }`) are still
+reported as `unused.field`; `#[cfg(...)]` and `#[cfg_attr(...)]` predicates
+(including `#[cfg(any())]`, `#[cfg(test)]` and features) are not evaluated, so
+gated items and field reads count as enabled; type aliases, `use … as` renames
+and unconfirmed type paths (including re-exported terminals) are not followed
+(so fields read only through them stay unreported rather than attributed to one
+type); `Self` is substituted only for bare `Self` and reference forms such as
+`&Self`, `&mut Self` and `&'a Self` (not `Wrap<Self>` or `Option<&Self>`); and
+in changed modes (`--base` / `--staged`), editing any line of a direct item
+declared inside an `impl`, `trait` or inline `mod` body (excluding comments and
+outer attributes—including methods, functions, associated `const`/`type` items,
+`static` items, multi-line `use` declarations and `struct` declarations with
+their fields) selects only that item, editing the block header (through the
+opening `{` line and any trailing comment on that line) selects the whole
+block, and adding or editing only an outer attribute line or standalone
+doc-comment line above an item does not select the item (use `--all` or edit
+the item itself).
 
 ## Configuration
 

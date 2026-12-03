@@ -41,8 +41,10 @@ and are never candidates. Only an unannotated, non-`pub` free function, inherent
 reference is a candidate. Inherent `impl` blocks attach only their directly
 declared methods to the type; associated paths such as `Self::new()` and
 `Point::new()`, method calls (`point.read()`), free generic function turbofish
-calls (`decode::<User>(input)`), and bare `Self` / `&Self` / `&mut Self`
-annotations resolve through their declaring target.
+calls (`decode::<User>(input)`), and bare `Self` or reference forms such as
+`&Self`, `&mut Self` and `&'a Self` (wrapped forms such as `Wrap<Self>` and
+`Option<&Self>` keep their outer type as written) annotations resolve through
+their declaring target.
 
 Each `.rs` file is analyzed independently. Within a file, `crate::`, `self::`
 and `super::` paths whose intermediate segments descend through inline `mod`
@@ -54,10 +56,16 @@ cannot be confirmed through this file's inline `mod` declarations (including
 through `use` re-exports, globs such as `crate::n::work()` or `self::run_task()`,
 or `super::` stepping past the file root), its final segment name stays
 reachable across the file without producing `unused.return`. Explicitly absolute
-`::`-prefixed paths (`::api::work()`) and bare identifier calls imported only
-through a glob (`mod m { fn hidden() {} } use crate::m::*; pub fn go() { hidden(); }`)
-are not keyword-rooted paths and do not receive that exemption, so the unreached
-local function can still be reported.
+`::`-prefixed paths (such as `extern crate self as api; fn work() {} pub fn go() { ::api::work(); }`)
+do not receive that exemption, so an unreached local function called only
+through a leading `::` path still reports `unused.function` (a pre-existing
+false-positive limit). Glob-imported items in valid compilable Rust either carry
+visibility—such as `mod m { pub(crate) fn hidden() {} } use crate::m::*; pub fn go() { hidden(); }`—and
+are already exempt as visible items, or resolve in scope through the shared
+index when a submodule calls a parent module's private function via
+`use super::*;`, so bare glob calls do not cause false positives on valid code
+(known under-reporting: when two inline modules both declare `pub fn hidden` and
+only one is glob-imported, the unused sibling is not reported).
 
 Value bindings and `use` aliases compete innermost scope first and stop at the
 innermost `mod` boundary (non-alias bare calls still resolve across `mod`
@@ -74,19 +82,24 @@ functions and types inside `impl` or `trait` bodies are reachable only through
 bindings in evaluation order (visible to later guard operands and the guarded
 branch or arm body, not to `else` branches or plain blocks within a guard).
 
-Macro names match macros only and never count as calls or reads of a same-named
-function (`work!()` leaves a private `fn work()` unused). Unresolved member
-reads inside macro bodies or on unknown receivers defer same-named Rust methods
-only and never affect other languages. Files declaring an external submodule
-(`mod child;`) exempt private functions and methods declared directly at file
-level or inside inline `mod`/`impl`/`trait` bodies, while nested functions and
-named closures inside function bodies remain candidates.
+Macro names—both bare (`work!()`) and qualified (`crate::work!()`,
+`self::m::work!()`)—match macros only, never count as calls or reads of a
+same-named function and never enter the file-level unknown-path exemption (both
+`work!()` and `crate::work!()` leave a private `fn work()` unused). Unresolved
+member reads inside macro invocation arguments or on unknown receivers defer
+same-named Rust methods only and never affect other languages. Files declaring
+an external submodule (`mod child;`) exempt private functions and methods
+declared directly at file level or inside inline `mod`/`impl`/`trait` bodies,
+while nested functions and named closures inside function bodies remain
+candidates.
 
-Known limits: `#[cfg(...)]` and `#[cfg_attr(...)]` predicates (including
-`#[cfg(any())]`, `#[cfg(test)]` and features) are not evaluated, so calls inside
-gated items still count as reads, and when `cfg`-gated same-named items coexist
-in the same container, keyword-rooted paths bind to the first declaration in
-source order (for example,
+Known limits: `macro_rules!` definition bodies are skipped completely by read
+collection, so functions or methods called only inside a macro definition body
+are still reported as `unused.function`; `#[cfg(...)]` and `#[cfg_attr(...)]`
+predicates (including `#[cfg(any())]`, `#[cfg(test)]` and features) are not
+evaluated, so calls inside gated items still count as reads, and when
+`cfg`-gated same-named items coexist in the same container, keyword-rooted paths
+bind to the first declaration in source order (for example,
 `mod m { #[cfg(any())] fn h() {} fn h() {} pub fn run() { self::h(); } }`
 binds to the first `h` and reports the second `h` as `unused.function`); within
 one scope, a function shares a single symbol slot with a same-named `mod`, type,
@@ -94,10 +107,14 @@ one scope, a function shares a single symbol slot with a same-named `mod`, type,
 one); raw identifiers such as `r#p` do not match `p`; block-local type items
 (`enum`, `trait`, braced `struct`, `union`, `mod`) and associated `const` items
 still participate in bare value lookup; and in changed modes (`--base` /
-`--staged`), editing an item inside an `impl`, `trait` or inline `mod` body
-selects only that item, editing the block header selects the whole block, and
-adding or editing only an outer attribute line above an item does not select the
-item (use `--all` or edit the item itself).
+`--staged`), editing any line of a direct item declared inside an `impl`,
+`trait` or inline `mod` body (excluding comments and outer attributes—including
+methods, functions, associated `const`/`type` items, `static` items, multi-line
+`use` declarations and `struct` declarations with their fields) selects only
+that item, editing the block header (through the opening `{` line and any
+trailing comment on that line) selects the whole block, and adding or editing
+only an outer attribute line or standalone doc-comment line above an item does
+not select the item (use `--all` or edit the item itself).
 
 ## Configuration
 

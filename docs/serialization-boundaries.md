@@ -145,8 +145,11 @@ engine's inference limits.
 Rust evidence is syntax-backed rather than rustc or cargo resolution. Trait
 dispatch through generic bounds, `Deref` chains beyond `Box`/`Rc`/`Arc`/`Cow`
 annotations, cross-file `use crate::...` or `super::...` module linking,
-macro-generated code and encoder calls written inside macro bodies are not
-resolved; member tokens after `.` or `::` inside macro bodies are treated as
+macro-generated code and encoder calls written inside macro invocations are not
+resolved; `macro_rules!` definition bodies are skipped completely by read
+collection (so fields or methods referenced only inside a macro definition body
+can still be reported), whereas member tokens after `.` or `::` inside macro
+invocation arguments are treated as
 unresolved reads within Rust files only, trait `impl` blocks do not share
 parameter-read evidence across implementations, and `#[derive]` items (including
 single-level `#[cfg_attr(..., derive(...))]`), `PhantomData` fields and struct
@@ -445,8 +448,9 @@ consume(body); // reported by type.broad
   reports `type.broad`); local `macro_rules!` redefinitions, macro path
   imports (`use crate::custom as println;`) and local `mod std` shadowing of
   `std::println!` are not modeled (format and print macros are matched solely by
-  final path segment); and parenthesized callables or value alias chains longer
-  than 64 steps yield no resolved path spelling.
+  final path segment); and value alias chains exceeding the 64-step
+  path-spelling budget (counting each syntax unwrap and each alias hop) yield
+  no resolved path spelling.
 
 ```rust
 use std::fs::File;

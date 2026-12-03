@@ -34,9 +34,13 @@ normalized to the same canonical identity. Paths written without a `use` declara
 compilation (`#[cfg(...)]` and `#[cfg_attr(...)]`) is not evaluated, so gated
 `use` and `extern crate` declarations are still checked. Each expanded path is
 anchored at its `use` or `extern crate` keyword. In changed modes (`--base` /
-`--staged`), editing a `use` inside an inline `mod` selects only that item,
-editing the `mod` header selects the whole module, and adding or editing only
-an outer attribute line above an item does not select the item.
+`--staged`), editing any line of a `use` or `extern crate` declaration inside an
+inline `mod` (including any continuation line of a multi-line `use`) selects
+that whole item and preserves its anchored diagnostics, editing the `mod` header
+(through the opening `{` line and any trailing comment on that line) selects the
+whole module, and adding or editing only an outer attribute line or standalone
+doc-comment line above an item does not select the item (use `--all` or edit the
+item itself).
 
 ## Configuration
 

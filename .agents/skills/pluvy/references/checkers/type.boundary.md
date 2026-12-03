@@ -42,7 +42,8 @@ configured library, whereas a `Value` or `Json` returned from a configured
 library (for example `Client::fetch::<Json>()`) still requires typed ingress
 conversion and reports both `type.boundary` and `type.broad` if left
 unconverted. For a callback parameter, a plain `use serde_json::Value;`
-annotation (`|value: Value|`) reports both `type.boundary` and `type.broad` if
+annotation (`|value: Value|`, bare `Value`—not `&Value`, which reports
+`type.broad` only) reports both `type.boundary` and `type.broad` if
 left unconverted, whereas qualified paths (`serde_json::Value`,
 `::serde_json::Value`, `sj::Value`) and `use … as` renames (`Json`) carry no
 parameter type evidence under Rust's unconfirmed-annotation guard and therefore

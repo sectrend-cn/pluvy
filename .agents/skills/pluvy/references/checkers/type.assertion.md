@@ -36,9 +36,11 @@ forms and explicit `use std::mem::transmute` bindings. Primitive `as` conversion
 `transmute`, and referencing `transmute::<u32, f32>` without calling it are not
 reported. Type checking does not descend into macro bodies, so casts or
 `transmute` calls written inside a macro invocation (such as
-`vec![v as *const u8]`) are not reported. Parenthesized callables
-(`(std::mem::transmute)(x)`) and value alias chains longer than 64 steps yield
-no resolved path spelling and are not reported.
+`vec![v as *const u8]`) are not reported. Parenthesized `transmute` calls (`(std::mem::transmute)(x)`) are not matched by
+the `transmute` callee check (which requires a direct identifier or path in the
+callee slot without unwrapping parentheses), and value alias chains exceeding
+the 64-step path-spelling budget (counting each syntax unwrap and each alias
+hop) yield no resolved path spelling, so neither is reported.
 
 ## Configuration
 
