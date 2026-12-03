@@ -386,6 +386,41 @@ def test_changed_scopes_use_registered_language_grammar(
     assert {f.line for f in findings} == {changed_line}
 
 
+_RUST_IMPL = """struct Holder {
+    value: i32,
+}
+
+impl Holder {
+    fn alpha(&self) -> i32 {
+        let encoded = serde_json::to_string(&self.value);
+        self.value
+    }
+
+    fn beta(&self) -> i32 {
+        let encoded = serde_json::to_string(&self.value);
+        self.value
+    }
+}
+"""
+
+
+def test_changed_scope_selects_only_the_edited_rust_impl_method(
+    repository: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An edit inside one impl method keeps that method and drops its sibling's diagnostics."""
+    source = repository / "sample.rs"
+    source.write_text(_RUST_IMPL)
+    assert _git(repository, "add", "sample.rs") == ""
+    assert _git(repository, "commit", "-qm", "rust fixture") == ""
+    source.write_text(_RUST_IMPL.replace("        self.value\n", "        self.value + 1\n", 1))
+    assert main(["--root", str(repository), "--base", "HEAD", "--format", "json"]) == 1
+    report = Report.model_validate_json(capsys.readouterr().out)
+    assert {(finding.line, finding.rule) for finding in report.findings} == {
+        (6, "unused.function"),
+        (7, "type.broad"),
+    }
+
+
 def test_global_exclusion_keeps_other_files_in_the_audit(
     repository: Path,
     capsys: pytest.CaptureFixture[str],

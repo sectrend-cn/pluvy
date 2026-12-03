@@ -5,6 +5,7 @@ from functools import lru_cache
 
 from pluvy.analysis.analyzer import TypedAnalyzer
 from pluvy.analysis.contracts import RuleBundle
+from pluvy.analysis.scopes import ScopeSyntax
 from pluvy.architecture.design import ObjectDesignRule
 from pluvy.architecture.design_contracts import DesignSyntax
 from pluvy.architecture.imports import (
@@ -50,6 +51,7 @@ from pluvy.languages.python.rules import PythonTypeRule
 from pluvy.languages.python.syntax import PythonImports, PythonMetrics, PythonSuppressions
 from pluvy.languages.python.test_syntax import PythonTestSyntax
 from pluvy.languages.rust import RustLanguage
+from pluvy.languages.rust.change_scopes import RustScopes
 from pluvy.languages.rust.encoding import RustEncodingSyntax
 from pluvy.languages.rust.projection import RustProjection
 from pluvy.languages.rust.rules import RustSuppressions, RustTypeRule
@@ -126,6 +128,7 @@ class _Capabilities:
     design: DesignSyntax
     projection: ProjectionSyntax
     testing: TestSyntax
+    scopes: ScopeSyntax | None = None
 
 
 @lru_cache(maxsize=1)
@@ -201,7 +204,7 @@ def _compose(
         bundles,
         AnalysisProfile((*_BASE_RULES, *required)),
         syntax.semantics,
-        scopes=GrammarScopes(syntax.semantics),
+        scopes=syntax.scopes if syntax.scopes is not None else GrammarScopes(syntax.semantics),
         directives=directives,
     )
 
@@ -282,14 +285,16 @@ def _java_analyzer(plugin: LanguagePlugin) -> TypedAnalyzer:
 
 
 def _rust_analyzer(plugin: LanguagePlugin) -> TypedAnalyzer:
+    semantics = RustSemanticSyntax()
     syntax = _Capabilities(
         RustMetrics(),
         RustImports(),
         LiteralImportResolver(),
-        RustSemanticSyntax(),
+        semantics,
         RustDesignSyntax(),
         RustProjection(),
         RustTestSyntax(),
+        RustScopes(semantics),
     )
     directives = comments.DirectiveSyntax(frozenset({"line_comment", "block_comment"}), "//")
     rules = (
