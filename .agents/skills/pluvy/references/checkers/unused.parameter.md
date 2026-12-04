@@ -86,12 +86,16 @@ as a read (so `println!("{}", msg = p)` still reports an unread parameter `msg`,
 and a local user-defined `println!` called as `println!("{}", p = 7)` without
 `{p}` in the format string can still report `unused.parameter` even if the macro
 body reads `$v`); in macros whose final path segment is not one of those format
-names (such as `take!(p = 1)`), `p` counts as an ordinary read. Macro names
-(`work!()`, `crate::work!()`, `crate::m::work!()`) stay in the macro namespace
-at every path level of the macro-name field (including intermediate prefixes
-such as `crate::m` in `crate::m::work!()`, while reads inside macro invocation
-arguments remain unaffected) and loop labels (`'outer: loop`) are not value
-reads, so neither counts as reading a same-named parameter. A
+names (such as `take!(p = 1)`), `p` counts as an ordinary read. Macro
+names—both bare (`work!()`) and qualified at any depth, including
+keyword-rooted, absolute and relative prefixes (`crate::work!()`,
+`crate::m::work!()`, `facade::log::println!()`)—stay in the macro namespace at
+every path level of the macro-name field (including intermediate prefixes such
+as `crate::m` in `crate::m::work!()` and `facade::log` in
+`facade::log::println!()`: none count as value reads or unresolved member
+reads, while reads inside macro invocation arguments remain unaffected) and
+loop labels (`'outer: loop`) are not value reads, so neither counts as reading
+a same-named parameter. A
 method called only inside a macro invocation (`p.len()` in `println!`) leaves
 the receiver read resolved and records the member as uncertain within Rust files
 only; `macro_rules!` definition bodies are skipped completely by read

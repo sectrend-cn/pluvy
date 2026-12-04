@@ -52,10 +52,12 @@ identifiers, paths, `if`/`match` expressions, method calls (including generic
 turbofish method calls such as `|| p.n()` and `|| p.n::<i32>()`), unannotated or
 unresolved callees (such as `let f = || { helper() }; f();` when `helper` has
 no return annotation, whereas `fn helper() -> i32` warns), cross-file or
-imported callees, macro invocations (`work!()`, `crate::work!()` and
-`crate::m::work!()` stay in the macro namespace at every path level of the
-macro-name field and never warn even when a same-named function returns a
-value, while reads inside macro invocation arguments remain unaffected), and
+imported callees, macro invocations (`work!()`, `crate::work!()`,
+`crate::m::work!()` and relative paths at any depth such as
+`facade::log::println!()` stay in the macro namespace at every path level of
+the macro-name field—never counting as value reads or unresolved member
+reads—and never warn even when a same-named function returns a value, while
+reads inside macro invocation arguments remain unaffected), and
 calls inside macro bodies are not treated as value expressions.
 
 Known limits: `unused.return` inspects only the written return annotation (or

@@ -106,9 +106,11 @@ both suppress false positives rather than guessing:
   either—the shared index resolves them lexically, innermost scope first, so a
   glob-imported call usually binds correctly, yet when an enclosing module
   declares a same-named private function nearer than the glob's source the call
-  binds to that nearer item (reporting the crate-root function as a false
-  positive and leaving the unused nearer function unreported; an explicit
-  `use crate::h;` resolves correctly, see limit 1 below).
+  binds to that nearer item (reporting the glob's source-module function that
+  is actually called—whether declared at the crate root or in an inline
+  module—as a false positive and leaving the unused nearer function unreported;
+  an explicit import such as `use crate::h;` resolves correctly, see limit 1
+  below).
 - **Unconfirmed type annotations**: `result_type` (result position) and
   `parameter_annotation` (parameter position) withhold type evidence (`None`)
   when the annotation's outer type (looking through `&`/`&mut` and generic
@@ -150,12 +152,15 @@ literals count as reads of the visible value binding `name` at the call site
 (without subtracting explicit `name = …` arguments). Format and print macros
 (`println!`, `print!`, `eprintln!`, `eprint!`, `format!`, `format_args!`) are
 recognized solely by final path segment without modeling `macro_rules!`
-shadowing; macro names—both bare (`work!()`) and qualified (`crate::work!()`,
-`crate::m::work!()`, `self::m::work!()`)—stay in the macro namespace at every
-path level of the macro-name field (including intermediate prefixes such as
-`crate::m` in `crate::m::work!()`): they match macros only, never count as
-value reads or call targets and never enter `ModuleUses.unresolved`, while
-reads inside macro invocation arguments remain unaffected. Loop labels
+shadowing; macro names—both bare (`work!()`) and qualified, whether
+keyword-rooted, absolute or relative at any depth (`crate::work!()`,
+`crate::m::work!()`, `self::m::work!()`, `facade::log::println!()`)—stay in the
+macro namespace at every path level of the macro-name field (including
+intermediate prefixes such as `crate::m` in `crate::m::work!()` and
+`facade::log` in `facade::log::println!()`): they match macros only, never
+count as value reads, unresolved member reads or call targets and never enter
+`ModuleUses.unresolved`, while reads inside macro invocation arguments remain
+unaffected. Loop labels
 (`'label:`) are not value reads. Files declaring an
 external submodule (`mod child;`) exempt private functions and methods declared
 directly at file level or inside inline `mod`/`impl`/`trait` bodies as well as
@@ -276,8 +281,10 @@ Twelve known Rust name-resolution, macro and changed-scope limits apply
    (`mod m { pub(crate) fn hidden() {} } use crate::m::*; pub fn go() { hidden(); }`)
    or when a submodule calls a parent module's private function via
    `use super::*;`—but when a module enclosing the call declares a same-named
-   private function nearer than the glob's source, the call binds to that
-   nearer item: in
+   private function nearer than the glob's source (whether that source is the
+   crate root or an inline module), the call binds to that nearer item,
+   reporting the actually called function in the glob's source module as a
+   false positive while leaving the unused nearer function unreported: in
    `fn h() {} mod k { fn h() {} pub mod j { use crate::*; pub fn go() { h(); } } } pub use k::j::go;`
    rustc calls the crate-root `h`, yet the crate-root `h` is reported as
    `unused.function` (false positive) while the unused `k::h` is not reported
@@ -348,13 +355,15 @@ Twelve known Rust name-resolution, macro and changed-scope limits apply
    argument name is not counted as a read, so a call without `{p}` in the format
    string (such as `println!("{}", p = 7)` invoking a local `println!` whose
    macro body actually reads `$v`) can still report `unused.parameter`. Macro
-   names—both bare (`work!()`) and qualified (`crate::work!()`,
-   `crate::m::work!()`, `self::m::work!()`)—stay in the macro namespace at every
-   path level of the macro-name field (including intermediate prefixes such as
-   `crate::m` in `crate::m::work!()`): they match macros only, never match or
-   consume same-named functions or values and never enter
-   `ModuleUses.unresolved`, while reads inside macro invocation arguments remain
-   unaffected.
+   names—both bare (`work!()`) and qualified, whether keyword-rooted, absolute
+   or relative at any depth (`crate::work!()`, `crate::m::work!()`,
+   `self::m::work!()`, `facade::log::println!()`)—stay in the macro namespace
+   at every path level of the macro-name field (including intermediate prefixes
+   such as `crate::m` in `crate::m::work!()` and `facade::log` in
+   `facade::log::println!()`): they match macros only, never count as value
+   reads or unresolved member reads, never match or consume same-named
+   functions or values and never enter `ModuleUses.unresolved`, while reads
+   inside macro invocation arguments remain unaffected.
 8. **Assertion macro recognition.** `assert!`, `assert_eq!`, `assert_ne!`,
    `debug_assert!`, `debug_assert_eq!` and `debug_assert_ne!` are recognized by
    final path segment (`std::` and `core::` prefixes match as well); locally
@@ -414,14 +423,15 @@ analyzed offline against static source snapshots, and regression fixtures that
 reference external crates or unstable syntax cannot be compiled standalone
 without those dependencies. In the converged Rust test-suite audit snapshot
 (not a permanent fixture count), collecting unique `Source(..., Language.RUST)`
-snapshots across the repository's test suite yielded 962 snapshots; compiling
+snapshots across the repository's test suite yielded 976 snapshots; compiling
 them offline with `rustc 1.91.1 --edition 2024 --test --emit=metadata` (so
-`#[test]` bodies are type-checked rather than skipped) compiled 563 cleanly and
-classified the remaining 399 as 333 external-crate/import inputs (including 75
-E0432 unresolved-import cases), 48 unstable
-`if let` match guards (E0658 on stable rustc 1.91.1) and 18 intentionally
-invalid, single-file modeling or syntax-recovery fixtures. That audit does not
-claim that all 962 snapshots compile standalone.
+`#[test]` bodies are type-checked rather than skipped) compiled 574 cleanly and
+classified the remaining 402 as 334 external-crate/import inputs (251 E0433,
+75 E0432 unresolved-import cases, 5 E0405 and 3 E0463), 48 unstable
+`if let` match guards (E0658 on stable rustc 1.91.1) and 20 intentionally
+invalid, single-file modeling (including out-of-line `mod` fixtures such as
+cross-file `mod jobs;` compiled standalone) or syntax-recovery fixtures. That
+audit does not claim that all 976 snapshots compile standalone.
 
 ## Shared alias and output analysis
 

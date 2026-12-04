@@ -66,8 +66,10 @@ item carries visibility
 (`mod m { pub(crate) fn hidden() {} } use crate::m::*; pub fn go() { hidden(); }`)
 or when a submodule calls a parent module's private function via
 `use super::*;`—but when a module enclosing the call declares a same-named
-private function nearer than the glob's source, the call binds to that nearer
-item: in
+private function nearer than the glob's source (whether that source is the
+crate root or an inline module), the call binds to that nearer item, reporting
+the actually called function in the glob's source module as a false positive
+while leaving the unused nearer function unreported: in
 `fn h() {} mod k { fn h() {} pub mod j { use crate::*; pub fn go() { h(); } } } pub use k::j::go;`
 rustc calls the crate-root `h`, yet the crate-root `h` is reported as
 `unused.function` (false positive) while the unused `k::h` is not reported
@@ -91,14 +93,17 @@ functions and types inside `impl` or `trait` bodies are reachable only through
 bindings in evaluation order (visible to later guard operands and the guarded
 branch or arm body, not to `else` branches or plain blocks within a guard).
 
-Macro names—both bare (`work!()`) and qualified (`crate::work!()`,
-`crate::m::work!()`, `self::m::work!()`)—stay in the macro namespace at every
-path level of the macro-name field (including intermediate prefixes such as
-`crate::m` in `crate::m::work!()`): they match macros only, never count as
-calls or reads of a same-named function and never enter the file-level
-unknown-path exemption (`work!()`, `crate::work!()` and `crate::m::work!()` all
-leave a same-named private `fn work()` or `fn m()` unused), while reads inside
-macro invocation arguments remain unaffected. Unresolved
+Macro names—both bare (`work!()`) and qualified, whether keyword-rooted,
+absolute or relative at any depth (`crate::work!()`, `crate::m::work!()`,
+`self::m::work!()`, `facade::log::println!()`)—stay in the macro namespace at
+every path level of the macro-name field (including intermediate prefixes such
+as `crate::m` in `crate::m::work!()` and `facade::log` in
+`facade::log::println!()`): they match macros only, never count as calls, value
+reads or unresolved member reads of a same-named function or method, and never
+enter the file-level unknown-path exemption (`work!()`, `crate::work!()`,
+`crate::m::work!()` and `facade::log::println!()` all leave a same-named
+private `fn work()`, `fn m()` or `fn log()` unused), while reads inside macro
+invocation arguments remain unaffected. Unresolved
 member reads inside macro invocation arguments or on unknown receivers defer
 same-named Rust methods only and never affect other languages. Files declaring
 an external submodule (`mod child;`) exempt private functions and methods
