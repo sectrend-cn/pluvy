@@ -1,9 +1,12 @@
 """Rust lexical scoping regressions checked through the public analysis seam."""
 
+from pathlib import Path
+
 import pytest
 
 from pluvy.analysis.session import AnalysisSession, SemanticBinding
-from pluvy.diagnostics import Finding
+from pluvy.cli import main
+from pluvy.diagnostics import Finding, Report
 from pluvy.engine import check
 from pluvy.languages.rust.plugin import RustLanguage
 from pluvy.languages.rust.semantic_syntax import RustSemanticSyntax
@@ -2767,3 +2770,83 @@ def test_no_segment_of_a_qualified_macro_name_keeps_a_same_named_item_reachable(
     )
     assert _diagnostics(argument) == []
     assert _unresolved(argument) == frozenset()
+
+
+_RELATIVE_MACRO_PREFIX = (
+    "mod api { pub(crate) mod log { pub(crate) use std::println; } }\n"
+    "use crate::api as facade;\n"
+    "mod jobs { fn log() {} }\n"
+    'pub fn run() { facade::log::println!("ok"); }\n'
+)
+_DEEP_RELATIVE_MACRO_PREFIX = (
+    "mod facade { pub(crate) mod b { pub(crate) mod c { pub(crate) use std::println; } } }\n"
+    "use crate::facade as shortcut;\n"
+    "mod other { fn shortcut() {} fn b() {} fn c() {} }\n"
+    'pub fn run() { shortcut::b::c::println!("ok"); }\n'
+)
+
+
+def test_no_prefix_of_a_relative_macro_name_is_a_member_read() -> None:
+    """A macro name reached through a renamed re-export keeps no prefix as a member read.
+
+    ``facade::log::println!`` and the ``crate::`` spelling name the same macro, and
+    ``shortcut::b::c::println!`` names it three segments deep, so no segment of any of them is
+    a member read: the private function of the same name keeps its diagnostic, the module
+    evidence and the index's unresolved member reads stay empty, an ordinary relative call
+    keeps its member treatment, and a macro argument still reads its path.
+    """
+    keyword = _RELATIVE_MACRO_PREFIX.replace(
+        "facade::log::println!", "crate::facade::log::println!"
+    )
+    assert _diagnostics(_RELATIVE_MACRO_PREFIX) == [("unused.function", 3, 15)]
+    assert _diagnostics(keyword) == [("unused.function", 3, 15)]
+    assert _diagnostics(_DEEP_RELATIVE_MACRO_PREFIX) == [
+        ("unused.function", 3, 16),
+        ("unused.function", 3, 33),
+        ("unused.function", 3, 43),
+    ]
+    for source in (_RELATIVE_MACRO_PREFIX, keyword, _DEEP_RELATIVE_MACRO_PREFIX):
+        assert _unresolved(source) == frozenset()
+        assert _rust_index(source).unresolved_reads == set()
+    ordinary = (
+        "mod api { pub(crate) mod log { pub(crate) fn write() {} } }\n"
+        "use crate::api as facade;\n"
+        "pub fn run() { facade::log::write(); }\n"
+    )
+    assert _diagnostics(ordinary) == []
+    assert _rust_index(ordinary).unresolved_reads == {"log", "write"}
+    argument = (
+        "#[macro_export]\nmacro_rules! wrap { ($e:expr) => { $e }; }\n"
+        "fn helper() -> i32 { 9 }\n"
+        "pub fn run() -> i32 { crate::wrap!(crate::helper()) }\n"
+    )
+    assert _diagnostics(argument) == []
+    assert _declared(argument, "function", 2).reads
+
+
+def test_a_relative_macro_prefix_hides_no_unused_function_across_files(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The relative macro prefix also hides no unused declaration across files.
+
+    ``jobs.rs`` declares the same-named method, so the short macro spelling is audited through
+    the CLI: the method keeps its ``unused.function`` diagnostic, exactly as with the
+    ``crate::`` spelling.
+    """
+    (tmp_path / ".pluvy").mkdir()
+    (tmp_path / ".pluvy/pluvy.json").write_text("{}\n")
+    (tmp_path / "jobs.rs").write_text("pub struct Widget;\nimpl Widget { fn log(&self) {} }\n")
+    library = (
+        "mod api { pub(crate) mod log { pub(crate) use std::println; } }\n"
+        "use crate::api as facade;\n"
+        "mod jobs;\n"
+        'pub fn run() { facade::log::println!("ok"); }\n'
+    )
+    (tmp_path / "lib.rs").write_text(library)
+    for call in ("facade::log::println!", "crate::facade::log::println!"):
+        (tmp_path / "lib.rs").write_text(library.replace("facade::log::println!", call))
+        assert main(["--root", str(tmp_path), "--all", "--format", "json"]) == 1
+        report = Report.model_validate_json(capsys.readouterr().out)
+        assert [(finding.rule, finding.path, finding.line) for finding in report.findings] == [
+            ("unused.function", "jobs.rs", 2)
+        ]

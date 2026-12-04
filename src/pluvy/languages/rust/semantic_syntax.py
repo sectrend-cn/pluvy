@@ -39,6 +39,7 @@ from pluvy.languages.rust.modules import (
     _module_reachable,
     _module_rooted,
     _module_uses,
+    _names_a_macro,
     _path_target,
     _segments,
     _target,
@@ -525,8 +526,10 @@ class RustSemanticSyntax(SemanticNodes):
         )
 
     def member_expression(self, node: Node) -> bool:
-        """Keyword-rooted and absolute paths name a declaration, not a member lookup."""
-        if node.type in _PATHS and (_module_rooted(node) or _absolute_path(node)):
+        """Keyword-rooted, absolute and macro-named paths name no member lookup."""
+        if node.type in _PATHS and (
+            _module_rooted(node) or _absolute_path(node) or _names_a_macro(node)
+        ):
             return False
         return super().member_expression(node) or _member_token(node)
 
@@ -1180,7 +1183,13 @@ def _enclosing_impl(node: Node) -> Node | None:
 
 
 def _names_a_nonvalue(node: Node) -> bool:
-    """Report a name that spells a macro, a loop label or a keyword path's own root."""
+    """Report a name that spells a macro, a loop label or a keyword path's own root.
+
+    Every segment of a macro name is in the macro namespace, so no part of a macro name is a
+    value read, whatever spelling and however many segments the name has.
+    """
+    if _names_a_macro(node):
+        return True
     parent = node.parent
     if parent is None:
         return False
