@@ -56,7 +56,7 @@ def _git(root: Path, *arguments: str) -> None:
 @pytest.mark.parametrize(
     ("declaration", "rule"),
     [
-        ("fn erased(value: Box<dyn Any>) {}", "type.broad"),
+        ("use std::any::Any;\nfn erased(value: Box<dyn Any>) {}", "type.broad"),
         ("fn erased(value: Box<dyn std::any::Any>) {}", "type.broad"),
         ("fn erased(value: &(dyn core::any::Any + Send)) {}", "type.broad"),
         ("fn erased(value: serde_json::Value) {}", "type.broad"),
@@ -412,7 +412,7 @@ def test_rust_tests_without_assertions_are_vacuous(body: str) -> None:
             "fn ready() -> bool { true }\nfn work() {}"
         ),
         "#[test]\n#[should_panic]\nfn checks() { boom(); }\nfn boom() {}",
-        "#[tokio::test]\nasync fn checks() { assert!(ready()); }",
+        "#[tokio::test]\nasync fn checks() { assert!(ready()); }\nfn ready() -> bool { true }",
     ],
 )
 def test_rust_meaningful_tests_remain_clean(declaration: str) -> None:
@@ -482,9 +482,10 @@ def test_rust_bound_third_party_results_report_at_their_unconverted_use() -> Non
     policy = Policy(third_party_modules=("vendor_api::Client",))
     content = (
         "use vendor_api::Client;\n"
+        "fn store<T>(_value: T) {}\n"
         "pub fn run() -> String { let raw = Client::fetch()?; store(raw); raw }"
     )
-    assert [(f.line, f.column) for f in _rules(content, policy, "type.boundary")] == [(2, 30)]
+    assert [(f.line, f.column) for f in _rules(content, policy, "type.boundary")] == [(3, 30)]
 
 
 _ENCODING_POLICY = Policy.model_validate_json(
@@ -492,9 +493,11 @@ _ENCODING_POLICY = Policy.model_validate_json(
     '[{"call": "vendor::publish", "arguments": [1]}]}}}}'
 )
 _ENCODING_PREAMBLE = (
+    "use std::io::Write;\n"
     "struct User; struct Envelope { body: String } struct Obj { path: String }\n"
     "fn send(_value: String) {}\n"
-    "pub fn run(user: &User, path: &str, encoded: &str) -> Result<(), String> { "
+    "pub fn run(user: &User, path: &str, encoded: &str)"
+    " -> Result<(), Box<dyn std::error::Error>> { "
 )
 
 
@@ -524,7 +527,10 @@ def test_rust_encoding_reaching_outputs_is_clean(body: str) -> None:
 def test_rust_decoding_stays_internal_and_is_not_an_encoding_flow() -> None:
     decoded = "let value = serde_json::from_str::<User>(&encoded)?; let _value = value;"
     assert _encoding(decoded) == []
-    consumed = "let value = serde_json::from_str::<User>(&encoded)?; use_value(value);"
+    consumed = (
+        "let value = serde_json::from_str::<User>(&encoded)?; "
+        "fn use_value<T>(_value: T) {} use_value(value);"
+    )
     assert _encoding(consumed) == []
 
 
@@ -541,7 +547,7 @@ def test_rust_decoding_stays_internal_and_is_not_an_encoding_flow() -> None:
         "let bytes = serde_json::to_vec(&user)?; "
         "std::io::Write::write_all(&mut Vec::new(), &bytes)?;",
         "let bytes = serde_json::to_vec(&user)?; std::fs::write(&bytes, path)?;",
-        "let value = serde_json::to_value(&user)?; inspect(value);",
+        "let value = serde_json::to_value(&user)?; fn inspect<T>(_value: T) {} inspect(value);",
     ],
 )
 def test_rust_encoding_derived_or_misplaced_consumers_are_reported(body: str) -> None:
@@ -561,9 +567,9 @@ def test_rust_macro_arguments_count_by_top_level_position() -> None:
 
 def test_rust_approved_next_line_directive_is_honored() -> None:
     content = (
-        "fn first(value: Box<dyn Any>) {}\n"
+        "fn first(value: Box<dyn std::any::Any>) {}\n"
         "// pluvy: ignore-next-line type.broad -- Reviewed erasure for the audit log.\n"
-        "fn second(value: Box<dyn Any>) {}\n"
+        "fn second(value: Box<dyn std::any::Any>) {}\n"
     )
     assert [(f.line, f.rule) for f in _check(content) if f.rule == "type.broad"] == [
         (1, "type.broad")
@@ -583,7 +589,7 @@ def test_rust_discovery_and_cli_preserve_source(
     (tmp_path / ".pluvy").mkdir()
     (tmp_path / ".pluvy/pluvy.json").write_text("{}\n")
     source = tmp_path / "Example.rs"
-    content = b"pub fn erased(value: Box<dyn Any>) {}"
+    content = b"pub fn erased(value: Box<dyn std::any::Any>) {}"
     source.write_bytes(content)
     assert builtin_registry().language_for(source.name) == Language.RUST
     assert main(["--root", str(tmp_path), "--all", "--format", "json"]) == 1
@@ -609,10 +615,10 @@ def test_rust_changed_suppression_sample(
     (tmp_path / ".pluvy/pluvy.json").write_text("{}\n")
     source = tmp_path / "Sample.rs"
     directive = "// pluvy: ignore-next-line type.broad -- Erased audit payload.\n"
-    source.write_text("pub fn erased(value: Box<dyn Any>) {}\n")
+    source.write_text("pub fn erased(value: Box<dyn std::any::Any>) {}\n")
     _git(tmp_path, "add", ".")
     _git(tmp_path, "commit", "-qm", "rust fixture")
-    source.write_text(directive + "pub fn erased(value: Box<dyn Any>) {}\n")
+    source.write_text(directive + "pub fn erased(value: Box<dyn std::any::Any>) {}\n")
     assert main(["--root", str(tmp_path), "--base", "HEAD", "--format", "json"]) == 1
     report = Report.model_validate_json(capsys.readouterr().out)
     assert [(f.line, f.rule) for f in report.findings] == [(2, "unused.parameter")]
@@ -688,6 +694,45 @@ def test_rust_boundary_and_imports_through_the_cli(
     assert [(f.line, f.column) for f in report.findings if f.rule == "type.boundary"] == [(3, 26)]
     assert [(f.line, f.column) for f in report.findings if f.rule == "architecture.import"] == [
         (2, 1)
+    ]
+
+
+_EXTERNAL_CRATE_SPELLINGS = (
+    ("use api as foreign;", "foreign"),
+    ("use api;", "api"),
+    ("use ::api as foreign;", "foreign"),
+    ("extern crate api as foreign;", "foreign"),
+)
+
+
+def _policy_root(root: Path) -> None:
+    (root / ".pluvy").mkdir()
+    (root / ".pluvy/pluvy.json").write_text("{}\n")
+
+
+@pytest.mark.parametrize(("declaration", "caller"), _EXTERNAL_CRATE_SPELLINGS)
+def test_rust_external_crate_root_never_links_a_local_file(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], declaration: str, caller: str
+) -> None:
+    """An import whose root is not a keyword stays unresolved, like an external crate."""
+    _policy_root(tmp_path)
+    (tmp_path / "lib.rs").write_text(f"{declaration}\npub fn run() {{ {caller}::work(); }}\n")
+    assert main(["--root", str(tmp_path), "--all", "--format", "json"]) == 0
+    assert Report.model_validate_json(capsys.readouterr().out).findings == ()
+
+
+@pytest.mark.parametrize(("declaration", "caller"), _EXTERNAL_CRATE_SPELLINGS)
+def test_rust_external_crate_root_keeps_a_same_named_local_snapshot(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], declaration: str, caller: str
+) -> None:
+    """A same-named local file neither reads the external call nor loses its own finding."""
+    _policy_root(tmp_path)
+    (tmp_path / "lib.rs").write_text(f"{declaration}\npub fn run() {{ {caller}::work(); }}\n")
+    (tmp_path / "api.rs").write_text("fn work() -> u32 { 1 }\n")
+    assert main(["--root", str(tmp_path), "--all", "--format", "json"]) == 1
+    report = Report.model_validate_json(capsys.readouterr().out)
+    assert sorted((f.path, f.rule, f.line, f.column) for f in report.findings) == [
+        ("api.rs", "unused.function", 1, 4)
     ]
 
 
@@ -1050,6 +1095,73 @@ def test_rust_changed_lines_locate_a_multi_line_use_inside_an_inline_module() ->
     assert _changed_with(content, frozenset({4}), _RUST_BOUNDARY_POLICY) == expected
 
 
+_HOLDER_METHODS = (
+    "    pub fn alpha(&self) -> usize { 1usize as *const u8 as usize }\n"
+    "    pub fn beta(&self) -> usize { 1usize as *const u8 as usize }\n"
+)
+
+
+def test_rust_changed_lines_keep_a_module_level_constant() -> None:
+    """A module-level constant stays its own unit without a value-declaration branch."""
+    content = (
+        "pub const LIMIT: usize = {\n"
+        "    let _marker = 1usize as *const u8;\n"
+        "    2\n"
+        "};\n"
+        "pub static OTHER: usize = {\n"
+        "    let _marker = 1usize as *const u8;\n"
+        "    3\n"
+        "};\n"
+    )
+    assert _changed(content, frozenset({3})) == [("type.assertion", 2)]
+    assert _changed(content, frozenset({7})) == [("type.assertion", 6)]
+
+
+def test_rust_changed_lines_end_a_block_header_on_the_opening_line() -> None:
+    """A blank line written after the opening brace belongs to the body, not the header.
+
+    Editing it selects nothing, while editing the opening line itself still selects the
+    whole block; a trait and an inline module keep the same boundary.
+    """
+    holder = "pub struct Holder;\nimpl Holder {\n\n" + _HOLDER_METHODS + "}\n"
+    whole = [("type.assertion", 4), ("type.assertion", 5)]
+    commented = holder.replace("impl Holder {", "impl Holder { // holder")
+    assert _changed(holder, frozenset({3})) == []
+    assert _changed(commented, frozenset({2})) == whole
+    between = "pub struct Holder;\nimpl Holder {\n" + _HOLDER_METHODS.replace(
+        "    pub fn beta", "\n    pub fn beta"
+    )
+    assert _changed(between + "}\n", frozenset({4})) == []
+    trait = (
+        "pub trait Holder {\n\n    fn value(&self) -> usize { 1usize as *const u8 as usize }\n}\n"
+    )
+    assert _changed(trait, frozenset({2})) == []
+    trait_header = trait.replace("pub trait Holder {", "pub trait Holder { // holder")
+    assert _changed(trait_header, frozenset({1})) == [("type.assertion", 3)]
+    inline = "mod inner {\n\n    pub fn run() -> usize { 1usize as *const u8 as usize }\n}\n"
+    assert _changed(inline, frozenset({2})) == []
+
+
+def test_rust_changed_block_header_blank_line_through_the_cli(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A blank line inserted after the opening brace selects nothing in either Git mode."""
+    _policy_root(tmp_path)
+    source = tmp_path / "sample.rs"
+    source.write_text("pub struct Holder;\nimpl Holder {\n" + _HOLDER_METHODS + "}\n")
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "config", "user.email", "gate@example.invalid")
+    _git(tmp_path, "config", "user.name", "Gate Test")
+    _git(tmp_path, "add", ".")
+    _git(tmp_path, "commit", "-qm", "fixture")
+    source.write_text(source.read_text().replace("impl Holder {\n", "impl Holder {\n\n"))
+    assert main(["--root", str(tmp_path), "--base", "HEAD", "--format", "json"]) == 0
+    assert Report.model_validate_json(capsys.readouterr().out).findings == ()
+    _git(tmp_path, "add", ".")
+    assert main(["--root", str(tmp_path), "--staged", "--format", "json"]) == 0
+    assert Report.model_validate_json(capsys.readouterr().out).findings == ()
+
+
 def test_rust_conditional_attributes_distinguish_predicates_from_attributes() -> None:
     assert (
         _rules("#[cfg_attr(allow, derive(Clone))]\npub fn run() {}\n", Policy(), "type.suppression")
@@ -1121,7 +1233,7 @@ def test_rust_external_module_declaration_keeps_private_items() -> None:
 def test_rust_block_comment_directive_is_invalid_and_does_not_suppress() -> None:
     content = (
         "/* pluvy: ignore-next-line type.broad -- reviewed */\n"
-        "pub fn erased(value: Box<dyn Any>) {}\n"
+        "pub fn erased(value: Box<dyn std::any::Any>) {}\n"
     )
     assert [(f.line, f.rule) for f in _check(content) if f.rule in _TYPE_RULES] == [
         (1, "type.suppression"),
@@ -1305,7 +1417,9 @@ def test_rust_local_module_shadows_encoder_and_stream_identities() -> None:
     stream = (
         "mod std { pub mod io { pub fn stdout() -> Vec<u8> { Vec::new() } } }\n"
         "use std::io;\n"
-        "pub fn run() -> Result<(), String> { let bytes = serde_json::to_vec(&1)?; "
+        "use ::std::io::Write;\n"
+        "pub fn run() -> Result<(), Box<dyn ::std::error::Error>> { "
+        "let bytes = serde_json::to_vec(&1)?; "
         "io::stdout().write_all(&bytes)?; Ok(()) }\n"
     )
     assert len(_rules(stream, Policy(), "type.broad")) == 1
@@ -1322,11 +1436,11 @@ def test_rust_local_module_shadows_encoder_and_stream_identities() -> None:
 def test_rust_encoding_reports_when_only_the_consumption_moves(body: str) -> None:
     """Writing the same encoding to a memory sink or an internal consumer reports."""
     content = (
-        "struct User;\nfn send(_value: String) {}\n"
-        "pub fn run() -> Result<(), String> { " + body + " Ok(()) }\n"
+        "use std::io::Write;\nstruct User;\nfn send(_value: String) {}\n"
+        "pub fn run() -> Result<(), Box<dyn std::error::Error>> { " + body + " Ok(()) }\n"
     )
     findings = _rules(content, Policy(), "type.broad")
-    assert [(f.rule, f.line) for f in findings] == [("type.broad", 3)]
+    assert [(f.rule, f.line) for f in findings] == [("type.broad", 4)]
 
 
 @pytest.mark.parametrize(
@@ -1361,17 +1475,17 @@ def test_rust_boundary_results_convert_through_data_flow(conversion: str) -> Non
 def test_rust_boundary_results_reach_the_binding_when_not_converted() -> None:
     policy = Policy(third_party_modules=("vendor_api",))
     content = (
-        "use vendor_api::Client;\n"
+        "use vendor_api::Client;\nfn send<T>(_value: T) {}\n"
         "pub fn run() { let raw_input = vendor_api::Client::fetch(); send(raw_input); }\n"
     )
-    assert [(f.line, f.column) for f in _rules(content, policy, "type.boundary")] == [(2, 20)]
+    assert [(f.line, f.column) for f in _rules(content, policy, "type.boundary")] == [(3, 20)]
 
 
 @pytest.mark.parametrize(
     ("body", "reported"),
     [
         ('println!("{{payload}}");', True),
-        ('println!("{payload_more}");', True),
+        ('let payload_more = 1; println!("{payload_more}");', True),
         ('println!("{payload:?}");', False),
         ('println!("{p}", p = payload);', False),
         ('println!("{payload}"); send(payload);', True),
@@ -1396,7 +1510,7 @@ def test_rust_inline_capture_is_exact_and_function_scoped(body: str, reported: b
 @pytest.mark.parametrize(
     "body",
     [
-        'fn inner() { println!("{payload}"); } inner();',
+        'fn inner(payload: String) { println!("{payload}"); } inner(payload.clone());',
         'let printer = || println!("{payload}"); printer();',
     ],
 )
@@ -1418,6 +1532,82 @@ def test_rust_inline_capture_of_another_function_does_not_exempt() -> None:
     )
     findings = _rules(content, Policy(), "type.broad")
     assert [(f.line, f.column) for f in findings] == [(3, 63)]
+
+
+@pytest.mark.parametrize(
+    ("body", "parameters"),
+    [
+        ('format!("{value:width$}")', "value: u32, width: usize"),
+        ('format!("{value:.decimals$}")', "value: f64, decimals: usize"),
+        (
+            'format!("{value:>width$.decimals$}")',
+            "value: f64, width: usize, decimals: usize",
+        ),
+        ('format!("{value:*<width$}")', "value: &str, width: usize"),
+        ('format!("{value:+08.3}")', "value: f64"),
+    ],
+)
+def test_rust_dynamic_format_width_and_precision_are_reads(body: str, parameters: str) -> None:
+    """An implicit named width or precision reads the binding it names at this call."""
+    content = f"pub fn render({parameters}) -> String {{ {body} }}\n"
+    assert _check(content) == ()
+
+
+def test_rust_dynamic_format_names_resolve_the_call_site_binding() -> None:
+    content = (
+        'pub fn pad(value: u32, width: usize) -> String { format!("{value:width$}") }\n'
+        "pub fn unused(width: usize) {}\n"
+    )
+    findings = [f for f in _check(content) if f.rule == "unused.parameter"]
+    assert [finding.line for finding in findings] == [2]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        'format!("{0:1$}", value, width)',
+        'format!("{value:width$}", width = width)',
+    ],
+)
+def test_rust_explicit_format_width_stays_unchanged(body: str) -> None:
+    """An explicit position or named argument keeps reading the value it spells."""
+    content = f"pub fn render(value: f64, width: usize) -> String {{ {body} }}\n"
+    assert _check(content) == ()
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        'format!("{0:.1$}", value, decimals)',
+        'format!("{value:.decimals$}", decimals = decimals)',
+    ],
+)
+def test_rust_explicit_format_precision_stays_unchanged(body: str) -> None:
+    """A fixed or named precision keeps the reads the call site already spells."""
+    content = f"pub fn render(value: f64, decimals: usize) -> String {{ {body} }}\n"
+    assert _check(content) == ()
+
+
+def test_rust_escaped_braces_do_not_read_a_binding() -> None:
+    content = 'pub fn render(value: u32) -> String { format!("{{value}}") }\n'
+    findings = [f for f in _check(content) if f.rule == "unused.parameter"]
+    assert [finding.line for finding in findings] == [1]
+
+
+def test_rust_dynamic_format_name_is_not_a_serialization_payload_slot() -> None:
+    """A width name selecting a named argument never makes that argument an output.
+
+    The fixture spells a type error on purpose: it is the only shape that tells the
+    read-side width interpretation apart from the serializer's payload detection.
+    """
+    content = (
+        "pub fn go(msg: &str) {\n"
+        "    let encoded = serde_json::to_string(&1);\n"
+        '    println!("{msg:width$}", width = encoded);\n'
+        "}\n"
+    )
+    findings = _rules(content, Policy(), "type.broad")
+    assert [(f.line, f.column) for f in findings] == [(2, 19)]
 
 
 @pytest.mark.parametrize(
@@ -1635,7 +1825,9 @@ def test_rust_return_values_require_proven_expressions(body: str, reported: bool
 
 def test_rust_parenthesized_stream_receiver_is_terminal() -> None:
     content = (
-        "pub fn run() -> Result<(), String> { let bytes = serde_json::to_vec(&1)?; "
+        "use std::io::Write;\n"
+        "pub fn run() -> Result<(), Box<dyn std::error::Error>> { "
+        "let bytes = serde_json::to_vec(&1)?; "
         "(&mut std::io::stdout()).write_all(&bytes)?; Ok(()) }\n"
     )
     assert _rules(content, Policy(), "type.broad") == []
@@ -1643,17 +1835,20 @@ def test_rust_parenthesized_stream_receiver_is_terminal() -> None:
 
 def test_rust_explicit_write_requires_a_proven_stream_receiver() -> None:
     permitted = (
-        "pub fn run() -> Result<(), String> { let bytes = serde_json::to_vec(&1)?; "
+        "pub fn run() -> Result<(), Box<dyn std::error::Error>> { "
+        "let bytes = serde_json::to_vec(&1)?; "
         "std::io::Write::write_all(&mut std::io::stdout(), &bytes)?; Ok(()) }\n"
     )
     assert _rules(permitted, Policy(), "type.broad") == []
     memory = (
-        "pub fn run() -> Result<(), String> { let bytes = serde_json::to_vec(&1)?; "
+        "pub fn run() -> Result<(), Box<dyn std::error::Error>> { "
+        "let bytes = serde_json::to_vec(&1)?; "
         "std::io::Write::write_all(&mut Vec::new(), &bytes)?; Ok(()) }\n"
     )
     assert len(_rules(memory, Policy(), "type.broad")) == 1
     writeln = (
-        "pub fn run() -> Result<(), String> { let bytes = serde_json::to_vec(&1)?; "
+        "pub fn run() -> Result<(), Box<dyn std::error::Error>> { "
+        "let bytes = serde_json::to_vec(&1)?; "
         "std::io::stdout().writeln(&bytes)?; Ok(()) }\n"
     )
     assert len(_rules(writeln, Policy(), "type.broad")) == 1
@@ -1679,7 +1874,9 @@ def test_rust_explicit_write_requires_a_proven_stream_receiver() -> None:
 )
 def test_rust_unwrap_and_expect_are_transparent(body: str, permitted: bool) -> None:
     content = (
-        "pub fn run() -> Result<(), String> { " + body + " Ok(()) }\n"
+        "use std::io::Write;\npub fn run() -> Result<(), Box<dyn std::error::Error>> { "
+        + body
+        + " Ok(()) }\n"
         if "?" in body
         else "pub fn run() { " + body + " }\n"
     )
@@ -1845,22 +2042,22 @@ def test_rust_configured_encoder_crate_reports_boundary_and_broad(order: tuple[s
 @pytest.mark.parametrize(
     ("call", "reported"),
     [
-        ('std::fs::File::create("x")?.unwrap(1)', True),
-        ('std::fs::File::create("x")?.expect()', True),
-        ('std::fs::File::create("x")?.expect("a", "b")', True),
-        ('std::fs::File::create("x")?.unwrap()', False),
-        ('std::fs::File::create("x")?.expect("m")', False),
+        ('std::fs::File::create("x").unwrap(1)', True),
+        ('std::fs::File::create("x").expect()', True),
+        ('std::fs::File::create("x").expect("a", "b")', True),
+        ('std::fs::File::create("x").unwrap()', False),
+        ('std::fs::File::create("x").expect("m")', False),
     ],
 )
 def test_rust_transparent_calls_require_matching_arity(call: str, reported: bool) -> None:
     content = (
-        "pub fn run() -> Result<(), String> { let bytes = serde_json::to_vec(&1)?; "
-        + call
-        + ".write_all(&bytes)?; Ok(()) }\n"
+        "use std::io::Write;\n"
+        "pub fn run() -> Result<(), Box<dyn std::error::Error>> { "
+        "let bytes = serde_json::to_vec(&1)?; " + call + ".write_all(&bytes)?; Ok(()) }\n"
     )
     findings = _rules(content, Policy(), "type.broad")
     assert bool(findings) is reported
-    assert not findings or findings[0].line == 1
+    assert not findings or findings[0].line == 2
 
 
 @pytest.mark.parametrize(
@@ -2058,7 +2255,9 @@ def test_rust_local_module_shadowing_follows_the_path_scope() -> None:
     [
         (
             "mod std { pub mod io { pub fn stdout() -> Vec<u8> { Vec::new() } } }\n"
-            "pub fn run() -> Result<(), String> { let bytes = serde_json::to_vec(&1)?; "
+            "use ::std::io::Write;\n"
+            "pub fn run() -> Result<(), Box<dyn ::std::error::Error>> { "
+            "let bytes = serde_json::to_vec(&1)?; "
             "::std::io::stdout().write_all(&bytes)?; Ok(()) }\n",
             "type.broad",
             [],
@@ -2371,7 +2570,7 @@ def test_rust_local_value_type_is_not_the_erased_json_value(annotation: str) -> 
         "mod serde_json { pub struct Value; }\n"
         "use vendor_api::Client;\n"
         "use serde_json as sj;\n"
-        "fn send(_value: i32) {}\n"
+        "fn send(_value: serde_json::Value) {}\n"
     )
     callback = local + (
         "pub fn run() { Client::subscribe(|value: " + annotation + "| { send(value); }); }\n"
@@ -2681,7 +2880,7 @@ _LOCAL_SERDE = "mod serde_json { pub fn to_string<T>(_value: &T) -> String { Str
         (
             "mod a { mod serde_json { pub fn to_string<T>(_value: &T) -> String { "
             "String::new() } } }\n",
-            "mod b { use serde_json::to_string; pub fn run(value: &U) { "
+            "mod b { use serde_json::to_string; pub fn run(value: &crate::U) { "
             "let _encoded = to_string(&value); } }\nstruct U;\n",
         ),
     ],

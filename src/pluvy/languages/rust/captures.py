@@ -179,7 +179,7 @@ def _invocation_captures(index: SemanticIndex, node: Node) -> frozenset[int]:
     return frozenset(
         symbol.node.id
         for literal in _literals(tree)
-        for name in _capture_names(literal)
+        for name in _read_names(literal)
         for symbol in (index.lookup(name, scope, value=True),)
         if symbol is not None
     )
@@ -193,6 +193,26 @@ def _literals(tree: Node) -> tuple[str, ...]:
 def _capture_names(literal: str) -> frozenset[str]:
     """Parse exact inline captures out of one format string, honouring escapes."""
     return frozenset(argument for argument, _ in _format_fields(literal) if argument.isidentifier())
+
+
+def _read_names(literal: str) -> frozenset[str]:
+    """Combine inline captures with the named width and precision a placeholder reads."""
+    return _capture_names(literal) | frozenset(
+        name for _, spec in _format_fields(literal) for name in _parameter_names(spec)
+    )
+
+
+def _parameter_names(spec: str) -> tuple[str, ...]:
+    """Read the named width and precision one format spec applies to its value."""
+    width, dot, precision = _spec_body(spec).partition(".")
+    names = (_parameter_name(width), _parameter_name(precision if dot else ""))
+    return tuple(name for name in names if name)
+
+
+def _parameter_name(text: str) -> str:
+    """Read the name a width or precision spells as ``name$`` instead of a count."""
+    name = text.partition("$")[0]
+    return name if name.isidentifier() else ""
 
 
 def _positional_arguments(literal: str) -> frozenset[int]:

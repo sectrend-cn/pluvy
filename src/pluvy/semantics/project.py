@@ -60,15 +60,23 @@ class ProjectUsage:
         )
 
     def _parameter_property_reads(self) -> frozenset[int]:
-        syntaxes = tuple(index.syntax.parameter_property_syntax() for index in self.indexes)
-        if not any(syntax is not None for syntax in syntaxes):
-            return frozenset()
-        indexes = tuple(
-            ParameterPropertyIndex(index.context, syntax or index.syntax)
-            for index, syntax in zip(self.indexes, syntaxes, strict=True)
-        )
-        ProjectUsage(indexes).prepare()
-        return ParameterPropertyUsage(indexes).used_declarations()
+        groups = {index.syntax.interop_group() for index in self.indexes}
+        used: set[int] = set()
+        for group in sorted(groups):
+            members = [
+                (index, index.syntax.parameter_property_syntax())
+                for index in self.indexes
+                if index.syntax.interop_group() == group
+            ]
+            if not any(syntax is not None for _, syntax in members):
+                continue
+            indexes = tuple(
+                ParameterPropertyIndex(index.context, syntax or index.syntax)
+                for index, syntax in members
+            )
+            ProjectUsage(indexes).prepare()
+            used.update(ParameterPropertyUsage(indexes).used_declarations())
+        return frozenset(used)
 
     def _connect(self, index: SemanticIndex) -> None:
         for entry in index.syntax.imports(index.context):

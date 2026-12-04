@@ -1,5 +1,6 @@
 """Constructor properties retain declaration identity across member reads."""
 
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -9,6 +10,8 @@ from pluvy.diagnostics import Finding, Report
 from pluvy.engine import check
 from pluvy.policy.models import Policy
 from pluvy.source import Language, Source
+
+_CHAIN_HOPS = 1250
 
 
 def _unused(code: str, language: Language = Language.TYPESCRIPT) -> tuple[Finding, ...]:
@@ -351,3 +354,88 @@ def test_destructured_constructor_binding_is_not_a_property() -> None:
     )
     findings = tuple(f for f in _unused(code) if f.rule == "unused.parameter")
     assert [finding.line for finding in findings] == [3, 4]
+
+
+def _forwarding_chain() -> str:
+    """Spell a Rust function that forwards one generic receiver through many bindings."""
+    hops = "".join(f"    let a{index} = a{index - 1};\n" for index in range(1, _CHAIN_HOPS + 1))
+    return (
+        "pub trait Item { fn count(&self) -> u32; }\n"
+        "pub fn go<T: Item>(x: &T) -> u32 {\n"
+        "    let a0 = x;\n"
+        f"{hops}"
+        f"    a{_CHAIN_HOPS}.count()\n"
+        "}\n"
+    )
+
+
+def _policy_root(root: Path) -> None:
+    (root / ".pluvy").mkdir()
+    (root / ".pluvy/pluvy.json").write_text("{}")
+
+
+def _chain_findings(capsys: pytest.CaptureFixture[str]) -> list[tuple[str, str, int]]:
+    report = Report.model_validate_json(capsys.readouterr().out)
+    return sorted((finding.path, finding.rule, finding.line) for finding in report.findings)
+
+
+def _git(root: Path, *arguments: str) -> None:
+    subprocess.run(("git", "-C", str(root), *arguments), check=True, capture_output=True)
+
+
+@pytest.mark.parametrize("companion", ["", ".js", ".ts", ".tsx"])
+def test_rust_forwarding_chain_shares_a_session_with_script_snapshots(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], companion: str
+) -> None:
+    """Rust snapshots stay out of the script parameter-property evidence graph.
+
+    The chain forwards a generic receiver far deeper than the interpreter's recursion
+    limit, so a session that ran the Rust snapshot through that graph would abort the
+    whole scan instead of reporting the two size findings the Rust snapshot owns.
+    """
+    _policy_root(tmp_path)
+    (tmp_path / "lib.rs").write_text(_forwarding_chain())
+    if companion:
+        (tmp_path / f"view{companion}").write_text("export const ready = true;\n")
+    assert main(["--root", str(tmp_path), "--all", "--format", "json"]) == 1
+    assert _chain_findings(capsys) == [
+        ("lib.rs", "size.lines", 2),
+        ("lib.rs", "size.statements", 2),
+    ]
+
+
+def test_rust_forwarding_chain_keeps_a_script_in_a_sibling_directory(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The session scope, not the shared directory, decides which snapshots join."""
+    _policy_root(tmp_path)
+    (tmp_path / "zzz.rs").write_text(_forwarding_chain())
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts" / "aardvark.ts").write_text("export const ready = true;\n")
+    assert main(["--root", str(tmp_path), "--all", "--format", "json"]) == 1
+    assert _chain_findings(capsys) == [
+        ("zzz.rs", "size.lines", 2),
+        ("zzz.rs", "size.statements", 2),
+    ]
+
+
+@pytest.mark.parametrize("mode", ["--base", "--staged"])
+def test_rust_forwarding_chain_survives_a_changed_script_snapshot(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], mode: str
+) -> None:
+    """A changed script file never sends an unchanged Rust snapshot into that graph."""
+    _policy_root(tmp_path)
+    (tmp_path / "lib.rs").write_text(_forwarding_chain())
+    view = tmp_path / "view.ts"
+    view.write_text("export const ready = true;\n")
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "config", "user.email", "gate@example.invalid")
+    _git(tmp_path, "config", "user.name", "Gate Test")
+    _git(tmp_path, "add", ".")
+    _git(tmp_path, "commit", "-qm", "scripts")
+    view.write_text("export const ready = false;\n")
+    options = [mode] + (["HEAD"] if mode == "--base" else [])
+    if mode == "--staged":
+        _git(tmp_path, "add", "view.ts")
+    assert main(["--root", str(tmp_path), *options, "--format", "json"]) == 0
+    assert _chain_findings(capsys) == []

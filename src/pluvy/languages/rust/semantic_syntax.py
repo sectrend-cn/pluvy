@@ -799,9 +799,9 @@ class RustSemanticSyntax(SemanticNodes):
         return entry.node.id in self.import_evidence(context).external
 
     def import_target(self, entry: ImportedName, context: TreeContext) -> str:
-        """Link a keyword-rooted import to the file-level declaration it names."""
+        """Link only a keyword-rooted import to the file-level declaration it names."""
         if _module_root(entry.module) not in _MODULES:
-            return super().import_target(entry, context)
+            return ""
         target = _target(entry.node, tuple(entry.module.split("::")))
         if target is None or target.parent is None or target.parent.type != "source_file":
             return ""
