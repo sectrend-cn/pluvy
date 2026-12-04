@@ -2824,6 +2824,56 @@ def test_no_prefix_of_a_relative_macro_name_is_a_member_read() -> None:
     assert _declared(argument, "function", 2).reads
 
 
+_MACRO_NAME_SEGMENTS = (
+    (
+        'pub fn run(println: i32) { std::println!("ok"); }\n',
+        [("unused.parameter", 1, 12)],
+    ),
+    (
+        'fn println() {}\npub fn run() { std::println!("ok"); }\n',
+        [("unused.function", 1, 4)],
+    ),
+    (
+        "mod m { pub(crate) use std::println as work; }\n"
+        'pub fn run(m: i32, work: i32) { m::work!("ok"); }\n',
+        [("unused.parameter", 2, 12), ("unused.parameter", 2, 20)],
+    ),
+    (
+        "mod m { pub(crate) use std::println as work; }\n"
+        'fn work() {}\npub fn run() { m::work!("ok"); }\n',
+        [("unused.function", 2, 4)],
+    ),
+    (
+        "mod api { pub(crate) mod log { pub(crate) use std::println; } }\n"
+        "use crate::api as facade;\n"
+        'pub fn run(facade: i32, log: i32, println: i32) { facade::log::println!("ok"); }\n',
+        [("unused.parameter", 3, 12), ("unused.parameter", 3, 25), ("unused.parameter", 3, 35)],
+    ),
+    (
+        "mod api { pub(crate) mod log { pub(crate) use std::println; } }\n"
+        "use crate::api as facade;\n"
+        "fn log() {}\n"
+        "fn println() {}\n"
+        'pub fn run() { facade::log::println!("ok"); }\n',
+        [("unused.function", 3, 4), ("unused.function", 4, 4)],
+    ),
+    ('pub fn run(info: i32) { log::info!("ok"); }\n', [("unused.parameter", 1, 12)]),
+)
+
+
+def test_no_segment_of_a_relative_macro_name_is_a_value_read() -> None:
+    """Every segment of a macro name stays out of the value namespace.
+
+    ``std::println!``, ``m::work!``, ``facade::log::println!`` and ``log::info!`` spell their
+    macro with segments that also name parameters or free functions. No segment is a value
+    read and no segment is an uncertain member read, so each same-named declaration keeps its
+    own diagnostic.
+    """
+    for source, expected in _MACRO_NAME_SEGMENTS:
+        assert _diagnostics(source) == expected
+        assert _rust_index(source).unresolved_reads == set()
+
+
 def test_a_relative_macro_prefix_hides_no_unused_function_across_files(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

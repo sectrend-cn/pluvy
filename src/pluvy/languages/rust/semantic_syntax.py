@@ -1200,7 +1200,7 @@ def _names_a_nonvalue(node: Node) -> bool:
     return (
         parent.type in _PATHS
         and field(parent, "name") == node
-        and (_module_rooted(parent) or _absolute_path(parent))
+        and (_module_rooted(parent) or _absolute_path(parent) or _names_a_macro(parent))
     )
 
 
