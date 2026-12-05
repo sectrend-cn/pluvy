@@ -140,9 +140,12 @@ following positional argument for its value (so `println!("{:.*}", 2, msg = p)`
 uses `msg` at position `1`), whereas width accepts only a count (integer, `N$`
 or `name$`, never a bare `*`, so `*` outside `.*` is only a fill character and
 `println!("{:*<5}", 2, msg = p)` leaves `msg` unused; named width/precision
-parameters such as `{v:width$}` or `{v:.decimals$}` and `}` fill characters
-such as `{v:}>5` are interpreted only on the usage-read side and are not
-treated as output payload captures on the serialization side) and `{name}` captures do
+parameters such as `{v:width$}` or `{v:.decimals$}` are read only on the
+usage-read side and are never treated as captures on the serialization side,
+and `}`-fill skipping is likewise limited to usage reads so format-spec
+modifiers after a `}` fill (such as `.*` in `{:}>.*}`) are not parsed on the
+serialization side, while the argument before `:` in `{v:}>5}` is still
+captured) and `{name}` captures do
 not advance the counter (so `println!("{x} {}", msg = p.unwrap())` uses `msg` at
 position `0`, and direct payload `println!("{}", msg = p)` behaves identically
 to positional `println!("{}", p)`), whereas further derived access

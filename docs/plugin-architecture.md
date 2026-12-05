@@ -156,8 +156,10 @@ the `$` marker so plain format type letters such as `{v:x}` are not reads, and
 skipping a `}` fill character written before an alignment such as
 `{v:}>width$}`) in string literals count as reads of the visible value binding
 at the call site (without subtracting explicit `name = …` arguments); on the
-serialization output side, named width/precision parameters and `}` fill
-characters are not interpreted as output payload captures. Format and print macros
+serialization side, named width/precision parameters are never treated as
+captures and `}`-fill skipping is not enabled, so format-spec modifiers after a
+`}` fill (such as `.*` in `{:}>.*}`) are not parsed while the argument before
+`:` in `{v:}>5}` is still captured. Format and print macros
 (`println!`, `print!`, `eprintln!`, `eprint!`, `format!`, `format_args!`) are
 recognized solely by final path segment without modeling `macro_rules!`
 shadowing; macro names—both bare (`work!()`) and qualified, whether
@@ -234,7 +236,7 @@ imports and member reads in one group), while Rust returns `"rust"` so
 `UsageEvidence.unresolved` (`evidence.uncertain(group)`) and parameter-property
 auxiliary indexing (constructed per `interop_group()` only for groups that
 have a `parameter_property_syntax()` provider, namely the default `""` group
-covering JS/TS/TSX while skipping `"rust"`) never cross between
+when a TypeScript/TSX snapshot is present, while skipping `"rust"`) never cross between
 Rust and any other language (`tests/test_interop_groups.py` guards this
 isolation); and `BindingSyntax.result_type(node, declared)` separates a
 function's declared result from its type evidence.
@@ -368,9 +370,11 @@ Twelve known Rust name-resolution, macro and changed-scope limits apply
    format width or precision parameters (`{v:width$}`, `{v:.decimals$}`,
    requiring `$` and skipping a `}` fill character before an alignment such as
    `{v:}>width$}`) inside string literals count as reads of the visible value
-   binding at the call site (on the usage-read side only; named width/precision
-   parameters and `}` fill characters are not interpreted as serialization
-   output payloads); even when the same call passes an explicit `name = …` named
+   binding at the call site (on the usage-read side only: on the serialization
+   side, named width/precision parameters are never treated as captures and
+   `}`-fill skipping is not enabled, so format-spec modifiers after a `}` fill
+   such as `.*` in `{:}>.*}` are not parsed while the argument before `:` in
+   `{v:}>5}` is still captured); even when the same call passes an explicit `name = …` named
    argument, `{name}` still counts as a read, so an actually unused `p` in
    `println!("{p}", p = 7)` is **not reported** (under-reporting). Format and
    print macros are recognized solely by final path segment without
