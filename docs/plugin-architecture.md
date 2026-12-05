@@ -529,8 +529,10 @@ arguments (matched by final path segment, including inline format captures and
 explicit named arguments), receiver-proven `std::io::stdout()`/`stderr()`
 (including single-assignment locals, `(&mut io::stdout()).write_all`, and
 `std::io::Write::write_all`/`write` when argument `0` is a proven
-`stdout()`/`stderr()` receiver, optionally `.lock()`) and direct
-`std::fs::File::create(...).write_all`/`.write` writers (including
+`stdout()`/`stderr()` receiver, optionally `.lock()`) and
+`std::fs::File::create(...)` `write_all`/`write` writers (after unwrapping the
+`Result`, such as `std::fs::File::create("event.json")?.write_all(...)` or
+`std::fs::File::create("event.json").unwrap().write_all(...)`, including
 single-assignment local handles, but not as `std::io::Write::write_all`/`write`
 trait receivers), and
 `std::fs::write` payload slots as terminal outputs, following a carrier directly
