@@ -17,7 +17,7 @@ compatibility behavior.
 | Application policy | `AnalysisProfile` specifies required diagnostic coverage and explicitly unavailable optional analysis |
 | Composition | `plugins/builtins.py` connects language adapters, shared rules and language-specific checks |
 | Execution | `TypedAnalyzer` validates its composition, uses the session's parse and runs enabled bundles |
-| Session lifetime | `AnalysisSession` owns exact snapshot parsing and reusable semantic evidence within one execution |
+| Session lifetime | `AnalysisSession` owns exact snapshot parsing, reusable semantic evidence and session-scoped adapter instances created by `for_session()` within one execution |
 | Registration | Language discovery and rule ownership are registered separately; `AnalyzerRegistry` validates composed analyzers |
 
 Checker configuration and its compatibility contract are described in
@@ -59,6 +59,254 @@ must return an empty tuple when there are no bases. Java's checked scope and
 resolution limits follow the shared per-checker coverage in
 [checker configuration](checker-configuration.md).
 
+Rust follows the same composition under `languages/rust/`. Its semantic adapter
+analyzes each `.rs` file independently (`package()` returns the file path,
+`module_names` uses the extension-stripped file path, `import_target()` links
+only keyword-rooted imports to file-level declarations in the same file rather
+than linking non-keyword external crate imports to a sibling local `.rs` file,
+and `interop_group()` returns `"rust"`, isolating Rust from other languages'
+unresolved member reads, module names, same-package lookups and
+parameter-property auxiliary indexing). Within a single file, it attaches only
+directly declared inherent methods to an `impl` type, resolves `self` receivers
+and associated functions (including `Self::new()`) against that `impl` type, and
+replaces `Self` only when an annotation spells bare `Self` or a reference form
+such as `&Self`, `&mut Self` or `&'a Self` (wrapped forms such as `Wrap<Self>`
+and `Option<&Self>` keep their outer type as written). It
+binds pattern introducers (`let`, `for`, `while`, `loop`, `if let`, `match`
+arms, closures) as lexical declarations through the shared `sequential_scope`,
+`scope_exterior` and `hoisted` hooks: same-scope `let`, `if let`, `while let`,
+`let`-`else`, `let` chains with binding leaves, and `match` arms whose guard
+contains a `let` condition open sequential scope regions visible only to
+subsequent siblings and guarded branches (with `captured_pattern` bindings such
+as `let y @ Some(x) = d else { return; };` entering the same region and plain
+`let` initializers staying in the enclosing scope); `scope_exterior` places
+`for` iterables, the first `let` value of an `if let`/`while let` chain, `if`
+`else` branches and item name nodes (`fn`, `struct`, `enum`, `trait`, `union`,
+`mod`) in the enclosing scope before the node's own bindings so `crate::h` and
+aliases resolve to the function symbol rather than a same-named parameter; and
+`hoisted` keeps inner items visible across the block (see
+[`unused.parameter`](../.agents/skills/pluvy/references/checkers/unused.parameter.md)).
+It treats `const_item`/`static_item` in any scope as non-fields, and counts
+fields of `#[derive]` items (including single-level
+`#[cfg_attr(..., derive(...))]`), fields whose declared type's final path segment
+is `PhantomData`, and non-wildcard struct pattern bindings as read.
+
+Single-file name resolution resolves only keyword-rooted paths (`crate::`,
+`self::`, `super::`) whose intermediate segments descend through inline `mod`
+declarations in the same file, plus `use` aliases rooted at those paths.
+Unconfirmed keyword-rooted paths fall back to `ModuleUses.unresolved` (keeping
+same-named declarations reachable), and unconfirmed type annotations withhold
+type evidence (`None`) so member reads stay unresolved rather than mis-binding
+to a same-named local type. In lexical lookup (`_visible_binding`), value
+bindings and `use` aliases compete innermost scope first up to the innermost
+`mod` boundary, with visible `let` bindings outranking hoisted items and `use`
+aliases, while type-only items (`struct` with braces, `type`, `enum`, `trait`,
+`union`, `mod`), `extern crate`, type-only `use` aliases and `impl`/`trait`
+associated `fn` declarations stay out of value resolution (`binds_value=False`).
+Conditional compilation (`#[cfg]`) is not evaluated and macro bodies remain
+untyped token trees; exact resolution boundaries and conservative fallbacks are
+recorded in
+[Rust name-resolution known limits](#rust-name-resolution-known-limits).
+
+Session-scoped adapter instances are created through `for_session()`.
+`AnalysisSession` caches one session-scoped instance per composed adapter
+instance by object identity (holding the composed instance so dataclass-derived
+adapters work without custom equality handling), calling `for_session()` once
+per composed adapter per session. `RustSemanticSyntax.for_session()` returns a
+fresh instance per `AnalysisSession` whose `ModuleUses`, `ImportEvidence`,
+renamed/aliased type-name (`_renamed`) and expanded `use`/declaration
+(`_expanded`) caches are plain dictionaries keyed by snapshot root
+(`context.root.id`) and released with the session, while the composition-time
+instance holds no per-snapshot evidence. Semantic alias target lookup reuses
+`ImportEvidence.aliases`, and lexical binding competition
+(`bindings._visible_binding`) receives the session's `ImportEvidence.values`
+instead of re-expanding `use` declarations directly. `_expand_use` is held only
+by `languages/rust/imports.py` (snapshot-cached declaration expansion),
+`languages/rust/consumed_fields.py` (`RustConsumedFields`) and
+`languages/rust/syntax.py` (`RustImports`), expanded once per snapshot per
+holder; `languages/rust/modules.py` and `languages/rust/semantic_syntax.py` do
+not hold or call `_expand_use`. `exported` keeps `pub`/`pub(crate)`/`pub(super)`
+items, attributed items, trait and trait-impl methods, root `fn main` outside
+`lib.rs`, and `ModuleUses` reachability, while `implicit_use()` exempts
+`_`-prefixed names, matching rustc's dead-code conventions. Rust registers no
+failure-flow rule because it has no exception handlers.
+
+Shared semantic analysis exposes eight narrow adapter hooks with safe defaults
+on `SemanticNodes` so existing languages retain unchanged behavior:
+`BindingSyntax.sequential_scope(node)` defaults to `False` (when `True`, a
+declaration, `let` condition/chain with binding leaves, or `match_pattern`
+whose guard contains a `let` condition opens a new scope region so its targets
+become visible only to subsequent siblings and guarded branches);
+`BindingSyntax.scope_exterior(node)` defaults to `()` (subtrees inside a
+scope-owning node placed in the enclosing scope before the node's own bindings,
+including in Rust `for` iterables, the first `let` value of an
+`if let`/`while let` chain, `if` `else` branches and item name nodes);
+`BindingSyntax.hoisted(node)` defaults to `False` (items declared in the
+enclosing block scope across sequential regions);
+`BindingSyntax.binds_value(node)` defaults to `True` (a declared name is
+visible to bare value references; Rust returns `False` for associated functions
+inside `impl`/`trait` bodies, for `extern crate` declarations—with or without
+an alias—and for `use` imports whose in-file target is type-only, so
+`SemanticIndex.lookup(name, scope, value=True)` skips them for value references
+while type references and path roots via `in_annotation` still resolve, with
+`tests/test_value_binding_names.py` guarding unchanged behavior across the six
+other built-in analyzers);
+`SemanticSyntax.configured_import(entry, context)` defaults to exact module
+matching (`entry.module in context.policy.third_party_modules`), letting Rust
+keep keyword roots (`crate`, `self`, `super`, including whole-root aliases)
+internal while extending a configured external crate root to its imported
+sub-items;
+`SemanticSyntax.for_session()` defaults to returning `self` for stateless
+adapters while letting stateful adapters keep per-snapshot caches inside the
+active `AnalysisSession`, cached by composed adapter instance identity;
+`SemanticSyntax.interop_group()` defaults to `""` (sharing the legacy
+cross-snapshot namespace so Python, Go, Java, JavaScript, TypeScript and TSX
+retain unchanged behavior, keeping JS, TS and TSX interoperable across relative
+imports and member reads in one group), while Rust returns `"rust"` so
+`ProjectUsage.modules` (keyed by `(group, name)`), same-package peer lookups,
+`UsageEvidence.unresolved` (`evidence.uncertain(group)`) and parameter-property
+auxiliary indexing (constructed per `interop_group()` only for groups that
+have a `parameter_property_syntax()` provider, namely the default `""` group
+when a TypeScript/TSX snapshot is present, while skipping `"rust"`) never cross between
+Rust and any other language (`tests/test_interop_groups.py` guards this
+isolation); and `BindingSyntax.result_type(node, declared)` separates a
+function's declared result from its type evidence.
+
+`BindingSyntax.result_type(node, declared)` defaults to returning `declared`
+itself. A function's `Symbol.annotation`/`annotation_text` keep the result it
+declares, which the result contracts (`has_result`, `call_result`,
+`concrete_result`, the typed-converter reading in boundary evidence, and
+`unused.return`) read as proof that a call yields a value;
+`Symbol.result_type` is the evidence the index derives the function's
+`type_name` and `class_scope` from, and `Symbol.type_evidence()` returns it for
+a function and `annotation` for every other declaration. The index calls the
+hook only when a result is declared, so an undeclared result never has type
+evidence. Rust does not follow type alias chains: it returns `None` when the
+declared result's outer type (looking through `&`/`&mut` and generic wrappers)
+is a qualified path that cannot be confirmed to a directly declared type
+(`struct`, `enum`, `union` or `trait`) through this file's inline `mod`
+declarations (a terminal supplied only through a `pub use` / glob re-export, or
+matched only by a same-named `fn`, `const`, `static` or `mod`, gives no type
+evidence and stays unconfirmed), confirms to a `type` alias, or uses a bare
+name declared as a `type` alias or `use … as` rename in the same file (`Self`
+is substituted only for bare `Self` and reference forms such as `&Self`,
+`&mut Self` and `&'a Self`, leaving wrapped forms such as `Wrap<Self>` and
+`Option<&Self>` as written).
+Member reads on such a result stay unresolved instead of binding to a same-named
+in-file type, while discarded-result warnings and typed-converter classification
+remain unchanged; `tests/test_result_type_evidence.py` guards unchanged behavior
+across the six other built-in analyzers.
+
+### Rust name-resolution known limits
+
+Twelve known Rust name-resolution, macro and changed-scope limits apply
+(user-visible entries are also summarized in the skill checker index and on
+affected checker pages):
+
+1. **Single-file analysis and keyword-rooted paths.** Each `.rs` file is
+   analyzed independently: out-of-line modules (`mod child;`,
+   `#[path = "..."] mod name;`), cross-file `crate::…` paths, `pub use`
+   re-exports, glob imports (`use m::*;`), `extern crate self as name;` and
+   leading `::` absolute paths are not followed across files, and non-keyword
+   external crate imports never link to sibling local `.rs` files. Only
+   keyword-rooted paths (`crate::`, `self::`, `super::`) descending through
+   inline `mod` declarations in the same file resolve to their target
+   declaration; unconfirmed keyword-rooted paths place their final segment in
+   `ModuleUses.unresolved` (keeping same-named declarations reachable). Leading
+   `::`-prefixed paths do not receive that exemption (false-positive limit for
+   `::api::work()` under `extern crate self as api;`). Bare calls imported via a
+   glob resolve lexically innermost-scope-first rather than entering
+   `ModuleUses.unresolved`: if an enclosing module declares a same-named private
+   function nearer than the glob's source, the call binds to the nearer item
+   (false positive on the glob source, false negative on the nearer item; an
+   explicit `use` resolves accurately, and unused siblings across multiple
+   modules declaring `pub fn hidden` are not reported).
+2. **Files declaring an out-of-line module.** Whenever a file contains
+   `mod child;`, private functions and methods declared at file root or inside
+   inline `mod`/`impl`/`trait` bodies, as well as all `struct` and `union`
+   fields (including `pub`), are not reported. Nested functions and named
+   closures inside function bodies remain candidates.
+3. **Conditional compilation is not evaluated.** Every `#[cfg(…)]` and
+   `#[cfg_attr(…)]` item (including `#[cfg(any())]`, `#[cfg(test)]` and feature
+   predicates) is treated as enabled, and nested
+   `#[cfg_attr(..., cfg_attr(...))]` attributes are not expanded recursively.
+   When `cfg`-gated same-named items coexist in one container, keyword-rooted
+   paths bind to the **first** declaration in source order (which can shift
+   `unused.function` or `unused.return` findings).
+4. **Type aliases and unconfirmed type paths are not followed.** Parameter or
+   return annotations written with a local `type` alias, a `use … as` rename, or
+   a qualified path not confirmed to a directly declared type (`struct`, `enum`,
+   `union`, `trait`) through this file's inline `mod` declarations (including
+   re-exported terminals or terminals matched only by a same-named
+   `fn`/`const`/`static`/`mod`) provide no type evidence (`None`): member reads
+   stay unresolved by member name rather than mis-binding (and qualified or
+   renamed `serde_json::Value` callback parameters do not report `type.boundary`,
+   while `type.broad` still reports them). `Self` resolves to the `impl` type
+   only for bare `Self` and reference forms (`&Self`, `&mut Self`, `&'a Self`,
+   `&&Self`), leaving wrapped forms such as `Option<&Self>` as written.
+5. **Member reads with unknown receiver type.** When a receiver's type cannot be
+   determined (generics, trait objects, pattern bindings, or `.name`/`::name`
+   tokens inside macro arguments), the member name is treated as read across
+   Rust files only and **never affects files in other languages**.
+6. **Same-scope value and type collisions.** Within one scope, a function shares
+   a single symbol slot with a same-named `mod`, type, `extern crate` or
+   type-only `use` (later overwrites earlier); raw identifiers `r#p` and `p` are
+   distinct names; and block-local type items (`struct`, `enum`, `trait`,
+   `union`, `mod`) plus associated `const` items still participate in bare-name
+   lookup.
+7. **Macros.** Macro bodies are not expanded. `macro_rules!` definition bodies
+   are skipped completely by read collection (so fields or functions referenced
+   only inside a definition body can still be reported), whereas `.name` and
+   `::name` tokens inside macro invocation arguments contribute unresolved
+   member reads under limit 5. For any macro invocation, inline `{name}`
+   captures and named format width/precision parameters (`{v:width$}`,
+   `{v:.decimals$}`, skipping `}` fill before alignment) count as reads of the
+   visible value binding without subtracting explicit `name = …` arguments
+   (under-reporting an unused `p` in `println!("{p}", p = 7)`); on the
+   serialization side, named width/precision parameters are not captures and
+   `}`-fill skipping is not enabled. Format and print macros (`println!`,
+   `print!`, `eprintln!`, `eprint!`, `format!`, `format_args!`) are matched
+   solely by final path segment without modeling `macro_rules!` shadowing (their
+   `name = …` labels are not counted as reads). Macro names—bare or qualified at
+   any depth—stay in the macro namespace at every path segment and never count
+   as value reads, unresolved member reads, call targets or
+   `ModuleUses.unresolved`, while reads inside macro arguments stay unaffected.
+8. **Assertion macro recognition.** `assert!`, `assert_eq!`, `assert_ne!`,
+   `debug_assert!`, `debug_assert_eq!` and `debug_assert_ne!` are recognized by
+   final path segment (`std::` and `core::` prefixes match as well); locally
+   redefined macros with those names are not distinguished.
+9. **`unused.return` scope.** Discarded-result warnings inspect only the written
+   return annotation (or proven value body) without modeling `async`,
+   `#[must_use]` or type-alias targets: discarding an unannotated `async fn`
+   `Future` or unannotated `#[must_use]` result is not reported, whereas a unit
+   return written through a type alias (`type U = (); fn f() -> U`) still warns.
+10. **Callable spellings and alias depth.** Parenthesized `transmute` calls
+    (`(std::mem::transmute)(x)`) are not matched by `type.assertion` (which
+    requires a direct identifier or path callee), whereas path spelling unwraps
+    parentheses for serialization checks. Separately, value alias chains
+    exceeding the 64-step path-spelling budget (counting each syntax unwrap and
+    alias hop) yield no resolved path spelling, so path-based `type.broad` and
+    `type.assertion` findings stop reporting once the budget is exhausted.
+11. **Extreme syntax nesting.** Deeply nested expressions or blocks (roughly
+    300+ levels) exceed the interpreter recursion limit and fail the run with
+    exit code 2. This limit is shared across all seven built-in analyzers.
+12. **Changed-mode diagnostic scope (`--base` / `--staged`).** Every direct item
+    declared inside an `impl`, `trait` or inline `mod` body (excluding comments
+    and outer attributes—including methods, functions, associated
+    `const`/`type`, `static`, multi-line `use` and `struct` declarations) is an
+    independent incremental unit; editing a block header (through its opening
+    `{` line and trailing comment) selects the whole block; editing only an
+    outer attribute line (such as `#[test]` or `#[repr(C)]`) or standalone
+    doc-comment line above an item does not select the item (use `--all` or edit
+    the item itself); top-level items outside those blocks follow the shared
+    root-statement and header rules.
+
+Offline verification and corpus boundaries: Pluvy runs offline on tree-sitter
+grammars without invoking `rustc`, `cargo` or external crate registries; real
+third-party crate corpora are analyzed offline against static source snapshots,
+and fixtures referencing external crates or unstable syntax cannot be compiled
+standalone.
+
 ## Shared alias and output analysis
 
 `semantics/aliases.py` owns stable callable/module alias resolution and constructor
@@ -96,22 +344,29 @@ over a configured library-input exemption. Grammar/API interpretation lives in
 `languages/`; shared semantic code imports no concrete language or grammar and
 contains no language-name dispatch.
 
-Application composition supplies Python, Go, Java and JavaScript adapters. Their
+Application composition supplies Python, Go, Java, Rust and JavaScript adapters. Their
 type-rule objects receive an `EncodingRule` through their constructor
 and retain ownership of their combined `type.broad` diagnostics; JavaScript
 registers that rule directly. This keeps diagnostic ownership unique. Custom
-construction of `PythonTypeRule`, `GoTypeRule`, `JavaTypeRule` or
+construction of `PythonTypeRule`, `GoTypeRule`, `JavaTypeRule`, `RustTypeRule` or
 `TypeScriptTypeRule` must supply the encoding rule explicitly. They reuse the
 session's existing context and boundary index.
 
 Current serializer adapters cover Python `json.dumps` plus pydantic
 `dump_json`/`model_dump_json` member names, JavaScript/TypeScript/TSX
-`JSON.stringify`, imported Go JSON Marshal/MarshalIndent and selected imported
-Gson/Jackson Java serializers. Exact scoped instance outputs are available in all
-registered languages. Java interprets invocation nodes and functional-interface
-fields; Go supplies the proven first payload binding of a byte/error result.
-Shared flow checks that binding's every read and leaves sibling error results
-independent. Exact supported signatures and conservative limits are documented in
+`JSON.stringify`, imported Go JSON Marshal/MarshalIndent, selected imported
+Gson/Jackson Java serializers and Rust `serde_json` `to_string`/`to_string_pretty`/
+`to_vec`/`to_value` paths (spelled through `use` aliases or directly). Exact scoped
+instance outputs are available in Python, Go, Java, JavaScript, TypeScript and TSX;
+Rust does not recognize instance outputs. Java interprets invocation nodes and functional-interface fields; Go supplies
+the proven first payload binding of a byte/error result; Rust spells qualified
+paths through `RustPathNames` and recognizes `println!`/`print!`/`eprintln!`/
+`eprint!` arguments, receiver-proven `std::io::stdout()`/`stderr()` and
+`Result`-unwrapped `std::fs::File::create(...)` `write_all`/`write` calls, and
+`std::fs::write` payloads as terminal outputs without treating arbitrary `Write`
+calls, memory buffers, containers or derived values as outputs. Shared flow
+checks that binding's every read and leaves sibling error results independent.
+Exact supported signatures and conservative limits are documented in
 [Serialization boundaries](serialization-boundaries.md#source-owned-instance-output-callbacks).
 
 ## Shared guarded projection analysis
@@ -123,7 +378,7 @@ binding identity, candidate evidence and consecutive-region clustering.
 supplies its predicate and construction interpretation through `ProjectionSyntax`.
 Language code cannot import the projection rule implementation; shared matching
 imports no language implementation and selects no language identity. Built-in
-composition requires this diagnostic for Python, Go, Java, JS, TS and TSX, and a
+composition requires this diagnostic for Python, Go, Java, JS, TS, TSX and Rust, and a
 new language must supply equivalent adapters and behavioral tests before claiming
 coverage. Exact syntax coverage and conservative limits are documented in
 [the guarded projection checker reference](../.agents/skills/pluvy/references/checkers/structure.guarded_projection.md).
@@ -131,8 +386,12 @@ coverage. Exact syntax coverage and conservative limits are documented in
 ## Changed-scope capability
 
 `Source.changed_lines` is `None` for a full audit and a concrete frozen set for
-changed snapshots, including deletion anchors. Built-in analyzers receive a
-`ScopeSyntax` adapter through `TypedAnalyzer.scopes`. The shared `AffectedScopes`
+changed snapshots, including deletion anchors. Built-in analyzers receive a `ScopeSyntax` adapter through `TypedAnalyzer.scopes`
+(Rust registers `RustScopes` in `languages/rust/change_scopes.py`, overriding
+`definition` and `header_end` for direct items inside `impl`/`trait`/inline `mod`
+bodies; see
+[Rust name-resolution known limits](#rust-name-resolution-known-limits)
+limit 12). The shared `AffectedScopes`
 consumer expands edits using grammar-owned definition extents and class headers,
 then filters emitted diagnostics. It never truncates the parsed snapshot or
 semantic evidence. Rules declare file-level obligations with `Finding.scope="file"`;
@@ -155,7 +414,11 @@ composition.
 `plugins/builtins.py` exposes `builtin_deletion_gate()`, symmetric with
 `builtin_registry()`. It iterates `builtin_languages()`, attaches each plugin's
 parser, and selects the matching `TestSyntax`; TypeScript and TSX reuse
-`JavaScriptTestSyntax`. The private bindings container implements
+`JavaScriptTestSyntax`, and Rust binds `RustTestSyntax`, whose candidates are
+`#[test]` (and `*::test`) functions whose file matches the shared test paths (the
+default globs cover `tests/*` and `*/tests/*`, so inline `#[cfg(test)] mod tests`
+modules under `src/` are not checked by `test.integrity` or `test.deletion` unless
+those source paths are added to `paths`). The private bindings container implements
 `BaselineParsing`. Gate bindings are fixed to the built-in language set: a custom
 `AnalyzerRegistry` passed to `main(..., analyzers=...)` does not participate in
 gate composition, so a deleted file in a language outside that set is selected

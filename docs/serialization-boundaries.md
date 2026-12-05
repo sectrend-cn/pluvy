@@ -16,8 +16,11 @@ Declare third-party import specifiers explicitly at policy level:
 }
 ```
 
-The default is an empty list. Entries match the actual import module exactly;
-import aliases retain that identity. Do not list application modules to bypass
+The default is an empty list. Entries match the actual import module exactly
+(adapters may extend a configured crate root to sub-items imported from that
+external crate in Rust, while keyword roots stay internal); import aliases
+retain that identity. Do not list
+application modules to bypass
 typing. This setting grants a directional boundary exception, not a file or
 checker exemption. Internal dictionaries and other broad carriers remain checked.
 Disabling `type.boundary` disables its diagnostics but does not alter third-party
@@ -52,11 +55,12 @@ lists `pydantic` for its externally materialized model fields. Field reads resol
 through concrete receivers, annotations, constructors, imports and known bases;
 a write, initialization or deletion alone is not a read.
 
-Usage analysis runs automatically for Python, Go, Java, JavaScript/JSX and TypeScript/TSX.
-It resolves lexical scopes, closures, literal imports and Go files in the same
+Usage analysis runs automatically for Python, Go, Java, JavaScript/JSX, TypeScript/TSX
+and Rust. It resolves lexical scopes, closures, literal imports and Go files in the same
 package. Public Python module APIs, exported Go/JS/TS functions, non-private,
-annotated or overloaded Java methods, recognized runtime entry points and
-declaration-only signatures retain their external-use contracts.
+annotated or overloaded Java methods, `pub`/`pub(crate)`, attributed, trait-impl and
+root `fn main` Rust items, recognized runtime entry points and declaration-only
+signatures retain their external-use contracts.
 Methods linked by resolved inheritance share parameter-use evidence. A read in
 any implementation makes the corresponding parameter used throughout its
 override family, including base and sibling implementations. Positional arguments
@@ -65,7 +69,8 @@ Extra arguments and parameters unread throughout the family remain findings;
 unrelated same-named methods and constructors do not gain this exemption. This
 also applies to imported bases and JS/TS `extends` clauses. Structural interface
 relationships without resolved inheritance still require review. Python
-`self`/`cls`, JS `this`, and blank `_` bindings are not unused-parameter candidates.
+`self`/`cls`, JS `this`, Go and Rust receivers, blank `_` bindings and Rust names
+prefixed with `_` are not unused-parameter candidates.
 TypeScript constructor parameters marked `public`, `protected`, `private` or
 `readonly` can declare instance properties, and `unused.parameter` accepts
 resolved reads of those properties as usage of the exact constructor parameter
@@ -85,7 +90,8 @@ always a `warning`, `test.vacuous` is a `warning` when a test's only assertions
 are snapshot matchers, and `test.deletion` reports a changed snapshot path as a
 `warning`; text labels them and JSON retains them in `findings`. A known
 non-void local or resolved imported function result discarded as a standalone
-call, Python/Go `_` assignment, or JS `void` expression produces a warning.
+call, Python/Go `_` assignment, Rust `let _ = call;`, or JS `void` expression
+produces a warning.
 Unknown external return types are not guessed. Warnings alone leave exit status 0.
 
 Result classification uses the call expression as well as the declaration.
@@ -136,21 +142,57 @@ external classpaths are not resolved at compiler level. Nested or anonymous clas
 ownership, generated members and unresolved external references retain the shared
 engine's inference limits.
 
+Rust evidence is syntax-backed rather than rustc or cargo resolution. Trait
+dispatch through generic bounds, `Deref` chains beyond `Box`/`Rc`/`Arc`/`Cow`
+annotations, cross-file `use crate::...` or `super::...` module linking,
+macro-generated code and encoder calls written inside macro invocations are not
+resolved; `macro_rules!` definition bodies are skipped completely by read
+collection (so fields or methods referenced only inside a macro definition can
+still be reported), whereas `.name`/`::name` tokens inside macro invocation
+arguments count as unresolved reads within Rust files only. Trait `impl` blocks
+do not share parameter-read evidence across implementations, and `#[derive]`
+items (including single-level `#[cfg_attr(..., derive(...))]`), `PhantomData`
+fields and non-wildcard struct patterns count as field reads. In
+`third_party_modules`, configuring an external crate root (such as `vendor_api`)
+classifies direct crate-qualified paths anywhere in the file
+(`vendor_api::Client::fetch()`, `::vendor_api::Client::fetch()`), crate-root
+aliases and explicit sub-item imports from that crate (single, grouped, nested
+or aliased; multiple crate roots do not interfere). Relative local `mod`
+imports, keyword roots (`crate`, `self`, `super`, including whole-root aliases
+such as `use crate as api;`), sibling crates (`vendor_api_ext`) and wildcard
+imports (`use vendor_api::*;`) are not classified; Python, Go, Java and the
+JavaScript family retain exact import matching. Configuring a full item path
+(`vendor_api::Client`) classifies only explicitly `use`-imported names, not
+direct paths. Local `mod` shadowing applies per directly enclosing module while
+leading `::` paths always target external crates (known limit: a leading `::`
+crate-root binding shares statement-region visibility, so inside one block under
+a local `mod vendor_api`, a relative `vendor_api::...` path in the same
+sequential statement region as `::vendor_api::...` is conservatively classified
+as external, whereas an earlier sequential region such as a preceding `let`
+initializer or another function stays exact). Listing an encoder crate itself
+(such as `serde_json`) in `third_party_modules` reports both `type.boundary` and
+`type.broad` on a consumed unemitted encoding result (returned, read later, or
+passed through `.unwrap()` even if discarded), whereas directly discarding the
+raw call result (`let _ = serde_json::to_string(&1);`, statement-position call
+or unread local, including behind `?`) reports only `type.broad`.
+
 ## Serialization and output boundaries
 
 `type.broad` reports serializer calls that erase concrete internal application
 objects into JSON text or bytes unless every observed use reaches a proven
 output destination or a permitted outbound library call. Alias resolution and
-output forwarding share the same semantic engine across all five supported
+output forwarding share the same semantic engine across all six supported
 languages. Disabling `type.boundary` does not disable serialization checks or
 alter their boundary evidence; disabling `type.broad` disables its serialization
 findings.
 
 The `third_party_modules` policy above
 applies directionally: serialized data may be passed directly to a configured
-library (including keyword arguments, inline containers and returns from
-callbacks used exclusively by that library), or held in a single-assignment
-local whose resolved reads all reach permitted library inputs or proven outputs.
+library (including keyword arguments, inline containers where the language
+forwards containers—Rust struct, tuple and array literals do not count—and
+returns from callbacks used exclusively by that library), or held in a
+single-assignment local whose resolved reads all reach permitted library inputs
+or proven outputs.
 Internal consumers, retained fields, ordinary helper returns, intermediate
 transformations, dictionary keys, reassigned carriers and encoder-to-decoder
 round trips remain findings—even when the serializer module itself is listed in
@@ -240,6 +282,87 @@ consume(body); // reported by type.broad
 - **Recognized outputs**: unshadowed `System.out` and `System.err` `print` /
   `println` (argument `0`).
 
+### Rust
+
+- **Recognized encoders and decoders**: `serde_json::to_string`, `to_string_pretty`,
+  `to_vec` and `to_value` (encoders) and `from_str`, `from_slice`, `from_value` and
+  `from_reader` (decoders), spelled via explicit `use` bindings, aliases,
+  leading `::` or crate-qualified paths (even alongside
+  `use serde_json::value::*;`). A local `mod serde_json` shadows the external
+  crate only in the directly enclosing module, whereas leading
+  `::serde_json::...` always targets the external crate across expanded `use`
+  items.
+  Each returns a `Result`, so the carrier is tracked through `?`,
+  zero-argument `.unwrap()` or single-argument `.expect(...)` (other arities
+  such as `.unwrap(1)`, `.expect()` or `.expect(a, b)` are not transparent,
+  including inside macro arguments). `.map_err(...)`, `to_writer` and
+  `impl Serialize::serialize` are not transparent or classified.
+- **Recognized outputs**: `println!`, `print!`, `eprintln!` and `eprint!`
+  arguments (including inline format captures `{name}`/`{name:?}`/`{name:spec}`
+  and explicit positional or named arguments when the first argument is a
+  literal format string—non-literal first arguments such as `concat!(...)` do
+  not parse captures; captures resolve in the value namespace to the visible
+  binding at the capture site, require single assignment with all reads reaching
+  permitted outputs, let explicit named arguments in standard format macros
+  override same-named inline placeholders with raw labels `r#name` compared as
+  `name`, accept named arguments referenced by `{}`/`{N}` with `{}` and `.*`
+  precision advancing the implicit position counter, and do not treat named
+  width/precision parameters `{v:width$}`/`{v:.decimals$}` or `}`-fill modifiers
+  as serialization captures); `std::io::stdout()`/`stderr()` (optionally
+  `.lock()`, borrowed/parenthesized or held in a single-assignment local)
+  `write_all`/`write` payload `0`; `std::io::Write::write_all`/`write` when
+  argument `0` is a proven `stdout()`/`stderr()` receiver (optionally
+  `.lock()`); `std::fs::write` payload `1`; and `std::fs::File::create(...)`
+  (after unwrapping `Result` via `?`, zero-argument `.unwrap()` or
+  single-argument `.expect(...)`, including single-assignment local handles)
+  `write_all`/`write` payload `0`. Local `mod std` shadowing applies per
+  enclosing module while `::std::io::stdout()` always targets the external
+  standard library. Memory buffers (`&mut Vec::new()`), arbitrary `Write` calls
+  without receiver proof, `OpenOptions::new()...open(...)`, `tokio::fs::*`,
+  `write!`, `dbg!` and `format!` do not establish egress.
+- **Direct-flow limits**: an encoded value is exempt only when the value itself
+  reaches a recognized output or permitted third-party input directly (or
+  through a single-assignment `let`, `?`, `.await`, zero-argument `.unwrap()`,
+  single-argument `.expect(...)`, borrows `&`/`&mut`, parentheses or `as`
+  conversions). Struct, tuple and array literals (including `(p,)` and `[p]`
+  inside macro arguments) do not prove container forwarding, and derived values
+  (`text.len()`, `text.as_bytes()`, `.map_err(...)`, range expressions `text..`,
+  slices and indexing `&text[..1]`/`text[0]`) do not exempt the carrier—use
+  `serde_json::to_vec` with `stdout().write_all(&bytes)` rather than `to_string`
+  with `write_all(text.as_bytes())`.
+- **Known limits**: declarations and references match by source spelling, so raw
+  identifiers (`r#p`) do not match `p` (except format labels `r#name = ...`); a
+  block-local `struct`/`enum`/`trait`/`union`/`mod` still shadows an outer
+  encoded binding for format captures; inline format captures inside a closure
+  are not attributed to an outer encoded binding; format/print macros are
+  matched solely by final path segment without modeling local `macro_rules!`
+  shadowing, macro path imports or local `mod std` shadowing of `std::println!`;
+  and value alias chains exceeding the 64-step path-spelling budget yield no
+  resolved path spelling.
+
+```rust
+use std::fs::File;
+use std::io::{self, Write};
+
+fn emit(event: &Event) -> io::Result<()> {
+    let printed = serde_json::to_string(event)?;
+    println!("{printed}");                                      // permitted terminal output
+
+    let streamed = serde_json::to_vec(event)?;
+    io::stdout().write_all(&streamed)?;                         // permitted standard-stream output
+
+    let saved = serde_json::to_vec(event)?;
+    File::create("event.json")?.write_all(&saved)?;             // permitted file output
+
+    let wrapped = serde_json::to_string(event)?;
+    let _envelope = Envelope { body: wrapped };                 // reported by type.broad
+
+    let text = serde_json::to_string(event)?;
+    io::stdout().write_all(text.as_bytes())?;                   // reported by type.broad
+    Ok(())
+}
+```
+
 Across all languages, conditional result branches (`cond ? encode(x) : text`)
 retain all-consumer flow, while using an encoded value as a condition or passing
 it across functions without configured contracts remains a finding.
@@ -295,12 +418,20 @@ match). Names are exact and case-sensitive; blank strings, whitespace, general
 wildcards (such as `orjson.*`), non-integer indexes and unknown fields fail
 configuration validation even when `type.broad` is disabled.
 
-This configuration applies uniformly across Python, Go, Java, JavaScript, JSX,
-TypeScript and TSX. Exact qualified API names do not resolve arbitrary instance
-methods, computed members or dynamic imports without import evidence. Decoder
-rejection always takes precedence over both `outputs` declarations and
-`third_party_modules` input exemptions, and encoding settings never exempt
-broad annotations (`Any`, `any`), casts or unconverted library return values.
+This configuration applies uniformly across Python, Go, Java, Rust, JavaScript,
+JSX, TypeScript and TSX. Exact qualified API names do not resolve arbitrary instance
+methods, computed members or dynamic imports without import evidence; Rust macro outputs are matched by their path with zero-based top-level
+comma-separated `arguments` (ignoring commas inside nested or commented
+turbofish generics), skipping a leading string literal when it is a format
+string (always for built-in print macros, and for other configured macros only
+when that leading string contains `{`—so `vendor::publish!("{}", payload)` places
+`payload` at `0` while `vendor::publish!("tag", payload)` places `payload` at
+`1`), provided the configured slot receives the encoded value directly rather
+than a derived expression such as `payload.len()`, `&payload[..1]` or
+`payload[0]`. Decoder rejection always takes precedence over both `outputs`
+declarations and `third_party_modules` input exemptions, and encoding settings
+never exempt broad annotations (`Any`, `any`), casts or unconverted library
+return values.
 
 ### Source-owned instance output callbacks
 
@@ -367,3 +498,6 @@ Per-language receiver rules:
   into `accept`). Lambdas preserve the enclosing `this`; static contexts,
   anonymous classes, overloads and implicit `out(...)` calls without `this.` are
   not approved.
+- **Rust**: no instance outputs are recognized; method calls on `self` or any
+  receiver never establish egress by member name alone. Use explicit `outputs`
+  entries for approved APIs.

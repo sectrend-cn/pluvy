@@ -23,6 +23,8 @@ class SemanticIndex:
         self.peer_symbols: dict[str, Symbol] = {}
         self.unresolved_reads: set[str] = set()
         self.attached_members: dict[int, Symbol] = {}
+        self._binding_scopes: dict[int, int] = {}
+        self._regions: dict[int, int] = {}
         self._declare(context.root, 0)
         self._imports()
         self._receivers()
@@ -55,12 +57,13 @@ class SemanticIndex:
         """Report whether this index's snapshot owns the symbol's declaration."""
         return self._same_tree(symbol.node)
 
-    def lookup(self, name: str, scope: int) -> Symbol | None:
+    def lookup(self, name: str, scope: int, value: bool = False) -> Symbol | None:
+        """Locate a name from a scope, skipping names that bind no value when asked."""
         current: int | None = scope
         while current is not None:
             frame = self.scopes[current]
             symbol = frame.symbols.get(name) or frame.static_symbols.get(name)
-            if symbol is not None:
+            if symbol is not None and not (value and not symbol.binds_value):
                 return symbol
             current = frame.parent
         return self.peer_symbols.get(name)
@@ -79,7 +82,9 @@ class SemanticIndex:
 
     def _resolved_reference(self, node: Node) -> Symbol | None:
         """Follow local declarations and import aliases inside one snapshot."""
-        symbol = self.lookup(self.text(node), self.locations.get(node.id, 0))
+        symbol = self.lookup(
+            self.text(node), self.locations.get(node.id, 0), not self.in_annotation(node)
+        )
         seen: set[int] = set()
         while symbol is not None and symbol.target is not None and symbol.node.id not in seen:
             seen.add(symbol.node.id)
@@ -96,17 +101,66 @@ class SemanticIndex:
         return symbol
 
     def _declare(self, node: Node, scope: int) -> None:
+        """Declare one node's subtree and record the region its later siblings inherit."""
+        scope = self._binding_scopes.get(node.id, scope)
         self.locations[node.id] = scope
-        if self.syntax.class_name(node) is not None:
-            scope = self._class(node, scope)
-        elif self.syntax.function(node):
-            scope = self._function(node, scope)
-        elif self.syntax.block_scope(node):
-            self.scopes.append(Scope(node, scope))
-            scope = len(self.scopes) - 1
+        own = self._owned_scope(node, scope)
+        if own != scope:
+            self._link_exterior(node, scope)
+        region = self._binding_region(node, own)
+        current = own
         for child in node.named_children:
-            self._declare(child, scope)
-        self._fields(node, scope)
+            self._declare(child, own if self.syntax.hoisted(child) else current)
+            if self.syntax.sequential_scope(child):
+                current = self._regions[child.id]
+        self._fields(node, own)
+        self._regions[node.id] = self._following_region(own, scope, region, current)
+
+    def _following_region(self, own: int, scope: int, region: int, current: int) -> int:
+        """Choose the region a declared node hands to its later siblings."""
+        if own != scope:
+            return scope
+        return region if region != own else current
+
+    def _owned_scope(self, node: Node, scope: int) -> int:
+        """Open the class, function or block scope a node owns, if it owns one."""
+        if self.syntax.class_name(node) is not None:
+            return self._class(node, scope)
+        if self.syntax.function(node):
+            return self._function(node, scope)
+        if not self.syntax.block_scope(node):
+            return scope
+        self.scopes.append(Scope(node, scope))
+        return len(self.scopes) - 1
+
+    def _link_exterior(self, node: Node, scope: int) -> None:
+        """Evaluate the values a scope owns before its own bindings exist."""
+        for exterior in self.syntax.scope_exterior(node):
+            self._binding_scopes[exterior.id] = scope
+
+    def _binding_region(self, node: Node, scope: int) -> int:
+        """Open the region a sequential node's own bindings govern."""
+        if not self.syntax.sequential_scope(node):
+            return scope
+        return self._following(node, scope)
+
+    def _following(self, statement: Node, scope: int) -> int:
+        """Open the region a sequential binding statement's own names govern."""
+        target, _ = self.syntax.assignment(statement)
+        names = self._leaves(target) if target is not None else ()
+        if not names:
+            return scope
+        self.scopes.append(Scope(statement, scope))
+        region = len(self.scopes) - 1
+        for name in names:
+            self._binding_scopes[name.id] = region
+        return region
+
+    def _leaves(self, target: Node) -> tuple[Node, ...]:
+        targets = self.syntax.assignment_targets(target)
+        if targets == (target,):
+            return targets
+        return tuple(leaf for child in targets for leaf in self._leaves(child))
 
     def _fields(self, node: Node, scope: int) -> None:
         for name in self.syntax.field_names(node):
@@ -128,11 +182,15 @@ class SemanticIndex:
     def _function(self, node: Node, scope: int) -> int:
         name = self.syntax.function_name(node)
         if name is not None:
-            symbol = self._bind(name, "function", scope, self.syntax.static_member(node))
+            named = self._binding_scopes.get(name.id, scope)
+            symbol = self._bind(name, "function", named, self.syntax.static_member(node))
+            symbol.binds_value = self.syntax.binds_value(node)
             symbol.value = node
-            symbol.annotation = self.syntax.result_annotation(node)
-            symbol.annotation_text = (
-                self.text(symbol.annotation) if symbol.annotation is not None else ""
+            declared = self.syntax.result_annotation(node)
+            symbol.annotation = declared
+            symbol.annotation_text = self.text(declared) if declared is not None else ""
+            symbol.result_type = (
+                self.syntax.result_type(node, declared) if declared is not None else None
             )
             symbol.exported = self.syntax.exported(node, symbol.name, self.context)
             self.functions[node.id] = symbol
@@ -148,7 +206,6 @@ class SemanticIndex:
         return own
 
     def _imports(self) -> None:
-        configured = self.context.policy.third_party_modules
         for entry in self.syntax.imports(self.context):
             scope = self.locations.get(entry.node.id, 0)
             existing = self.scopes[scope].symbols.get(entry.name)
@@ -158,7 +215,8 @@ class SemanticIndex:
             self.scopes[scope].symbols.pop(symbol.name)
             symbol.name = entry.name
             symbol.kind = "import"
-            symbol.library = entry.module in configured
+            symbol.binds_value = self.syntax.binds_value(entry.node)
+            symbol.library = self.syntax.configured_import(entry, self.context)
             self.scopes[scope].symbols[symbol.name] = symbol
 
     def _receivers(self) -> None:
@@ -178,8 +236,9 @@ class SemanticIndex:
     def _refresh_symbol_type(self, symbol: Symbol) -> None:
         """Evaluate a symbol's annotation in the snapshot that declares it."""
         owner = self.owner_index(symbol.node)
-        symbol.type_name = symbol.type_name or owner._declared_type(symbol.annotation)
-        symbol.class_scope = symbol.class_scope or owner._annotation_scope(symbol.annotation)
+        evidence = symbol.type_evidence()
+        symbol.type_name = symbol.type_name or owner._declared_type(evidence)
+        symbol.class_scope = symbol.class_scope or owner._annotation_scope(evidence)
 
     def _implicit_receiver(self, scope_id: int, scope: Scope) -> None:
         parent = self.scopes[scope.parent] if scope.parent is not None else None
@@ -253,10 +312,9 @@ class SemanticIndex:
             if symbol.kind != "function":
                 symbol.value = value
                 symbol.annotation = annotation or symbol.annotation
-            symbol.type_name = self._declared_type(symbol.annotation) or self._value_type(value)
-            symbol.class_scope = self._annotation_scope(symbol.annotation) or self.value_scope(
-                value
-            )
+            evidence = symbol.type_evidence()
+            symbol.type_name = self._declared_type(evidence) or self._value_type(value)
+            symbol.class_scope = self._annotation_scope(evidence) or self.value_scope(value)
             self._kept_element_conflict(symbol, value)
 
     def _element_write(self, symbol: Symbol, value: Node | None) -> None:

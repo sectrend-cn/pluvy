@@ -2,7 +2,7 @@
 
 import posixpath
 from abc import ABC, abstractmethod
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Self
 
 if TYPE_CHECKING:
     from pluvy.semantics.index import SemanticIndex
@@ -70,6 +70,18 @@ class SemanticNodes(ABC):
             and not self.function(node.parent)
         )
 
+    def sequential_scope(self, node: Node) -> bool:
+        """Bindings stay visible to the whole enclosing scope by default."""
+        return False
+
+    def scope_exterior(self, node: Node) -> tuple[Node, ...]:
+        """A scope's descendants are evaluated inside that scope by default."""
+        return ()
+
+    def hoisted(self, node: Node) -> bool:
+        """Without sequential scopes every declaration already binds in its owner."""
+        return False
+
     def field_names(self, node: Node) -> tuple[Node, ...]:
         if node.type not in self.fields:
             return ()
@@ -90,6 +102,10 @@ class SemanticNodes(ABC):
 
     def result_annotation(self, node: Node) -> Node | None:
         return field(node, "return_type") or field(node, "result")
+
+    def result_type(self, node: Node, declared: Node) -> Node | None:
+        """A declared result is its own type evidence by default."""
+        return declared
 
     def parameter_annotation(self, node: Node, stop: Node) -> Node | None:
         current: Node | None = node
@@ -232,6 +248,10 @@ class SemanticNodes(ABC):
     def shared_member_namespace(self) -> bool:
         """Static and instance methods occupy separate namespaces by default."""
         return False
+
+    def binds_value(self, node: Node) -> bool:
+        """Every declared name answers bare value references by default."""
+        return True
 
     def abstract_base(self, name: str) -> bool:
         return name in self.abstract_names
@@ -487,3 +507,15 @@ class SemanticNodes(ABC):
             module = posixpath.normpath(posixpath.join(directory, module))
             module = posixpath.splitext(module)[0]
         return module
+
+    def configured_import(self, entry: ImportedName, context: TreeContext) -> bool:
+        """Configured third-party specifiers match an import's module exactly."""
+        return entry.module in context.policy.third_party_modules
+
+    def interop_group(self) -> str:
+        """Name the languages whose snapshots may import and read each other."""
+        return ""
+
+    def for_session(self) -> Self:
+        """Stateless grammar interpretation is shared by every analysis session."""
+        return self

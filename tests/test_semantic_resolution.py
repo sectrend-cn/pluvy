@@ -74,7 +74,9 @@ def test_project_preparation_preserves_cross_file_reads_and_unique_bases() -> No
     project.prepare()
     first = project.evidence()
     assert project.evidence() == first
-    findings = UsageRule().evaluate(child, first.unresolved, first.contract_reads)
+    findings = UsageRule().evaluate(
+        child, first.uncertain(child.syntax.interop_group()), first.contract_reads
+    )
     assert not any(finding.rule == "unused.parameter" for finding in findings)
     assert tuple((tuple(symbol.reads), tuple(symbol.writes)) for symbol in declarations) == before
 
@@ -82,7 +84,7 @@ def test_project_preparation_preserves_cross_file_reads_and_unique_bases() -> No
 def test_project_rejects_evaluation_without_preparation() -> None:
     project = ProjectUsage((_index("value = 1\n"),))
     with pytest.raises(AnalysisError, match="must be prepared"):
-        assert project.evidence().unresolved == frozenset()
+        assert project.evidence().unresolved == {}
 
 
 def test_semantic_and_type_rule_order_reuses_prepared_boundary_evidence() -> None:

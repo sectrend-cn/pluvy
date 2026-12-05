@@ -2,7 +2,7 @@
 
 Every supported language accepts a standalone line comment on the physical line
 immediately before a finding, using that language's line-comment marker (`#` for
-Python; `//` for Go, Java, JavaScript, JSX, TypeScript, and TSX):
+Python; `//` for Go, Java, Rust, JavaScript, JSX, TypeScript, and TSX):
 
 ```ts
 // pluvy: ignore-next-line type.broad -- Serialized test input.
@@ -27,6 +27,11 @@ type Payload any
 void handle(Object value) { consume(value); }
 ```
 
+```rust
+// pluvy: ignore-next-line type.broad -- Erased audit payload.
+fn erase(value: Box<dyn Any>) { consume(value); }
+```
+
 ## Approval requirements
 
 Use a next-line directive only after obtaining explicit human approval for that
@@ -44,6 +49,10 @@ supported languages and report `type.suppression`:
   `@SuppressWarnings`, and `@SuppressFBWarnings` (keep those markers out of the
   reason text in Java files as well, since Java's comment check matches them
   independently).
+- **Rust additionally**: every `#[allow(...)]` and `#[expect(...)]` attribute,
+  including `#![allow(...)]` crate-root forms and `#[cfg_attr(..., allow(...))]` /
+  `#[cfg_attr(..., expect(...))]` attributes, whatever lint they name; fix the
+  code instead of silencing rustc or clippy.
 
 ## Selector and placement rules
 
@@ -53,8 +62,9 @@ supported languages and report `type.suppression`:
   run-level `test.deletion` diagnostic are rejected as `type.suppression`.
 - **Standalone physical line**: Place the directive on its own line immediately
   above the line where the finding starts. Trailing end-of-line comments, block
-  comments (`/* ... */`), file-wide directives, missing reasons, and blank or
-  comment lines between the directive and its target report `type.suppression`.
+  comments (`/* ... */` in Go, Java, Rust, and the JavaScript family), file-wide
+  directives, missing reasons, and blank or comment lines between the directive
+  and its target report `type.suppression` and do not suppress any finding.
 - **Exact target coverage**: Every finding on that immediately following line
   matching the named diagnostic ID is omitted; all other rules and lines remain
   active. For example, suppressing `type.broad` on a mixed line covers both

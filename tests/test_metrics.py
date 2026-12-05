@@ -1,5 +1,7 @@
 """Regression cases for honest cross-language measurement at policy boundaries."""
 
+import re
+
 import pytest
 
 from pluvy.engine import check
@@ -63,3 +65,141 @@ def test_short_circuit_conditions_count_toward_complexity() -> None:
     policy = Policy(checkers=Checkers(function_size=FunctionSizeOptions(complexity=2)))
     findings = check(Source("app.js", content, Language.JAVASCRIPT), policy)
     assert any(item.rule == "size.complexity" for item in findings)
+
+
+def _line_count(language: Language, path: str, content: str, position: tuple[int, int]) -> int:
+    """Read one function's measured line count from its own size.lines diagnostic."""
+    policy = Policy(checkers=Checkers(function_size=FunctionSizeOptions(lines=1)))
+    findings = [
+        finding
+        for finding in check(Source(path, content.encode(), language), policy)
+        if finding.rule == "size.lines" and (finding.line, finding.column) == position
+    ]
+    assert len(findings) == 1
+    match = re.search(r"is (\d+);", findings[0].message)
+    assert match is not None
+    return int(match.group(1))
+
+
+_PYTHON_LINES = (
+    "# leading comment\n"
+    "def outer() -> int:\n"
+    '    """Documented contract."""\n'
+    "\n"
+    '    text = """first\n'
+    'second"""\n'
+    "\n"
+    "    def inner() -> int:\n"
+    "        return 1\n"
+    "\n"
+    "    return inner() + len(text)\n"
+    "\n"
+    "\n"
+    "# trailing comment\n"
+)
+
+_GO_LINES = (
+    "// leading comment\n"
+    "package demo\n"
+    "\n"
+    "func outer() int {\n"
+    "\ttext := `first\n"
+    "second`\n"
+    "\n"
+    "\tinner := func() int {\n"
+    "\t\treturn 1\n"
+    "\t}\n"
+    "\n"
+    "\treturn inner() + len(text)\n"
+    "}\n"
+    "\n"
+    "// trailing comment\n"
+)
+
+_JAVA_LINES = (
+    "public class Demo {\n"
+    "    // leading comment\n"
+    "    int outer() {\n"
+    '        String text = """\n'
+    "                first\n"
+    '                second""";\n'
+    "\n"
+    "        java.util.function.IntSupplier inner = () -> 1;\n"
+    "\n"
+    "        return inner.getAsInt() + text.length();\n"
+    "    }\n"
+    "    // trailing comment\n"
+    "}\n"
+)
+
+_JAVASCRIPT_LINES = (
+    "// leading comment\n"
+    "function outer() {\n"
+    "  const text = `first\n"
+    "second`;\n"
+    "\n"
+    "  const inner = () => 1;\n"
+    "\n"
+    "  return inner() + text.length;\n"
+    "}\n"
+    "\n"
+    "// trailing comment\n"
+)
+
+_TYPESCRIPT_LINES = (
+    "// leading comment\n"
+    "function outer(): number {\n"
+    "  const text: string = `first\n"
+    "second`;\n"
+    "\n"
+    "  const inner = (): number => 1;\n"
+    "\n"
+    "  return inner() + text.length;\n"
+    "}\n"
+    "\n"
+    "// trailing comment\n"
+)
+
+_RUST_LINES = (
+    "// leading comment\n"
+    "fn outer() -> usize {\n"
+    '    let text = r#"first\n'
+    'second"#;\n'
+    "\n"
+    "    let inner = || 1;\n"
+    "\n"
+    "    inner() + text.len()\n"
+    "}\n"
+    "\n"
+    "// trailing comment\n"
+)
+
+
+def test_python_line_span_counts_only_token_lines() -> None:
+    assert _line_count(Language.PYTHON, "app.py", _PYTHON_LINES, (2, 1)) == 6
+    assert _line_count(Language.PYTHON, "app.py", _PYTHON_LINES, (8, 5)) == 2
+
+
+def test_go_line_span_counts_only_token_lines() -> None:
+    assert _line_count(Language.GO, "app.go", _GO_LINES, (4, 1)) == 8
+    assert _line_count(Language.GO, "app.go", _GO_LINES, (8, 11)) == 3
+
+
+def test_java_line_span_counts_only_token_lines() -> None:
+    assert _line_count(Language.JAVA, "app.java", _JAVA_LINES, (3, 5)) == 7
+
+
+def test_javascript_line_span_counts_only_token_lines() -> None:
+    assert _line_count(Language.JAVASCRIPT, "app.js", _JAVASCRIPT_LINES, (2, 1)) == 6
+
+
+def test_typescript_line_span_counts_only_token_lines() -> None:
+    assert _line_count(Language.TYPESCRIPT, "app.ts", _TYPESCRIPT_LINES, (2, 1)) == 6
+
+
+def test_rust_line_span_counts_only_token_lines() -> None:
+    assert _line_count(Language.RUST, "app.rs", _RUST_LINES, (2, 1)) == 6
+
+
+def test_tsx_line_span_counts_only_token_lines() -> None:
+    assert _line_count(Language.TSX, "app.tsx", _TYPESCRIPT_LINES, (2, 1)) == 6

@@ -133,7 +133,7 @@ STALE_SUPPRESSION_WORDING = (
     "JavaScript family only",
     "仅 JavaScript 家族",
 )
-SUPPRESSION_LANGUAGES = ("Python", "Go", "Java", "JavaScript")
+SUPPRESSION_LANGUAGES = ("Python", "Go", "Java", "Rust", "JavaScript")
 
 
 def _documented_commands(text: str) -> list[str]:

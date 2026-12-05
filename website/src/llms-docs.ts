@@ -92,7 +92,7 @@ export async function buildLlmsIndex(site: URL | undefined): Promise<string> {
   return [
     '# Pluvy',
     '',
-    '> Pluvy is a read-only, parser-backed engineering policy gate for Python, Go, Java, JavaScript/JSX, and TypeScript/TSX. It checks code written by people and coding agents against a repository\'s committed `.pluvy/pluvy.json` policy and fails the check when a change erases type contracts, suppresses diagnostics, swallows errors, weakens or deletes tests, or crosses declared architecture boundaries.',
+    '> Pluvy is a read-only, parser-backed engineering policy gate for Python, Go, Java, JavaScript/JSX, TypeScript/TSX, and Rust. It checks code written by people and coding agents against a repository\'s committed `.pluvy/pluvy.json` policy and fails the check when a change erases type contracts, suppresses diagnostics, swallows errors, weakens or deletes tests, or crosses declared architecture boundaries.',
     '',
     'Key CLI facts:',
     '- Modes (mutually exclusive): `pluvy --all`, `pluvy --base <commit>`, `pluvy --staged`',

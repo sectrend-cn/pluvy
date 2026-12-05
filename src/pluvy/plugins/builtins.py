@@ -5,6 +5,7 @@ from functools import lru_cache
 
 from pluvy.analysis.analyzer import TypedAnalyzer
 from pluvy.analysis.contracts import RuleBundle
+from pluvy.analysis.scopes import ScopeSyntax
 from pluvy.architecture.design import ObjectDesignRule
 from pluvy.architecture.design_contracts import DesignSyntax
 from pluvy.architecture.imports import (
@@ -49,6 +50,14 @@ from pluvy.languages.python.projection import PythonProjection
 from pluvy.languages.python.rules import PythonTypeRule
 from pluvy.languages.python.syntax import PythonImports, PythonMetrics, PythonSuppressions
 from pluvy.languages.python.test_syntax import PythonTestSyntax
+from pluvy.languages.rust import RustLanguage
+from pluvy.languages.rust.change_scopes import RustScopes
+from pluvy.languages.rust.encoding import RustEncodingSyntax
+from pluvy.languages.rust.projection import RustProjection
+from pluvy.languages.rust.rules import RustSuppressions, RustTypeRule
+from pluvy.languages.rust.semantic_syntax import RustSemanticSyntax
+from pluvy.languages.rust.syntax import RustDesignSyntax, RustImports, RustMetrics
+from pluvy.languages.rust.test_syntax import RustTestSyntax
 from pluvy.languages.semantic_syntax import (
     GoSemanticSyntax,
     JavaScriptSemanticSyntax,
@@ -119,6 +128,7 @@ class _Capabilities:
     design: DesignSyntax
     projection: ProjectionSyntax
     testing: TestSyntax
+    scopes: ScopeSyntax | None = None
 
 
 @lru_cache(maxsize=1)
@@ -131,6 +141,7 @@ def builtin_languages() -> tuple[LanguagePlugin, ...]:
         TypeScriptLanguage(),
         TsxLanguage(),
         JavaLanguage(),
+        RustLanguage(),
     )
 
 
@@ -153,6 +164,7 @@ def builtin_deletion_gate() -> TestDeletionGate:
         Language.TYPESCRIPT: JavaScriptTestSyntax(),
         Language.TSX: JavaScriptTestSyntax(),
         Language.JAVA: JavaTestSyntax(),
+        Language.RUST: RustTestSyntax(),
     }
     bindings: dict[Language, TestBinding] = {}
     for plugin in builtin_languages():
@@ -192,7 +204,7 @@ def _compose(
         bundles,
         AnalysisProfile((*_BASE_RULES, *required)),
         syntax.semantics,
-        scopes=GrammarScopes(syntax.semantics),
+        scopes=syntax.scopes if syntax.scopes is not None else GrammarScopes(syntax.semantics),
         directives=directives,
     )
 
@@ -272,6 +284,26 @@ def _java_analyzer(plugin: LanguagePlugin) -> TypedAnalyzer:
     )
 
 
+def _rust_analyzer(plugin: LanguagePlugin) -> TypedAnalyzer:
+    semantics = RustSemanticSyntax()
+    syntax = _Capabilities(
+        RustMetrics(),
+        RustImports(),
+        LiteralImportResolver(),
+        semantics,
+        RustDesignSyntax(),
+        RustProjection(),
+        RustTestSyntax(),
+        RustScopes(semantics),
+    )
+    directives = comments.DirectiveSyntax(frozenset({"line_comment", "block_comment"}), "//")
+    rules = (
+        RustTypeRule(EncodingRule(RustEncodingSyntax())),
+        SuppressionRule(RustSuppressions(), directives=directives),
+    )
+    return _compose(plugin, syntax, rules, (BROAD_TYPE.name, ASSERTION.name), directives)
+
+
 def _javascript_analyzer(plugin: LanguagePlugin) -> TypedAnalyzer:
     syntax = _Capabilities(
         JavaScriptMetrics(),
@@ -319,7 +351,7 @@ def _typescript_analyzer(plugin: LanguagePlugin) -> TypedAnalyzer:
 
 def builtin_analyzers() -> tuple[TypedAnalyzer, ...]:
     """Bind grammar capabilities to independent shared and exceptional rule policies."""
-    python, go, javascript, typescript, tsx, java = builtin_languages()
+    python, go, javascript, typescript, tsx, java, rust = builtin_languages()
     return (
         _python_analyzer(python),
         _go_analyzer(go),
@@ -327,6 +359,7 @@ def builtin_analyzers() -> tuple[TypedAnalyzer, ...]:
         _typescript_analyzer(typescript),
         _typescript_analyzer(tsx),
         _java_analyzer(java),
+        _rust_analyzer(rust),
     )
 
 

@@ -85,7 +85,7 @@ suppression comment instead, using the language's own line-comment marker:
 value: object = read_payload()
 ```
 
-The same directive form with `//` covers Go, Java and the JavaScript family.
+The same directive form with `//` covers Go, Java, Rust and the JavaScript family.
 The directive is a standalone comment on the physical line immediately before
 the finding, naming one exact diagnostic ID and followed by `-- ` and a
 nonblank reason.

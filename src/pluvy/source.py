@@ -15,6 +15,7 @@ class Language:
     JAVASCRIPT: ClassVar["Language"]
     TYPESCRIPT: ClassVar["Language"]
     TSX: ClassVar["Language"]
+    RUST: ClassVar["Language"]
 
     def __post_init__(self) -> None:
         if not self.value or not self.value.isidentifier():
@@ -30,6 +31,7 @@ Language.JAVA = Language("java")
 Language.JAVASCRIPT = Language("javascript")
 Language.TYPESCRIPT = Language("typescript")
 Language.TSX = Language("tsx")
+Language.RUST = Language("rust")
 
 
 @dataclass(frozen=True)

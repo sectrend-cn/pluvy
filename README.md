@@ -5,7 +5,7 @@
 [![License](https://img.shields.io/pypi/l/pluvy)](LICENSE)
 
 **An engineering policy gate for code written by people and coding agents.**
-Pluvy parses Python, Go, Java, JavaScript/JSX and TypeScript/TSX with
+Pluvy parses Python, Go, Java, JavaScript/JSX, TypeScript/TSX and Rust with
 tree-sitter and fails the build when a change erases type contracts, swallows
 errors, weakens or deletes tests, or crosses the architecture boundaries your
 repository declares.
@@ -24,7 +24,7 @@ Architecture all: 2 files; 3 findings.
 
 ## Why Pluvy
 
-- **One policy, five languages.** A single committed `.pluvy/pluvy.json`
+- **One policy, six languages.** A single committed `.pluvy/pluvy.json`
   drives the same checkers across every supported language.
 - **Architecture as data.** Declare owners, placements and forbidden import
   directions; the gate enforces them on every change.

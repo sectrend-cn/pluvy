@@ -71,7 +71,7 @@ only default options.
 | `unused.field` | None | Fields without reads, including write-only fields |
 | `unused.return` | None | Non-failing warnings for discarded known return values |
 | `type.assertion` | None | Unchecked type assertions and casts |
-| `type.suppression` | None | Shared foreign suppression directives in every supported language, `NOSONAR`/`CHECKSTYLE:OFF`/`noinspection` only in Java, plus malformed or unused [next-line exceptions](comment-suppressions.md) |
+| `type.suppression` | None | Shared foreign suppression directives in every supported language, `NOSONAR`/`CHECKSTYLE:OFF`/`noinspection` only in Java, `#[allow]`/`#[expect]` (and `cfg_attr` applying them) only in Rust, plus malformed or unused [next-line exceptions](comment-suppressions.md) |
 | `imports.wildcard` | None | Python wildcard imports |
 | `architecture.owner` | `owners: []` | Exactly one responsibility owner when owners are configured |
 | `architecture.structure` | `placements: []` | Selected source paths must match their configured owning locations |
@@ -124,9 +124,9 @@ this JSON are rejected.
 
 ## Language coverage
 
-Six built-in analyzers cover five languages (including JSX and TSX syntax): Python (`.py`, `.pyi`), Go
+Seven built-in analyzers cover six languages (including JSX and TSX syntax): Python (`.py`, `.pyi`), Go
 (`.go`), Java (`.java`), JavaScript and JSX (`.js`, `.jsx`, `.mjs`, `.cjs`),
-TypeScript (`.ts`, `.mts`, `.cts`) and TSX (`.tsx`). Every checker is enabled by
+TypeScript (`.ts`, `.mts`, `.cts`), TSX (`.tsx`) and Rust (`.rs`). Every checker is enabled by
 default for each selected file. `enabled: false` disables that checker for every
 selected file: there is no `enabled` option scoped to one language or one file,
 and `include` / `exclude` drop files from all checkers at once, except that
@@ -139,7 +139,8 @@ exactly one owner. Both are described in [Options by checker](#options-by-checke
 Coverage differences therefore come only from the diagnostics an analyzer registers.
 
 Java analysis uses the locked `tree-sitter-java` grammar and needs no JDK or build
-step.
+step; Rust analysis uses the locked `tree-sitter-rust` grammar and needs no cargo or
+rustc.
 
 Every analyzer registers the same base set of 19 diagnostic IDs:
 
@@ -168,11 +169,13 @@ The remaining nine diagnostic IDs are registered per language:
 | Java | `type.assertion`, `type.broad`, `flow.swallow` |
 | JavaScript and JSX | `type.broad`, `flow.swallow`, `flow.fallback` |
 | TypeScript and TSX | `type.assertion`, `type.broad`, `type.nullable`, `type.union`, `flow.swallow`, `flow.fallback` |
+| Rust | `type.assertion`, `type.broad` |
 
 A registered diagnostic can only report for the analyzer that registered it:
 `type.annotation`, `type.signature` and `imports.wildcard` appear in Python files
-only, and `type.assertion` covers Python, Java, TypeScript and TSX but not Go or
-JavaScript.
+only, and `type.assertion` covers Python, Java, TypeScript, TSX and Rust but not Go
+or JavaScript. Rust has no exception handlers, so it registers neither `flow.swallow`
+nor `flow.fallback`.
 
 `type.broad` recognizes different markers in each language, in addition to the
 JSON encoding forms described in
@@ -185,6 +188,7 @@ JSON encoding forms described in
 | Java | `java.lang.Object`, unbounded wildcards and recognized raw collections, plus recognized Gson/Jackson results |
 | JavaScript and JSX | `JSON.stringify` results only; JavaScript has no type annotations to check |
 | TypeScript and TSX | `any`, `unknown`, `object` and empty object types, plus `JSON.stringify` results |
+| Rust | `dyn Any` (including `std::any::Any`/`core::any::Any`/`alloc::any::Any`) and `serde_json::Value` paths (including variant paths), plus recognized `serde_json` `to_string`/`to_string_pretty`/`to_vec`/`to_value` results |
 
 Python broad annotation markers such as `Any` or `object` are reported by
 `type.annotation`, and a `typing.Any` reference additionally triggers

@@ -1,0 +1,2902 @@
+"""Rust lexical scoping regressions checked through the public analysis seam."""
+
+from pathlib import Path
+
+import pytest
+
+from pluvy.analysis.session import AnalysisSession, SemanticBinding
+from pluvy.cli import main
+from pluvy.diagnostics import Finding, Report
+from pluvy.engine import check
+from pluvy.languages.rust.plugin import RustLanguage
+from pluvy.languages.rust.semantic_syntax import RustSemanticSyntax
+from pluvy.policy.models import Checkers, FunctionSizeOptions, Policy
+from pluvy.semantics.index import SemanticIndex
+from pluvy.semantics.model import Symbol
+from pluvy.source import Language, Source
+
+Diagnostic = tuple[str, int, int]
+_PARSER = RustLanguage().parser
+
+_ENCODER = "let p = serde_json::to_string(&1).unwrap();"
+_SERIALIZER_RESULT = "let p = serde_json::to_string(&1);"
+
+
+def _findings(source: str, policy: Policy | None = None) -> tuple[Finding, ...]:
+    """Run the public seam on a fixture the grammar must parse without recovery."""
+    snapshot = Source("Example.rs", source.encode(), Language.RUST)
+    assert not _PARSER.tree(snapshot).root_node.has_error, source
+    return check(snapshot, policy or Policy())
+
+
+def _diagnostics(source: str) -> list[Diagnostic]:
+    findings = _findings(source)
+    return sorted((finding.rule, finding.line, finding.column) for finding in findings)
+
+
+def _rust_index(source: str) -> SemanticIndex:
+    """Build the concrete semantic index the public analysis seam resolves through."""
+    snapshot = Source("Example.rs", source.encode(), Language.RUST)
+    binding = SemanticBinding(_PARSER, RustSemanticSyntax())
+    session = AnalysisSession(Policy())
+    session.prepare((snapshot,), {Language.RUST: binding})
+    return session.context(snapshot, _PARSER).require_index()
+
+
+@pytest.mark.parametrize(
+    "branch",
+    [
+        'else { let _ = format!("{p}"); }',
+        'else if let Some(p) = None::<i32> { let _ = p; } else { let _ = format!("{p}"); }',
+        'else if let Some(q) = None::<i32> { let _ = q; } else { let _ = format!("{p}"); }',
+    ],
+)
+def test_else_branches_see_the_binding_declared_around_the_guard(branch: str) -> None:
+    """A let condition binds inside the guarded branches only, never in the else branch."""
+    source = (
+        "pub fn run() {\n"
+        f"    {_ENCODER}\n"
+        f"    if let Some(p) = None::<i32> {{ let _ = p; }} {branch}\n"
+        '    println!("{}", p);\n'
+        "}\n"
+    )
+    assert _diagnostics(source) == [("type.broad", 2, 13)]
+
+
+def test_guarded_branch_binding_shadows_the_alias_of_the_else_call() -> None:
+    """The then branch calls its pattern binding while the else branch reaches the alias."""
+    source = (
+        "fn h() -> i32 { 1 }\n"
+        "use crate::h as k;\n"
+        "pub fn go() {\n"
+        "    if let Some(k) = None::<fn()> {\n"
+        "        k();\n"
+        "    } else {\n"
+        "        k();\n"
+        "    }\n"
+        "}\n"
+    )
+    assert _diagnostics(source) == [("unused.return", 7, 9)]
+
+
+def test_guarded_branch_capture_is_not_the_binding_around_the_guard() -> None:
+    """A capture inside the then branch belongs to the pattern, so the outer value stays clean."""
+    source = (
+        "pub fn run() {\n"
+        f"    {_ENCODER}\n"
+        "    if let Some(p) = None::<i32> {\n"
+        '        let _ = format!("{p}");\n'
+        "    }\n"
+        '    println!("{}", p);\n'
+        "}\n"
+    )
+    assert _diagnostics(source) == []
+
+
+@pytest.mark.parametrize(
+    "guard",
+    [
+        'if let Some(p) = Some(format!("{p}")) { let _ = p; }',
+        'if let Some(x) = None::<i32> && let Some(p) = Some(format!("{p}")) { let _ = p; }',
+    ],
+)
+def test_condition_values_see_the_binding_around_the_guard(guard: str) -> None:
+    """A let condition's own value runs before its pattern name exists."""
+    source = f"pub fn run() {{\n    {_ENCODER}\n    {guard}\n}}\n"
+    assert "type.broad" in {rule for rule, _, _ in _diagnostics(source)}
+
+
+def test_type_names_do_not_shadow_value_names() -> None:
+    """A type alias in the call's block leaves the use alias naming a value in force."""
+    source = (
+        "fn h() -> i32 { 1 }\nuse crate::h as k;\npub fn f() {\n    type k = i32;\n    k();\n}\n"
+    )
+    assert _diagnostics(source) == [("unused.return", 5, 5)]
+
+
+def test_block_use_alias_outranks_the_module_level_function() -> None:
+    """A hoisted use alias in the call's block wins over a same-named module function."""
+    source = "fn h() -> i32 { 1 }\nfn k() {}\npub fn f() {\n    use crate::h as k;\n    k();\n}\n"
+    assert _diagnostics(source) == [("unused.function", 2, 4), ("unused.return", 5, 5)]
+
+
+def test_block_function_declared_after_the_call_is_hoisted() -> None:
+    """A function item in the call's block is visible before its own declaration."""
+    source = "fn h() -> i32 { 1 }\nuse crate::h as k;\npub fn f() {\n    k();\n    fn k() {}\n}\n"
+    assert _diagnostics(source) == []
+
+
+def test_module_body_ignores_the_alias_of_the_module_around_it() -> None:
+    """An inline module does not inherit the use aliases of the module that declares it."""
+    source = (
+        "fn h() -> i32 { 1 }\n"
+        "use crate::h as k;\n"
+        "mod m {\n"
+        "    pub fn f() {\n"
+        "        k();\n"
+        "        fn k() {}\n"
+        "    }\n"
+        "}\n"
+    )
+    assert _diagnostics(source) == []
+
+
+def test_parameter_binding_outranks_the_module_level_alias() -> None:
+    """A parameter of the calling function still shadows a use alias of the module."""
+    source = "fn h() -> i32 { 1 }\nuse crate::h as k;\npub fn f(k: fn() -> i32) {\n    k();\n}\n"
+    assert _diagnostics(source) == []
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("fn h() -> ((),) { ((),) }\npub fn go() { h(); }\n", [("unused.return", 2, 15)]),
+        (
+            "fn h() -> ((),) { ((),) }\npub fn go() { let g = || h(); g(); }\n",
+            [("unused.return", 2, 31)],
+        ),
+    ],
+)
+def test_one_element_tuple_result_is_a_value(source: str, expected: list[Diagnostic]) -> None:
+    """A type tuple keeps a top-level comma, so it returns a value that a call may discard."""
+    assert _diagnostics(source) == expected
+
+
+@pytest.mark.parametrize(
+    ("annotation", "body"),
+    [
+        ("()", "()"),
+        ("!", "panic!()"),
+        ("/* unit */ ()", "()"),
+        ("(())", "(())"),
+        ("(/* unit */ ())", "(())"),
+    ],
+)
+def test_unit_result_shapes_discard_no_value(annotation: str, body: str) -> None:
+    """Unit and never results stay without a discarded-value warning."""
+    source = f"fn u() -> {annotation} {{\n    {body}\n}}\npub fn go() {{ u(); }}\n"
+    assert _diagnostics(source) == []
+
+
+def test_turbofish_call_follows_the_alias_visible_at_the_call_site() -> None:
+    """A specialized call resolves the alias binding instead of the turbofish token."""
+    source = "fn h<T>() -> i32 { 1 }\nuse crate::h as k;\npub fn go() { k::<i32>(); }\n"
+    assert _diagnostics(source) == [("unused.return", 3, 15)]
+
+
+def test_direct_turbofish_call_keeps_its_result_evidence() -> None:
+    """A directly specialized local call still reports its discarded result."""
+    source = "fn h<T>() -> i32 { 1 }\npub fn go() { h::<i32>(); }\n"
+    assert _diagnostics(source) == [("unused.return", 2, 15)]
+
+
+def test_method_turbofish_call_stays_a_method_call() -> None:
+    """A receiver member call keeps method resolution, so its result is still reported."""
+    source = (
+        "struct S;\n"
+        "impl S { fn m<T>(&self) -> i32 { 1 } }\n"
+        "pub fn go() { let s = S; s.m::<i32>(); }\n"
+    )
+    assert _diagnostics(source) == [("unused.return", 3, 26)]
+
+
+def test_block_scoped_alias_still_applies_to_its_own_annotation() -> None:
+    """A block-scoped alias keeps naming the type its annotation reads."""
+    source = (
+        "struct B { n: i32 }\n"
+        "pub fn f() {\n"
+        "    type Target = B;\n"
+        "    fn g(x: &Target) -> i32 { x.n }\n"
+        "    let _ = g(&B { n: 1 });\n"
+        "}\n"
+    )
+    assert _diagnostics(source) == [("unused.return", 5, 13)]
+
+
+def test_associated_type_does_not_enter_the_module_type_names() -> None:
+    """An associated type in an impl body never answers a plain type name of the module."""
+    source = (
+        "struct A { n: i32 }\n"
+        "struct B { n: i32 }\n"
+        "trait T { type A; }\n"
+        "impl T for B { type A = B; }\n"
+        "pub fn f(x: &A, y: &B) -> i32 { x.n + y.n }\n"
+    )
+    assert _diagnostics(source) == []
+
+
+_INTERNAL_USE = "type.broad"
+
+
+def _encoder_binding(body: str, tail: str) -> str:
+    return f"pub fn go() {{\n    {_ENCODER}\n    {body}\n    {tail}\n}}\n"
+
+
+@pytest.mark.parametrize(
+    "argument",
+    ['println!("{:?}", p..);', 'println!("{msg:?}", msg=p..);'],
+)
+def test_range_argument_stays_an_internal_use(argument: str) -> None:
+    """A range built from the payload is derived data, not the payload reaching output."""
+    source = _encoder_binding('println!("{}", p);', argument)
+    assert _diagnostics(source) == [(_INTERNAL_USE, 2, 13)]
+
+
+@pytest.mark.parametrize(
+    "argument",
+    [
+        'println!("{}", p.unwrap());',
+        'println!("{msg}", msg=p.unwrap());',
+        'println!("{msg}", msg=p.expect("reason"));',
+    ],
+)
+def test_named_and_positional_calls_stay_transparent_arguments(argument: str) -> None:
+    """Both argument forms follow a proven unwrap or expect call to the output."""
+    source = f"pub fn go() {{\n    let p = serde_json::to_string(&1);\n    {argument}\n}}\n"
+    assert _diagnostics(source) == []
+
+
+@pytest.mark.parametrize(
+    "argument",
+    ['println!("{}", p.unwrap(1));', 'println!("{msg}", msg=p.expect());'],
+)
+def test_unapproved_call_shapes_stay_an_internal_use(argument: str) -> None:
+    """Only the approved argument counts of unwrap and expect stay transparent."""
+    source = f"pub fn go() {{\n    let p = serde_json::to_string(&1);\n    {argument}\n}}\n"
+    assert _diagnostics(source) == [(_INTERNAL_USE, 2, 13)]
+
+
+_UNWRAPPED_ENCODER = "let p = serde_json::to_string(&1).unwrap();"
+_RESULT_HEADER = "pub fn go() -> Result<(), serde_json::Error> {"
+_LABELLED_MACRO = "macro_rules! take { ($v:ident = $e:expr) => { drop(&$v) }; }\n"
+_PAYLOAD_MACROS = (
+    _LABELLED_MACRO
+    + 'macro_rules! wrap { ($a:expr) => { println!("{}", $a) }; }\n'
+    + "macro_rules! m { ($($t:tt)*) => { println!($($t)*) }; }\n"
+)
+
+
+@pytest.mark.parametrize(
+    "argument",
+    [
+        'println!("{}", &(p));',
+        'println!("{}", &&p);',
+        'println!("{}", (&(p)));',
+        'println!("{}", (&&p));',
+        'println!("{}", /*c*/&(p));',
+        'println!("{}", &(/*c*/p));',
+        'println!("{}", & &p);',
+        'println!("{}", (&p));',
+        'println!("{msg}", msg=&&(p));',
+        'println!("{msg}", msg=&(p));',
+    ],
+)
+def test_borrow_and_parenthesis_wrappers_stay_transparent_arguments(argument: str) -> None:
+    """A borrow or complete parentheses around the payload never make it a derived value."""
+    source = f"pub fn go() {{ {_UNWRAPPED_ENCODER} {argument} }}"
+    assert _diagnostics(source) == []
+
+
+_MUTABLE_ENCODER = "let mut p = serde_json::to_string(&1).unwrap();"
+
+
+@pytest.mark.parametrize(
+    "argument",
+    [
+        'println!("{}", &mut (p));',
+        'println!("{}", (&mut p));',
+    ],
+)
+def test_mutable_borrow_wrappers_stay_transparent_arguments(argument: str) -> None:
+    """A mutable borrow around a mutable binding never makes the payload a derived value."""
+    source = f"pub fn go() {{ {_MUTABLE_ENCODER} {argument} }}"
+    assert _diagnostics(source) == []
+
+
+def test_borrowed_unwrap_result_stays_a_transparent_argument() -> None:
+    """A borrow around the unwrapped serializer result is still the payload itself."""
+    source = f'pub fn go() {{ {_SERIALIZER_RESULT} println!("{{}}", &(p.unwrap())); }}'
+    assert _diagnostics(source) == []
+
+
+@pytest.mark.parametrize(
+    "argument",
+    [
+        'println!("{}", &(p?));',
+        'println!("{}", &((p)?));',
+        'println!("{msg}", msg=&(p)?);',
+        'println!("{}", ((p)?));',
+        'println!("{}", &(&(p)?));',
+        'println!("{msg}", msg=((p)?));',
+    ],
+)
+def test_try_suffix_keeps_wrapped_arguments_transparent(argument: str) -> None:
+    """A try suffix keeps the wrapped payload transparent at a result-carrying call."""
+    source = f"{_RESULT_HEADER} {_SERIALIZER_RESULT} {argument} Ok(()) }}"
+    assert _diagnostics(source) == []
+
+
+@pytest.mark.parametrize(
+    "argument",
+    [
+        'println!("{}", (p,).0);',
+        'println!("{}", &(p,).0);',
+        'println!("{:?}", p..);',
+        'println!("{:?}", &(p..));',
+        'println!("{}", &(p.n));',
+    ],
+)
+def test_tuple_range_and_derived_wrappers_stay_an_internal_use(argument: str) -> None:
+    """Tuple indexing, ranges and derived members stay derived values."""
+    source = f"pub fn go() {{ {_UNWRAPPED_ENCODER} {argument} }}"
+    assert _diagnostics(source) == [(_INTERNAL_USE, 1, 23)]
+
+
+@pytest.mark.parametrize(
+    "argument",
+    [
+        'println!("{}", msg=p.unwrap());',
+        'println!("{}", msg=p.expect("reason"));',
+        'println!("{0}", msg=p.unwrap());',
+        'println!("{}", msg=(p.unwrap()));',
+        'println!("{}", msg=&p.unwrap());',
+        'println!("{}", msg = p.unwrap());',
+        'println!("{:?}", msg=p.unwrap());',
+    ],
+)
+def test_named_argument_read_positionally_is_still_the_payload(argument: str) -> None:
+    """Rust only warns when a positional placeholder reads a named argument."""
+    source = f"pub fn go() {{ {_SERIALIZER_RESULT} {argument} }}"
+    assert _diagnostics(source) == []
+
+
+@pytest.mark.parametrize(
+    "argument",
+    [
+        'println!("{} {}", x, msg=p.unwrap());',
+        'println!("{x} {}", msg=p.unwrap());',
+    ],
+)
+def test_named_argument_among_local_arguments_stays_the_payload(argument: str) -> None:
+    """A named argument read by position stays transparent beside a local argument."""
+    source = f"pub fn go() {{ {_SERIALIZER_RESULT} let x = 1; {argument} }}"
+    assert _diagnostics(source) == []
+
+
+@pytest.mark.parametrize("argument", ["msg=p?", "msg=&(p)?"])
+def test_named_try_argument_read_positionally_stays_transparent(argument: str) -> None:
+    """A positional placeholder keeps a named argument whose payload carries a try suffix."""
+    source = f'{_RESULT_HEADER} {_SERIALIZER_RESULT} println!("{{}}", {argument}); Ok(()) }}'
+    assert _diagnostics(source) == []
+
+
+@pytest.mark.parametrize("body", ["take!(p = 1);", "take!(p = 1); let _ = p;"])
+def test_custom_macro_equality_reads_the_bound_name(body: str) -> None:
+    """Only a standard format macro reads ``name = value`` as a format label."""
+    assert _diagnostics(f"{_LABELLED_MACRO}pub fn f(p: String) {{ {body} }}") == []
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "pub const F: fn(bool, bool) -> i32 = |c, d| if c { 1 } else if d { 2 } else { 3 };",
+        "pub static F: fn(bool, bool) -> i32 = |c, d| if c { 1 } else if d { 2 } else { 3 };",
+        "pub fn f() { const F: fn(bool, bool) -> i32 = "
+        "|c, d| if c { 1 } else if d { 2 } else { 3 }; }",
+    ],
+)
+def test_item_initializer_is_a_value_position(source: str) -> None:
+    """A const or static initializer holds a value, so a closure's branches stay out."""
+    policy = Policy(checkers=Checkers(function_size=FunctionSizeOptions(statements=1)))
+    findings = _findings(source, policy)
+    assert [finding.rule for finding in findings if finding.rule.startswith("size.")] == []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        f'{_ENCODER} take!(p = 1); println!("{{}}", p);',
+        f"{_ENCODER} take!(p = 1);",
+        f"{_ENCODER} wrap!(p);",
+        f'{_ENCODER} m!("{{}}", p);',
+    ],
+)
+def test_custom_macro_payload_stays_an_internal_use(body: str) -> None:
+    """A payload handed to a non-format macro remains an internal use of the encoder."""
+    source = f"{_PAYLOAD_MACROS}pub fn f() {{ {body} }}"
+    assert _diagnostics(source) == [(_INTERNAL_USE, 4, 22)]
+
+
+def test_parameter_named_like_a_format_label_stays_unread() -> None:
+    """A format label is not a read, so a same-named parameter stays unused."""
+    source = (
+        'pub fn go(msg: i32) { let p = serde_json::to_string(&1); println!("{}", msg=p.unwrap()); }'
+    )
+    assert _diagnostics(source) == [("unused.parameter", 1, 11)]
+
+
+def test_raw_identifier_name_matches_the_plain_capture() -> None:
+    """A named argument written as a raw identifier still fills its capture."""
+    source = (
+        'pub fn go() { let p = serde_json::to_string(&1); println!("{msg}", r#msg=p.unwrap()); }'
+    )
+    assert _diagnostics(source) == []
+
+
+def test_raw_identifier_named_argument_overrides_the_capture() -> None:
+    """A raw-identifier label supplies the placeholder, so the binding stays unused there."""
+    source = (
+        f'pub fn f() {{ {_UNWRAPPED_ENCODER} let _ = format!("{{p}}", r#p=1); '
+        'println!("{}", p); }'
+    )
+    assert _diagnostics(source) == []
+
+
+def test_raw_identifier_placeholder_fills_no_position() -> None:
+    """A placeholder field that names no argument leaves its named argument unread."""
+    source = (
+        'pub fn go() { let p = serde_json::to_string(&1); println!("{r#msg}", r#msg=p.unwrap()); }'
+    )
+    assert _diagnostics(source) == [(_INTERNAL_USE, 1, 23)]
+
+
+def test_raw_identifier_label_leaves_a_single_capture_unread() -> None:
+    """Without another read the encoder result stays an internal use."""
+    source = f'pub fn f() {{ {_UNWRAPPED_ENCODER} let _ = format!("{{p}}", r#p=1); }}'
+    assert _diagnostics(source) == [(_INTERNAL_USE, 1, 22)]
+
+
+def test_visible_let_outranks_a_hoisted_item_of_the_same_name() -> None:
+    """A let in effect at the call site answers before a hoisted use alias."""
+    source = "fn h() -> i32 { 1 }\npub fn f() { let k = || (); use crate::h as k; k(); }\n"
+    assert _diagnostics(source) == []
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (
+            f"fn p() {{}}\npub fn f() {{ {_UNWRAPPED_ENCODER} "
+            'let _ = format!("{p}"); println!("{}", p); }',
+            [(_INTERNAL_USE, 2, 22), ("unused.function", 1, 4)],
+        ),
+        (
+            "fn h() -> i32 { 1 }\npub fn f() { " + _UNWRAPPED_ENCODER + " "
+            'use crate::h as p; let _ = format!("{p}"); }',
+            [(_INTERNAL_USE, 2, 22)],
+        ),
+        (
+            "fn h() -> i32 { 1 }\npub fn f() { " + _UNWRAPPED_ENCODER + " "
+            'use crate::h as p; let _ = format!("{p}"); println!("{}", p); }',
+            [(_INTERNAL_USE, 2, 22)],
+        ),
+    ],
+)
+def test_visible_let_answers_a_capture_before_a_hoisted_item(
+    source: str, expected: list[Diagnostic]
+) -> None:
+    """A capture at the call site still reads the let that is already in effect."""
+    assert _diagnostics(source) == expected
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (
+            f'fn p() {{}}\npub fn f() {{ {_UNWRAPPED_ENCODER} println!("{{}}", p); }}',
+            [("unused.function", 1, 4)],
+        ),
+        (
+            "fn h() -> i32 { 1 }\npub fn f() { " + _UNWRAPPED_ENCODER + " "
+            'use crate::h as p; println!("{}", p); }',
+            [],
+        ),
+    ],
+)
+def test_positional_print_reads_the_let_that_shadows_the_hoisted_item(
+    source: str, expected: list[Diagnostic]
+) -> None:
+    """The let outranks the file-level function and the block use alias of its name."""
+    assert _diagnostics(source) == expected
+
+
+def test_extern_crate_never_shadows_the_use_alias_of_its_block() -> None:
+    """An extern crate alias names a module, so the value stays with the use alias."""
+    source = (
+        "fn h() -> i32 { 1 }\nuse crate::h as k;\npub fn f() { extern crate core as k; k(); }\n"
+    )
+    assert _diagnostics(source) == [("unused.return", 3, 38)]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "pub fn f() { extern crate core as k; k(); }\n",
+        "extern crate h as k;\npub fn f() { k(); }\n",
+    ],
+)
+def test_extern_crate_alias_is_not_a_value_binding(source: str) -> None:
+    """A module alias does not answer a bare value reference."""
+    assert _diagnostics(source) == []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "struct K(i32); K(1);",
+        "struct K(i32); let _ = K(1);",
+        "struct K(i32); let _v: K = K(1);",
+        "struct K; let _ = K;",
+    ],
+)
+def test_tuple_and_unit_struct_constructors_shadow_a_value_alias(body: str) -> None:
+    """A tuple or unit struct binds a value constructor beside the type its name names."""
+    source = f"fn h() -> i32 {{ 1 }}\nuse crate::h as K;\npub fn f() {{ {body} }}\n"
+    assert _diagnostics(source) == []
+
+
+def test_tuple_struct_constructor_does_not_use_a_free_function() -> None:
+    """The constructor call resolves to the type, so the same-named free function stays unused."""
+    source = "fn K() -> i32 { 1 }\npub fn f() { struct K(i32); K(1); }\n"
+    assert _diagnostics(source) == [("unused.function", 1, 4)]
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (
+            "struct K(i32);\nfn h() -> i32 { 1 }\npub fn f() { use crate::h as K; let _ = K(); }\n",
+            [("unused.return", 3, 41)],
+        ),
+        ("struct K(i32);\npub fn f() { let _ = K(1); }\n", []),
+    ],
+)
+def test_block_value_alias_shadows_the_root_constructor(
+    source: str, expected: list[Diagnostic]
+) -> None:
+    """A block use alias answers the call, while the untouched root constructor calls itself."""
+    assert _diagnostics(source) == expected
+
+
+@pytest.mark.parametrize(
+    ("header", "expected"),
+    [
+        (
+            "trait Ty {}\nuse crate::Ty as k;\nfn k() -> i32 { 1 }\n"
+            "pub fn f() { use crate::Ty as k; k(); }\n",
+            [("unused.return", 4, 34)],
+        ),
+        (
+            "trait Ty {}\nfn k() -> i32 { 1 }\npub fn f() { use crate::Ty as k; k(); }\n",
+            [("unused.return", 3, 34)],
+        ),
+    ],
+)
+def test_type_only_import_does_not_shadow_a_value_name(
+    header: str, expected: list[Diagnostic]
+) -> None:
+    """An imported name whose target is type-only stays in the type namespace."""
+    assert _diagnostics(header) == expected
+
+
+def test_function_import_still_shadows_a_value_name() -> None:
+    """An import of a function keeps answering the bare value reference of its block."""
+    source = "fn k() -> i32 { 1 }\nfn h() -> i32 { 2 }\npub fn f() { use crate::h as k; k(); }\n"
+    assert _diagnostics(source) == [("unused.function", 1, 4), ("unused.return", 3, 33)]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "fn k() -> i32 { 1 }\npub fn f() { if if let Some(k) = None::<fn()> { true } "
+        "else { false } { k(); } }\n",
+        "fn k() -> i32 { 1 }\npub fn f() { while if let Some(k) = None::<fn()> { true } "
+        "else { false } { k(); } }\n",
+        "fn h() -> i32 { 1 }\nuse crate::h as k;\npub fn f() {\n"
+        "    if if let Some(k) = None::<fn()> { true } else { false } { k(); }\n}\n",
+    ],
+)
+def test_nested_condition_does_not_export_its_let_binding(source: str) -> None:
+    """Only the condition itself contributes bindings, not an if expression inside it."""
+    assert [rule for rule, _, _ in _diagnostics(source)] == ["unused.return"]
+
+
+_NESTED_CONDITION = "    if if let Some(p) = None::<i32> { true } else { false } { %s }\n"
+
+
+@pytest.mark.parametrize(
+    ("branch", "after", "expected"),
+    [
+        ('let _ = format!("{p}");', "", [("type.broad", 2, 13)]),
+        ('let _ = format!("{p}");', '    println!("{}", p);\n', [("type.broad", 2, 13)]),
+        ('println!("{}", p);', "", []),
+    ],
+)
+def test_nested_condition_keeps_its_capture_an_internal_use(
+    branch: str, after: str, expected: list[Diagnostic]
+) -> None:
+    """A capture in the guarded branch still resolves past the nested condition binding."""
+    source = f"pub fn f() {{\n    {_ENCODER}\n" + (_NESTED_CONDITION % branch) + after + "}\n"
+    assert _diagnostics(source) == expected
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "if let Some(k) = x { } else if let Some(k) = x { k(); } else { k(); }",
+        "if let Some(k) = x { k(); } else if let Some(k) = x { } else { k(); }",
+    ],
+)
+def test_nested_guarded_else_keeps_the_outer_value_name(body: str) -> None:
+    """A let binding of a nested guard never reaches the else branch of its parent."""
+    source = f"fn k() -> i32 {{ 1 }}\npub fn f(x: Option<fn()>) {{ {body} }}\n"
+    assert _diagnostics(source) == [("unused.return", 2, 92)]
+
+
+_GUARD_ARM = "match x {{ Some(t) if let Some(k) = t => {{ {body} }} _ => {{}} }}"
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (
+            "fn k() -> i32 { 1 }\npub fn f(x: Option<Option<fn()>>) { "
+            + _GUARD_ARM.format(body="k();")
+            + " }\n",
+            [("unused.function", 1, 4)],
+        ),
+        (
+            "pub fn f(k: fn(), x: Option<Option<fn()>>) { "
+            + _GUARD_ARM.format(body="k();")
+            + " }\n",
+            [("unused.parameter", 1, 10)],
+        ),
+        (
+            "fn h() -> i32 { 1 }\nuse crate::h as k;\npub fn f(x: Option<Option<fn()>>) { "
+            + _GUARD_ARM.format(body="k();")
+            + " }\n",
+            [],
+        ),
+        (
+            "pub fn f(k: fn(), x: Option<Option<fn()>>) { "
+            + _GUARD_ARM.format(body="let _ = k;")
+            + " }\n",
+            [("unused.parameter", 1, 10)],
+        ),
+        (
+            "fn k() -> i32 { 1 }\npub fn f(x: Option<Option<fn()>>) { "
+            + _GUARD_ARM.format(body="{ { k(); } }")
+            + " }\n",
+            [("unused.function", 1, 4)],
+        ),
+        (
+            "fn k() -> i32 { 1 }\npub fn f(x: Option<Option<fn()>>) { "
+            + _GUARD_ARM.format(body="let _ = || k();")
+            + " }\n",
+            [("unused.function", 1, 4)],
+        ),
+        (
+            "pub fn f(x: Option<Option<fn()>>) { "
+            + _GUARD_ARM.format(body="k(); let _ = t.is_some();")
+            + " }\n",
+            [],
+        ),
+    ],
+)
+def test_match_guard_binding_stays_visible_in_its_arm(
+    source: str, expected: list[Diagnostic]
+) -> None:
+    """A let binding of a match guard is in scope for the arm body, even nested there."""
+    assert _diagnostics(source) == expected
+
+
+def test_guard_binding_shadows_a_free_function_in_the_same_arm() -> None:
+    """Two arms keep their own guard binding, so the free function stays unused."""
+    source = (
+        "fn k() -> i32 { 1 }\npub fn f(x: Option<Option<fn()>>) { match x { "
+        "Some(t) if let Some(k) = t => { k(); } Some(Some(k)) => { k(); } _ => {} } }\n"
+    )
+    assert _diagnostics(source) == [("unused.function", 1, 4)]
+
+
+def test_guard_operand_sees_the_binding_written_ahead_of_it() -> None:
+    """A later guard operand reads the guard binding, so the alias stays unused."""
+    source = (
+        "fn h() -> i32 { 1 }\nuse crate::h as k;\n"
+        "pub fn f(x: Option<Option<fn()>>) { match x { "
+        "Some(t) if let Some(k) = t && { k(); true } => { } _ => {} } }\n"
+    )
+    assert _diagnostics(source) == []
+
+
+_GUARD_CAPTURE = (
+    "pub fn f(x: Option<Option<i32>>) { "
+    + _ENCODER
+    + ' match x { Some(t) if let Some(p) = t => { let _ = format!("{p}"); } _ => {} }'
+)
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (_GUARD_CAPTURE + " }\n", [("type.broad", 1, 44)]),
+        (_GUARD_CAPTURE + ' println!("{}", p); }\n', []),
+        (
+            _GUARD_CAPTURE + ' println!("{}", p); let _ = format!("{p}"); }\n',
+            [("type.broad", 1, 44)],
+        ),
+    ],
+)
+def test_guard_capture_is_the_binding_of_the_guard(source: str, expected: list[Diagnostic]) -> None:
+    """A capture inside the arm reads the guard binding, not the encoder around it."""
+    assert _diagnostics(source) == expected
+
+
+@pytest.mark.parametrize(
+    ("guard", "expected"),
+    [
+        (
+            "Some(t) if let Some(k) = t && { k(); true } => { }",
+            [("unused.function", 1, 4)],
+        ),
+        (
+            "Some(t) if let Some(k) = { k(); None::<fn()> } && true => { }",
+            [("unused.return", 2, 74)],
+        ),
+        (
+            "Some(t) if { let k = || (); k(); true } => { k(); }",
+            [("unused.return", 2, 92)],
+        ),
+    ],
+)
+def test_guard_value_and_plain_block_keep_the_outer_name(
+    guard: str, expected: list[Diagnostic]
+) -> None:
+    """A guard initializer and a plain block run before, and outside, the binding."""
+    source = (
+        f"fn k() -> i32 {{ 1 }}\npub fn f(x: Option<Option<fn()>>) {{ "
+        f"match x {{ {guard} _ => {{}} }} }}\n"
+    )
+    assert _diagnostics(source) == expected
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (
+            "fn k() -> i32 { 1 }\npub fn f(x: Option<fn()>) { "
+            "let Some(k) = x else { return; }; k(); }\n",
+            [("unused.function", 1, 4)],
+        ),
+        (
+            "fn k() -> i32 { 1 }\npub fn f(x: Option<fn()>) { "
+            "let Some(k) = x else { k(); return; }; }\n",
+            [("unused.return", 2, 52)],
+        ),
+    ],
+)
+def test_let_else_keeps_its_own_regions(source: str, expected: list[Diagnostic]) -> None:
+    """A let-else binding stays out of its own else block and covers the code after it."""
+    assert _diagnostics(source) == expected
+
+
+_INHERENT_K = "struct S;\nimpl S { fn k() {} fn m(&self) { k(); } }\n"
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (
+            "fn k() -> i32 { 1 }\n" + _INHERENT_K,
+            [
+                ("unused.function", 3, 13),
+                ("unused.function", 3, 23),
+                ("unused.return", 3, 34),
+            ],
+        ),
+        (
+            "fn h() -> i32 { 1 }\nuse crate::h as k;\n" + _INHERENT_K,
+            [
+                ("unused.function", 4, 13),
+                ("unused.function", 4, 23),
+                ("unused.return", 4, 34),
+            ],
+        ),
+    ],
+)
+def test_associated_function_never_answers_a_bare_call(
+    source: str, expected: list[Diagnostic]
+) -> None:
+    """A method body's bare call reaches the module value, never its type's member."""
+    assert _diagnostics(source) == expected
+
+
+def test_trait_impl_method_never_answers_a_bare_call() -> None:
+    """A bare call in a trait impl method reaches the module function, not the member."""
+    source = (
+        "fn k() -> i32 { 1 }\ntrait T { fn k(); fn m(&self); }\nstruct S;\n"
+        "impl T for S { fn k() {} fn m(&self) { k(); } }\n"
+    )
+    assert _diagnostics(source) == [("unused.return", 4, 40)]
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (
+            "fn k() -> i32 { 1 }\nstruct S;\nimpl S { fn m(&self) { k(); } }\n",
+            [("unused.function", 3, 13), ("unused.return", 3, 24)],
+        ),
+        (
+            "fn k() -> i32 { 1 }\nstruct S;\n"
+            "impl S { fn k() -> i32 { 2 } fn m(&self) { Self::k(); } }\n",
+            [
+                ("unused.function", 1, 4),
+                ("unused.function", 3, 33),
+                ("unused.return", 3, 44),
+            ],
+        ),
+        (
+            "fn k() -> i32 { 1 }\nstruct S;\nimpl S { fn k() {} }\npub fn n() { k(); }\n",
+            [("unused.function", 3, 13), ("unused.return", 4, 14)],
+        ),
+    ],
+)
+def test_associated_function_keeps_its_own_call_paths(
+    source: str, expected: list[Diagnostic]
+) -> None:
+    """An absent member keeps the module value, and a qualified path keeps the member."""
+    assert _diagnostics(source) == expected
+
+
+@pytest.mark.parametrize(
+    "argument",
+    [
+        'println!("{}", msg=p.unwrap(1));',
+        'println!("{msg:?}", msg=p..);',
+    ],
+)
+def test_named_derived_arguments_stay_an_internal_use(argument: str) -> None:
+    """A derived named payload keeps the encoder result an internal use."""
+    source = f"pub fn go() {{ {_SERIALIZER_RESULT} {argument} }}"
+    assert _diagnostics(source) == [(_INTERNAL_USE, 1, 23)]
+
+
+def test_iterable_capture_is_not_the_loop_pattern() -> None:
+    """A for expression evaluates its iterable before the pattern binds, so it reads outward."""
+    source = (
+        "pub fn go() {\n"
+        f"    {_ENCODER}\n"
+        '    for p in [format!("{p}")] {\n'
+        "        let _ = p;\n"
+        "    }\n"
+        '    println!("{}", p);\n'
+        "}\n"
+    )
+    assert _diagnostics(source) == [(_INTERNAL_USE, 2, 13)]
+
+
+def test_named_argument_overrides_the_same_named_placeholder() -> None:
+    """An explicit format argument supplies the value, so the placeholder reads nothing."""
+    source = _encoder_binding('format!("{p}", p = 1);', 'println!("{}", p);')
+    assert _diagnostics(source) == []
+
+
+def test_placeholder_without_an_override_stays_an_internal_use() -> None:
+    """A placeholder left to the binding is still an internal use of the payload."""
+    source = _encoder_binding('format!("{p}");', 'println!("{}", p);')
+    assert _diagnostics(source) == [(_INTERNAL_USE, 2, 13)]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "let _g = |c: bool, d: bool| if c { 1 } else if d { 2 } else { 3 };\n    0",
+        "match c { true => if c { 1 } else if d { 2 } else { 3 }, false => 0 }",
+    ],
+)
+def test_value_position_of_a_closure_or_arm_keeps_branches_out_of_statements(body: str) -> None:
+    """A closure body and a match arm value inherit the position of their own expression."""
+    source = f"pub fn f(c: bool, d: bool) -> i32 {{\n    {body}\n}}\n"
+    policy = Policy(checkers=Checkers(function_size=FunctionSizeOptions(statements=1)))
+    findings = _findings(source, policy)
+    assert [finding.rule for finding in findings if finding.rule.startswith("size.")] == []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "if c { 1 } else { 2 };",
+        "match c { true => if c { 1 } else if d { 2 } else { 3 }, false => 0 };",
+    ],
+)
+def test_branch_statements_still_count_outside_a_value_position(body: str) -> None:
+    """A statement position keeps counting the branches it evaluates as statements."""
+    source = f"pub fn f(c: bool, d: bool) -> i32 {{\n    {body}\n    0\n}}\n"
+    policy = Policy(checkers=Checkers(function_size=FunctionSizeOptions(statements=1)))
+    findings = _findings(source, policy)
+    assert "size.statements" in {finding.rule for finding in findings}
+
+
+def _try_binding(argument: str) -> str:
+    return (
+        "pub fn run() -> Result<(), serde_json::Error> {\n"
+        "    let p = serde_json::to_string(&1);\n"
+        f"    {argument}\n"
+        "    Ok(())\n"
+        "}\n"
+    )
+
+
+@pytest.mark.parametrize(
+    "argument",
+    [
+        'println!("{}", p?);',
+        'println!("{}", &p?);',
+        'println!("{}", (p)?);',
+    ],
+)
+def test_try_suffix_stays_transparent_inside_a_print_argument(argument: str) -> None:
+    """A try suffix propagates the error without changing the value it carries."""
+    assert _diagnostics(_try_binding(argument)) == []
+
+
+@pytest.mark.parametrize(
+    "argument",
+    [
+        'println!("{}", p.unwrap()?.as_str());',
+        'println!("{:?}", (p,));',
+        'println!("{:?}", [p]);',
+        'println!("{}", p.unwrap(1));',
+        'println!("{}", p.expect());',
+    ],
+)
+def test_derived_print_arguments_stay_an_internal_use(argument: str) -> None:
+    """A derived value or an unapproved call keeps the payload an internal use."""
+    assert _diagnostics(_try_binding(argument)) == [("type.broad", 2, 13)]
+
+
+_CHAIN_ENCODER = "let p = serde_json::to_string(&1).unwrap();"
+_ALIAS_HEADER = "fn h() -> i32 { 1 }\nuse crate::h as k;\n"
+
+
+@pytest.mark.parametrize(
+    ("guard", "expected"),
+    [
+        (
+            'if let Some(p) = Some(1) && let Some(q) = Some(format!("{p}")) { let _ = q; }',
+            [],
+        ),
+        (
+            'if let Some(x) = None::<i32> && let Some(p) = Some(format!("{p}")) { let _ = p; }',
+            [("type.broad", 1, 24)],
+        ),
+        (
+            "if let Some(a) = Some(1) && let Some(p) = Some(2) "
+            '&& let Some(r) = Some(format!("{p}")) { let _ = r; }',
+            [],
+        ),
+        (
+            'if let Some(q) = Some(format!("{p}")) && let Some(p) = Some(1) '
+            "{ let _ = p; let _ = q; }",
+            [("type.broad", 1, 24)],
+        ),
+        (
+            'if let Some(p) = Some(format!("{p}")) { let _ = p; }',
+            [("type.broad", 1, 24)],
+        ),
+        (
+            'if let Some(a) = Some(1) && let Some(p) = Some(2) { let _ = format!("{p}"); }',
+            [],
+        ),
+        (
+            "if true { let _ = 1; } else if let Some(p) = Some(1) "
+            '&& let Some(q) = Some(format!("{p}")) { let _ = q; }',
+            [],
+        ),
+    ],
+)
+def test_chain_condition_sees_the_bindings_written_ahead_of_it(
+    guard: str, expected: list[Diagnostic]
+) -> None:
+    """Each condition of a let chain sees only the conditions that have finished binding."""
+    source = f'pub fn run() {{ {_CHAIN_ENCODER} {guard} println!("{{}}", p); }}'
+    assert _diagnostics(source) == expected
+
+
+def test_while_let_chain_capture_is_the_earlier_condition_binding() -> None:
+    """A while let chain answers its later condition with the binding written ahead of it."""
+    source = (
+        "pub fn run(mut it: std::vec::IntoIter<i32>) { "
+        f"{_CHAIN_ENCODER} "
+        'while let Some(p) = it.next() && let Some(q) = Some(format!("{p}")) '
+        "{ let _ = q; } "
+        'println!("{}", p); }'
+    )
+    assert _diagnostics(source) == []
+
+
+@pytest.mark.parametrize(
+    ("guard", "expected"),
+    [
+        ("if let Some(k) = None::<fn()> && { k(); true } {}", []),
+        ("if let Some(k) = { k(); None::<fn()> } {}", [("unused.return", 3, 34)]),
+        ("if true && let Some(k) = None::<fn()> && { k(); true } {}", []),
+        (
+            "if true && let Some(k) = Some(1) && k > 0 { let _ = k; } else { k(); }",
+            [("unused.return", 3, 79)],
+        ),
+    ],
+)
+def test_chain_operand_sees_only_the_earlier_condition_binding(
+    guard: str, expected: list[Diagnostic]
+) -> None:
+    """A later chain operand keeps the pattern binding while its own value does not."""
+    assert _diagnostics(_ALIAS_HEADER + f"pub fn go() {{ {guard} }}") == expected
+
+
+_GUARD_FREE_K = "fn k() -> i32 { 1 }\n"
+
+_GUARD_ARM_SEQUENCE = [
+    (
+        "pub fn f(t: Option<i32>, x: Option<Option<i32>>) -> i32 { "
+        "match x { Some(t) if let Some(k) = t => k, _ => 0 } }",
+        [("unused.parameter", 1, 10)],
+    ),
+    (
+        "pub fn f(t: Option<i32>, x: Option<Option<i32>>) -> i32 { "
+        "match x { Some(t) if true && let Some(k) = t => k, _ => 0 } }",
+        [("unused.parameter", 1, 10)],
+    ),
+    (
+        _GUARD_FREE_K + "pub fn f(x: Option<Option<i32>>) -> i32 { "
+        "match x { Some(k) if let Some(j) = k => j, _ => 0 } }",
+        [("unused.function", 1, 4)],
+    ),
+    (
+        _GUARD_FREE_K + "pub fn f(x: Option<Option<fn() -> Option<i32>>>) -> i32 { "
+        "match x { Some(k) if let Some(j) = k() => j, _ => 0 } }",
+        [("unused.function", 1, 4)],
+    ),
+    (
+        _GUARD_FREE_K + "pub fn f(x: Option<fn() -> Option<i32>>) -> i32 { "
+        "match x { Some(k) if let Some(j) = k() => j, _ => 0 } }",
+        [("unused.function", 1, 4)],
+    ),
+    (
+        "pub fn f(k: bool, x: Option<bool>) { match x { Some(k) if let true = k => {} _ => {} } }",
+        [("unused.parameter", 1, 10)],
+    ),
+    (
+        "pub fn f(t: Option<fn() -> i32>, x: Option<Option<fn() -> i32>>) -> i32 { "
+        "match x { Some(t) if let Some(k) = "
+        "(match t { Some(v) => Some(v), None => None }) => k(), _ => 0 } }",
+        [("unused.parameter", 1, 10)],
+    ),
+    (
+        "pub fn f(t: i32, x: Option<i32>) -> i32 { "
+        "match x { Some(t) if let k = t.max(1) => k, _ => 0 } }",
+        [("unused.parameter", 1, 10)],
+    ),
+    (
+        "pub fn f(t: Option<fn() -> i32>, x: Option<Option<fn() -> i32>>) -> i32 { "
+        "match x { Some(t) if t.is_some() && let Some(k) = t => k(), _ => 0 } }",
+        [("unused.parameter", 1, 10)],
+    ),
+    (
+        "pub fn f(t: Option<fn() -> i32>, x: Option<Option<fn() -> i32>>) -> i32 { "
+        "match x { Some(t @ Some(_)) if let Some(k) = t => k(), _ => 0 } }",
+        [("unused.parameter", 1, 10)],
+    ),
+    (
+        "pub fn f(t: fn() -> i32, x: Option<fn() -> i32>) -> i32 { "
+        "match x { Some(t) if let Some(k) = Some(t) => k(), _ => 0 } }",
+        [("unused.parameter", 1, 10)],
+    ),
+    (
+        _GUARD_FREE_K + "pub fn f(x: Option<Option<Option<fn() -> i32>>>) -> i32 { "
+        "match x { Some(t) => match t { Some(k) if let Some(j) = k => j(), "
+        "Some(_) => 0, None => 0 } _ => 0 } }",
+        [("unused.function", 1, 4)],
+    ),
+    (
+        _GUARD_FREE_K + "pub fn f(x: Option<Option<Option<fn()>>>) -> i32 { "
+        "match x { Some(t) if let Some(a) = t && { k(); true } && let Some(k) = a "
+        "=> { k(); 0 } _ => 0 } }",
+        [("unused.return", 2, 94)],
+    ),
+    (
+        _GUARD_FREE_K + "pub fn f(x: Option<Option<fn()>>) { "
+        "match x { Some(t) if { k(); true } && let Some(k) = t => {} _ => {} } }",
+        [("unused.return", 2, 60)],
+    ),
+    (
+        _GUARD_FREE_K + "pub fn f(x: Option<Option<fn()>>) -> i32 { "
+        "match x { Some(t) if { k(); true } && let Some(k) = t && { k(); true } "
+        "=> { k(); 0 } _ => 0 } }",
+        [("unused.return", 2, 67)],
+    ),
+    (
+        "fn k() -> bool { true }\n"
+        "pub fn f(x: Option<Option<i32>>) -> i32 { "
+        "match x { Some(t) if let Some(a) = t && let Some(k) = k().then_some(a) => k, "
+        "_ => 0 } }",
+        [],
+    ),
+    (
+        "pub fn f(k: i32, x: Option<Option<Option<i32>>>) -> i32 { "
+        "match x { Some(t) if let Some(a) = t && let Some(k) = Some(k) => k, _ => 0 } }",
+        [],
+    ),
+    (
+        "pub fn f(k: i32, x: Option<Option<Option<i32>>>) -> i32 { "
+        "match x { Some(t) if let Some(a) = t && { let _ = k; true } "
+        "&& let Some(k) = Some(k) => k, _ => 0 } }",
+        [],
+    ),
+    (
+        "pub fn f(k: Option<i32>, x: Option<Option<i32>>) -> i32 { "
+        "match x { Some(k) if let Some(k) = k => k, _ => 0 } }",
+        [("unused.parameter", 1, 10)],
+    ),
+    (
+        "pub fn f(t: Option<fn() -> i32>, x: Option<Option<fn() -> i32>>) -> i32 { "
+        "match x { Some(t) if let Some(k) = t.clone() => k(), _ => 0 } }",
+        [("unused.parameter", 1, 10)],
+    ),
+    (
+        "pub fn f(t: Option<i32>, x: Option<Option<i32>>) -> i32 { "
+        "match x { Some(t) if let Some(k) = { t } => k, _ => 0 } }",
+        [("unused.parameter", 1, 10)],
+    ),
+    (
+        "pub fn f(t: i32, x: Option<i32>) { "
+        "match x { Some(t) if let k = t => { let _ = k; } _ => {} } }",
+        [("unused.parameter", 1, 10)],
+    ),
+    (
+        "pub fn f(t: Option<i32>, x: Option<Option<i32>>) -> i32 { "
+        "match x { Some(ref t) if let Some(k) = t.as_ref() => *k, _ => 0 } }",
+        [("unused.parameter", 1, 10)],
+    ),
+]
+
+
+@pytest.mark.parametrize(("source", "expected"), _GUARD_ARM_SEQUENCE)
+def test_match_arm_guard_sequence_binds_pattern_then_operands(
+    source: str, expected: list[Diagnostic]
+) -> None:
+    """An arm pattern binds before its guard, and each operand sees the lets ahead of it.
+
+    Two rows pin the same shape: the first is a syntax-only reproduction whose call goes
+    through an unwrapped ``Option`` (no such Rust type), the second is its type-correct
+    counterpart, and both must report the shadowed free function.
+    """
+    assert _diagnostics(source) == expected
+
+
+_GUARD_ARM_NEIGHBOURS = [
+    (
+        "pub fn f(t: Option<i32>, x: Option<Option<i32>>) -> i32 { "
+        "match x { Some(t) if t.is_some() => 1, _ => 0 } }",
+        [("unused.parameter", 1, 10)],
+    ),
+    (
+        _GUARD_FREE_K + "struct S { t: Option<fn() -> i32> }\npub fn f(s: S) -> i32 { "
+        "match s { S { t } if let Some(k) = t => k(), _ => 0 } }",
+        [("unused.function", 1, 4)],
+    ),
+    (
+        _GUARD_FREE_K + "pub fn f(x: Option<(Option<fn() -> i32>, i32)>) -> i32 { "
+        "match x { Some((t, _)) if let Some(k) = t => k(), _ => 0 } }",
+        [("unused.function", 1, 4)],
+    ),
+    (
+        _GUARD_FREE_K + "pub fn f(x: Option<Option<fn()>>) { "
+        "match x { Some(t) if let Some(k) = t => { { k(); } } _ => {} } }",
+        [("unused.function", 1, 4)],
+    ),
+    (
+        "pub fn f(x: Option<Option<i32>>) -> i32 { "
+        "match x { Some(_) | None if let Some(k) = None::<i32> => k, _ => 0 } }",
+        [],
+    ),
+    (
+        "pub fn f(k: bool, x: bool) { "
+        "match x { _ if k && let Some(k) = None::<bool> => { let _ = k; } _ => {} } }",
+        [],
+    ),
+    (
+        _GUARD_FREE_K + "pub fn f(x: Option<Option<fn()>>) -> i32 { "
+        "match x { Some(t) if let Some(a) = t && { k(); true } && { k(); true } "
+        "=> { a(); 0 } _ => 0 } }",
+        [("unused.return", 2, 86), ("unused.return", 2, 103)],
+    ),
+    (
+        "pub fn f(x: Option<Option<Option<fn()>>>) { "
+        "match x { Some(t) if let Some(a) = t && let Some(k) = a => { k(); } _ => {} } }",
+        [],
+    ),
+    (
+        _GUARD_FREE_K + "pub fn f(a: i32, x: Option<Option<Option<fn()>>>) { "
+        "match x { Some(t) if let Some(a) = t && let Some(k) = a => { k(); } _ => {} } }",
+        [("unused.function", 1, 4), ("unused.parameter", 2, 10)],
+    ),
+    (
+        "pub fn f(t: bool, x: Option<bool>) { "
+        "match x { Some(t) if t && let Some(t) = Some(true) => { let _ = t; } _ => {} } }",
+        [("unused.parameter", 1, 10)],
+    ),
+    (
+        _GUARD_FREE_K + "pub fn f(x: Option<Option<fn()>>) { "
+        "match x { Some(t) if let Some(k) = t && { k(); true } => {} _ => {} } }",
+        [("unused.function", 1, 4)],
+    ),
+    (
+        _GUARD_FREE_K + "pub fn f(x: Option<Option<fn()>>) { "
+        "match x { Some(t) if let Some(k) = t && { let _ = || k(); true } => {} _ => {} } }",
+        [("unused.function", 1, 4)],
+    ),
+    (
+        _GUARD_FREE_K + "pub fn f(x: Option<Option<fn()>>) { "
+        "match x { Some(t) if let Some(k) = t && { k(); true } => { let _ = || k(); } "
+        "_ => {} } }",
+        [("unused.function", 1, 4)],
+    ),
+    (
+        "pub fn f(t: Option<i32>, x: Option<Option<i32>>) -> i32 { "
+        "match x { Some(t) => match Some(1) { _ if let Some(k) = t => k, _ => 0 } _ => 0 } }",
+        [("unused.parameter", 1, 10)],
+    ),
+    (
+        _GUARD_FREE_K + "pub fn f(t: Option<fn()>, x: bool) { "
+        "if let Some(k) = None::<fn()> && x { k(); } }",
+        [("unused.function", 1, 4), ("unused.parameter", 2, 10)],
+    ),
+]
+
+
+@pytest.mark.parametrize(("source", "expected"), _GUARD_ARM_NEIGHBOURS)
+def test_match_arm_guard_neighbours_keep_their_own_regions(
+    source: str, expected: list[Diagnostic]
+) -> None:
+    """Operands before a let, plain blocks and if-let chains stay outside the new region."""
+    assert _diagnostics(source) == expected
+
+
+_USE_OUTER_K = "fn k() -> i32 { 17 }\n"
+
+_USE_NAMESPACE_TARGETS = [
+    (
+        "mod a { pub type Both = u16; pub fn Both() {} }\n"
+        + _USE_OUTER_K
+        + "pub fn f() { use crate::a::Both as k; k(); }",
+        [("unused.function", 2, 4)],
+    ),
+    (
+        "mod a { pub trait Both {} pub fn Both() {} }\n"
+        + _USE_OUTER_K
+        + "pub fn f() { use crate::a::Both as k; k(); }",
+        [("unused.function", 2, 4)],
+    ),
+    (
+        "mod a { pub mod Both {} pub fn Both() {} }\n"
+        + _USE_OUTER_K
+        + "pub fn f() { use crate::a::Both as k; k(); }",
+        [("unused.function", 2, 4)],
+    ),
+    (
+        "mod a { pub struct Both { f: u16 } pub fn Both() {} }\n"
+        + _USE_OUTER_K
+        + "pub fn f() { use crate::a::Both as k; k(); }",
+        [("unused.field", 1, 27), ("unused.function", 2, 4)],
+    ),
+    (
+        "mod a { pub union Both { a: u16 } pub fn Both() {} }\n"
+        + _USE_OUTER_K
+        + "pub fn f() { use crate::a::Both as k; k(); }",
+        [("unused.field", 1, 26), ("unused.function", 2, 4)],
+    ),
+    (
+        "mod a { pub type Both = fn(); pub fn Both() {} }\n"
+        + _USE_OUTER_K
+        + "pub fn f() { use crate::a::Both as k; k(); }",
+        [("unused.function", 2, 4)],
+    ),
+    (
+        "mod a { pub type Both = u16; pub const C: u8 = 1; pub fn Both() {} }\n"
+        + _USE_OUTER_K
+        + "pub fn f() { use crate::a::Both as k; k(); }",
+        [("unused.function", 2, 4)],
+    ),
+    (
+        "mod a { pub type Both = u16; pub fn Both() {} }\n"
+        + _USE_OUTER_K
+        + "pub fn f() { use crate::a::Both as k; let _w: k = 5; k(); }",
+        [("unused.function", 2, 4)],
+    ),
+    (
+        "mod a { pub mod b { pub type Both = u16; pub fn Both() {} } }\n"
+        + _USE_OUTER_K
+        + "pub fn f() { use crate::a::b::Both as k; k(); }",
+        [("unused.function", 2, 4)],
+    ),
+    (
+        "mod a { pub type Both = u16; pub fn Both() {} pub struct C; }\n"
+        + _USE_OUTER_K
+        + "pub fn g() { use crate::a::{Both as k, C}; k(); }",
+        [("unused.function", 2, 4)],
+    ),
+    (
+        "mod a { pub type Both = u16; pub fn Both() {} pub fn f() { "
+        "use self::Both as k; k(); } }\n" + _USE_OUTER_K,
+        [("unused.function", 2, 4)],
+    ),
+]
+
+
+@pytest.mark.parametrize(("source", "expected"), _USE_NAMESPACE_TARGETS)
+def test_use_value_target_is_chosen_by_namespace(source: str, expected: list[Diagnostic]) -> None:
+    """An imported name binds a value whenever one same-named target does."""
+    assert _diagnostics(source) == expected
+
+
+_USE_NAMESPACE_NEIGHBOURS = [
+    (
+        "mod a { pub fn Both() {} pub type Both = u16; }\n"
+        + _USE_OUTER_K
+        + "pub fn f() { use crate::a::Both as k; k(); }",
+        [("unused.function", 2, 4)],
+    ),
+    (
+        "mod a { pub enum Both { A } pub fn Both() {} }\n"
+        + _USE_OUTER_K
+        + "pub fn f() { use crate::a::Both as k; k(); }",
+        [("unused.function", 2, 4)],
+    ),
+    (
+        "mod a { pub type Both = u16; pub fn Both() {} }\n"
+        + _USE_OUTER_K
+        + "pub fn f() { use crate::a::*; Both(); }",
+        [("unused.function", 2, 4)],
+    ),
+    (
+        "mod a { pub struct Both(pub u16); }\n"
+        + _USE_OUTER_K
+        + "pub fn f() { use crate::a::Both as k; let _both: k = k(1); }",
+        [("unused.function", 2, 4)],
+    ),
+    (
+        "mod a { pub type Only = u16; }\n"
+        + _USE_OUTER_K
+        + "pub fn f() { use crate::a::Only as k; k(); }",
+        [("unused.return", 3, 39)],
+    ),
+    (
+        "mod a { pub fn Both() {} pub const C: u8 = 1; pub type Both = u16; }\n"
+        + _USE_OUTER_K
+        + "pub fn f() { use crate::a::Both as k; k(); }",
+        [("unused.function", 2, 4)],
+    ),
+    (
+        "mod a { pub type Both = u16; pub fn Both() {} }\n"
+        + _USE_OUTER_K
+        + "pub fn f() { use crate::a::Both as k; let _w: k = 5; }",
+        [("unused.function", 2, 4)],
+    ),
+    (
+        "mod a { pub struct Pair { pub f: i32 } pub fn Pair() {} }\n"
+        + _USE_OUTER_K
+        + "use crate::a::Pair as m;\npub fn g(x: &m) -> i32 { x.f }\npub fn h() { m(); }",
+        [("unused.function", 2, 4)],
+    ),
+    (
+        "mod a { pub fn Pair() {} pub struct Pair { pub f: i32 } }\n"
+        + _USE_OUTER_K
+        + "use crate::a::Pair as m;\npub fn g(x: &m) -> i32 { x.f }\npub fn h() { m(); }",
+        [("unused.function", 2, 4)],
+    ),
+    (
+        "mod a { pub type Both = u16; pub fn Both() {} }\n"
+        + _USE_OUTER_K
+        + "use crate::a::Both as m;\npub fn f() { m(); }",
+        [("unused.function", 2, 4)],
+    ),
+    (
+        "mod a { pub const V: fn() = || {}; }\n"
+        + _USE_OUTER_K
+        + "pub fn f() { use crate::a::V as k; k(); }",
+        [("unused.function", 2, 4)],
+    ),
+    (
+        "mod a { pub enum Both { A } pub fn Both() {} pub fn f() { use self::Both as k; k(); } }\n"
+        + _USE_OUTER_K,
+        [("unused.function", 2, 4)],
+    ),
+]
+
+
+@pytest.mark.parametrize(("source", "expected"), _USE_NAMESPACE_NEIGHBOURS)
+def test_use_namespace_neighbours_keep_their_targets(
+    source: str, expected: list[Diagnostic]
+) -> None:
+    """Value targets, globs, constructors and pure type aliases stay as they were."""
+    assert _diagnostics(source) == expected
+
+
+_LABEL_CALL = 'println!("{p}", p = 1);'
+_FN_LABEL = "pub fn f(p: i32) { " + _LABEL_CALL + " }"
+
+
+_STRING_ENCODER = "let p = serde_json::to_string(&1).unwrap();"
+
+_PAYLOAD_MACRO_RULES = (
+    "macro_rules! println { ($s:literal, $v:ident = $e:expr) => { let _ = &$e; }; "
+    "($($t:tt)*) => { let _ = 0; }; }\n"
+)
+
+
+_ENUM_TY = "pub enum Ty { A }\n"
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (
+            _ENUM_TY + "fn k() -> i32 { 17 }\npub fn f() { use crate::Ty as k; k(); }",
+            [("unused.return", 3, 34)],
+        ),
+        (
+            _ENUM_TY + "use crate::Ty as k;\nfn k() -> i32 { 17 }\n"
+            "pub fn f() { use crate::Ty as k; k(); }",
+            [("unused.return", 4, 34)],
+        ),
+        (
+            "mod m { pub enum Ty { A } }\npub trait Ty {}\nfn k() -> i32 { 17 }\n"
+            "pub fn f() { use crate::m::Ty as k; k(); }",
+            [("unused.return", 4, 37)],
+        ),
+    ],
+)
+def test_enumeration_name_stays_in_the_type_namespace(
+    source: str, expected: list[Diagnostic]
+) -> None:
+    """An imported enumeration names a type, so a same-named function stays the value."""
+    assert _diagnostics(source) == expected
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (
+            _ENUM_TY
+            + "fn k() -> i32 { 17 }\npub fn f() { use crate::Ty as k; let _x: k = Ty::A; }",
+            [("unused.function", 2, 4)],
+        ),
+        (
+            _ENUM_TY + "pub fn f() { use crate::Ty::A as k; let _x = k; }",
+            [],
+        ),
+    ],
+)
+def test_enumeration_neighbours_keep_their_namespace(
+    source: str, expected: list[Diagnostic]
+) -> None:
+    """Type-only enumeration imports and value enumeration variants keep their namespace."""
+    assert _diagnostics(source) == expected
+
+
+_CAPTURE_ENCODER = "let p = serde_json::to_string(&1).unwrap();"
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (
+            "trait Ty {}\npub fn f() { "
+            + _CAPTURE_ENCODER
+            + ' { use crate::Ty as p; let _ = println!("{p}"); } }',
+            [],
+        ),
+        (
+            "trait Ty {}\npub fn f() { "
+            + _CAPTURE_ENCODER
+            + ' { use crate::Ty as p; let _ = println!("{p}"); } println!("{}", p); }',
+            [],
+        ),
+        (
+            "trait Ty {}\nuse crate::Ty as p;\npub fn f() { "
+            + _CAPTURE_ENCODER
+            + ' let _ = println!("{p}"); }',
+            [],
+        ),
+    ],
+)
+def test_capture_lookup_asks_the_value_namespace(source: str, expected: list[Diagnostic]) -> None:
+    """A capture skips a same-named type-only import, so the encoded value reaches output."""
+    assert _diagnostics(source) == expected
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (
+            "trait Ty {}\npub fn f() { "
+            + _CAPTURE_ENCODER
+            + ' { use crate::Ty as p; let _ = format!("{p}"); } }',
+            [("type.broad", 2, 22)],
+        ),
+        (
+            "trait Ty {}\npub fn f() { "
+            + _CAPTURE_ENCODER
+            + ' { use crate::Ty as p; let _ = format!("{p}"); } println!("{}", p); }',
+            [("type.broad", 2, 22)],
+        ),
+        (
+            "trait Ty {}\npub fn f() { "
+            + _CAPTURE_ENCODER
+            + ' { use crate::Ty as p; let _ = println!("{p}", p = 1); } }',
+            [("type.broad", 2, 22)],
+        ),
+        (
+            "trait Ty {}\npub fn f() { "
+            + _CAPTURE_ENCODER
+            + ' { use crate::Ty as p; let _ = println!("{p}", p = 1); } println!("{}", p); }',
+            [],
+        ),
+    ],
+)
+def test_capture_namespace_neighbours_keep_their_internal_use(
+    source: str, expected: list[Diagnostic]
+) -> None:
+    """A format macro's named argument is a label, so the placeholder is not a capture.
+
+    The fourth row is the label control: ``p = 1`` names the argument explicitly, so
+    ``{p}`` reads that label instead of capturing the outer binding, and the encoding
+    stays unconsumed either way. Only losing the label recognition would report it; the
+    third row is the neighbour that keeps the capture an internal use.
+    """
+    assert _diagnostics(source) == expected
+
+
+_EXTERN_OUTER_K = "fn k() -> i32 { 17 }\n"
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (
+            _EXTERN_OUTER_K + "pub fn f() { extern crate core as k; k(); }",
+            [("unused.return", 2, 38)],
+        ),
+        (
+            _EXTERN_OUTER_K + "pub fn f() { extern crate core as k; let _ = k; }",
+            [],
+        ),
+        (
+            _EXTERN_OUTER_K + "pub fn f() { extern crate core as k; { k(); } }",
+            [("unused.return", 2, 40)],
+        ),
+        (
+            _EXTERN_OUTER_K + "pub fn f() { extern crate core as k; let _ = || k(); }",
+            [],
+        ),
+    ],
+)
+def test_extern_crate_module_name_never_binds_a_value(
+    source: str, expected: list[Diagnostic]
+) -> None:
+    """A crate alias names a module, so a bare value reference reaches the outer function."""
+    assert _diagnostics(source) == expected
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (
+            "fn h() -> i32 { 1 }\nuse crate::h as k;\npub fn f() { extern crate core as k; k(); }",
+            [("unused.return", 3, 38)],
+        ),
+        (
+            _EXTERN_OUTER_K
+            + "pub fn f() { extern crate core as k; let _ = k::ptr::null::<i32>(); }",
+            [("unused.function", 1, 4)],
+        ),
+        (
+            "pub fn f() { extern crate serde_json as sj; let _ = sj::to_string(&1); }",
+            [("type.broad", 1, 53)],
+        ),
+        (
+            "extern crate h as k;\n" + _EXTERN_OUTER_K + "pub fn f() { k(); }",
+            [("unused.return", 3, 14)],
+        ),
+        (
+            "fn h() -> i32 { 1 }\n"
+            + _EXTERN_OUTER_K
+            + "pub fn f() { extern crate core as k; use crate::h as k; k(); }",
+            [("unused.function", 2, 4), ("unused.return", 3, 57)],
+        ),
+    ],
+)
+def test_extern_crate_neighbours_keep_their_path_root(
+    source: str, expected: list[Diagnostic]
+) -> None:
+    """A qualified path root still reaches the crate, and an inner alias still wins."""
+    assert _diagnostics(source) == expected
+
+
+_PRECISION_ENCODER = "let p = serde_json::to_string(&1);"
+
+
+def _print_go(arguments: str) -> str:
+    """Spell the encoder fixture whose print macro reads one argument list."""
+    return f"pub fn go() {{ {_PRECISION_ENCODER} println!({arguments}); }}"
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (_print_go('"{:.*}", 2, msg=p.unwrap()'), []),
+        (_print_go('"{:.*} {}", 2, "abc", msg=p.unwrap()'), []),
+        (_print_go('"{:.*?}", 2, msg=p.unwrap()'), []),
+        (_print_go('"{:0.*}", 2, msg=p.unwrap()'), []),
+        (
+            "pub fn go() { " + _PRECISION_ENCODER + ' eprintln!("{:.*}", 2, msg=p.unwrap()); }',
+            [],
+        ),
+        (_print_go('"{:*>6.*}", 2, msg=p.unwrap()'), []),
+        (_print_go('"{:*<6}", msg=p.unwrap()'), []),
+        (
+            "pub fn go() { " + _PRECISION_ENCODER + ' { println!("{:.*}", 2, msg=p.unwrap()); } }',
+            [],
+        ),
+        (
+            "pub fn go() { let msg_width: usize = 2; "
+            + _PRECISION_ENCODER
+            + ' println!("{:.*}", msg_width, msg=p.unwrap()); }',
+            [],
+        ),
+    ],
+)
+def test_precision_and_width_star_consume_a_position(
+    source: str, expected: list[Diagnostic]
+) -> None:
+    """A ``.*`` precision reads the next positional argument before the value; a width
+    only accepts a count, while a ``*`` fill needs its own alignment."""
+    assert _diagnostics(source) == expected
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (_print_go('"{:.*}", 2, p.unwrap()'), []),
+        (_print_go('"{0:.1$}", p.unwrap(), 2'), []),
+        (_print_go('"{:.1}", msg=p.unwrap()'), []),
+        (_print_go('"{:width$}", msg=p.unwrap(), width = 2'), []),
+        (_print_go('"{:.width$}", msg=p.unwrap(), width = 2'), []),
+        (_print_go('"{1:.*}", 2, msg=p.unwrap()'), []),
+        (
+            "pub fn go() { let msg_width = 2; "
+            + _PRECISION_ENCODER
+            + ' println!("{:.*}", msg_width, p.unwrap()); }',
+            [],
+        ),
+        (
+            f"pub fn go() {{ {_PRECISION_ENCODER} let x = 1; "
+            'println!("{} {:.1}", x, msg=p.unwrap()); }',
+            [],
+        ),
+        (
+            f"pub fn go() {{ {_PRECISION_ENCODER} let x = 1; "
+            'println!("{:.*} {}", 2, x, msg=p.unwrap().len()); }',
+            [("type.broad", 1, 23)],
+        ),
+    ],
+)
+def test_fixed_precision_and_explicit_position_consume_nothing(
+    source: str, expected: list[Diagnostic]
+) -> None:
+    """Fixed widths, explicit ``N$`` positions and a derived payload stay internal uses."""
+    assert _diagnostics(source) == expected
+
+
+_INHERENT_ALIAS = "fn h() -> i32 { 1 }\nuse crate::h as k;\nstruct S;\n"
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (
+            _INHERENT_ALIAS + "impl S { const k: i32 = 1; fn m(&self) { k(); } }",
+            [("unused.function", 4, 31), ("unused.return", 4, 42)],
+        ),
+        (
+            _INHERENT_ALIAS + "trait T { type K; fn m(&self); }\n"
+            "impl T for S { type K = i32; fn m(&self) { k(); } }",
+            [("unused.return", 5, 44)],
+        ),
+        (
+            _INHERENT_ALIAS + "trait T { const k: i32; fn m(&self) { k(); } }\n"
+            "impl T for S { const k: i32 = 1; }",
+            [("unused.return", 4, 39)],
+        ),
+    ],
+)
+def test_associated_item_never_answers_a_bare_value_name(
+    source: str, expected: list[Diagnostic]
+) -> None:
+    """An impl's associated items are reached through their type, not by their bare name."""
+    assert _diagnostics(source) == expected
+
+
+def test_guard_operand_between_two_lets_reproduces_the_original_shape() -> None:
+    """Only the operand order is reproduced: the reported fixture bound a callable where it
+    declared an ``Option``, so the type-correct control lives in the sequence test above."""
+    source = (
+        _GUARD_FREE_K + "pub fn f(x: Option<Option<fn()>>) -> i32 { "
+        "match x { Some(t) if let Some(a) = t && { k(); true } && let Some(k) = a "
+        "=> { k(); 0 } _ => 0 } }"
+    )
+    assert _diagnostics(source) == [("unused.return", 2, 86)]
+
+
+_MOD_X_ITEMS = "mod a { pub mod X {} pub fn X() {} }\n"
+_OUTER_U8 = "fn k() -> u8 { 1 }\n"
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (
+            _MOD_X_ITEMS + _OUTER_U8 + "pub fn f() { use crate::a::X::{self as k}; k(); }",
+            [("unused.return", 3, 44)],
+        ),
+        (
+            "mod a { pub fn X() {} pub mod X { pub fn y() {} } }\n"
+            + _OUTER_U8
+            + "pub fn f() { use crate::a::X::y as k; k(); }",
+            [("unused.function", 2, 4)],
+        ),
+        (
+            "pub trait Ty {}\n" + _OUTER_U8 + "pub fn f() { use crate::Ty::{self as k}; k(); }",
+            [("unused.return", 3, 42)],
+        ),
+    ],
+)
+def test_self_import_names_the_parent_item_in_the_type_namespace(
+    source: str, expected: list[Diagnostic]
+) -> None:
+    """A ``self`` import names the parent module or type, never a same-named value."""
+    assert _diagnostics(source) == expected
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (
+            "mod a { pub fn Both() {} pub mod Both { pub fn g() -> i32 { 1 } } }\n"
+            "pub fn f() { use crate::a::Both::g as k; k(); }",
+            [("unused.return", 2, 42)],
+        ),
+        (
+            "mod a { pub mod Both { pub fn g() -> i32 { 1 } } pub fn Both() {} }\n"
+            "pub fn f() { use crate::a::Both::g as k; k(); }",
+            [("unused.return", 2, 42)],
+        ),
+    ],
+)
+def test_path_segment_only_descends_into_a_module(source: str, expected: list[Diagnostic]) -> None:
+    """A middle path segment continues through the module, whatever order declares it."""
+    assert _diagnostics(source) == expected
+
+
+_TRAIT_MEMBER_ALIAS = "fn h() -> i32 { 1 }\nuse crate::h as k;\nstruct S;\n"
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (
+            _TRAIT_MEMBER_ALIAS + "trait T { const k: i32; fn m(&self) { k(); } }\n"
+            "impl T for S { const k: i32 = 1; }",
+            [("unused.return", 4, 39)],
+        ),
+        (
+            _TRAIT_MEMBER_ALIAS
+            + "impl S { const k: i32 = 1; fn m(&self) -> i32 { k(); Self::k } }",
+            [("unused.function", 4, 31), ("unused.return", 4, 49)],
+        ),
+        (
+            _TRAIT_MEMBER_ALIAS + "impl S { fn m(&self) { k(); } const k: i32 = 1; }",
+            [("unused.function", 4, 13), ("unused.return", 4, 24)],
+        ),
+        (
+            _TRAIT_MEMBER_ALIAS + "impl S { const k: i32 = 1; fn m(&self) { k(); } }",
+            [("unused.function", 4, 31), ("unused.return", 4, 42)],
+        ),
+        (
+            _TRAIT_MEMBER_ALIAS + "impl S { const k: i32 = 1; fn m(&self) { let _ = Self::k; } }",
+            [("unused.function", 4, 31)],
+        ),
+        (
+            _TRAIT_MEMBER_ALIAS + "impl S { const k: i32 = 1; fn m(&self) { let _ = || k(); } }",
+            [("unused.function", 4, 31)],
+        ),
+    ],
+)
+def test_type_member_list_binds_no_bare_name(source: str, expected: list[Diagnostic]) -> None:
+    """An associated item beside a provided trait method is reached through its type only."""
+    assert _diagnostics(source) == expected
+
+
+_MACRO_USE_PRINT = (
+    "macro_rules! println { ($s:literal, $v:ident = $e:expr) => {{ let _ = &$v; }}; "
+    "($($t:tt)*) => {{ let _ = 0; }}; }"
+)
+_LABEL = 'println!("{p}", p = 1);'
+
+
+def test_outer_and_inner_macro_use_attributes_together_still_shadow_the_call() -> None:
+    """An outer and an inner ``#![macro_use]`` attribute on one module export it once."""
+    source = (
+        "#[macro_use]\nmod m {\n#![macro_use]\n"
+        + _MACRO_USE_PRINT
+        + "\n}\npub fn f(p: i32) { "
+        + _LABEL
+        + " }\n"
+    )
+    assert _diagnostics(source) == []
+
+
+def _nested_macro_use(depth: int, inner: str, tail: str) -> str:
+    """Wrap one inline body in ``depth`` nested ``#[macro_use]`` modules."""
+    text = inner
+    for level in range(depth):
+        text = f"#[macro_use] mod m{level} {{ {text} }}"
+    return text + "\n" + tail + "\n"
+
+
+@pytest.mark.parametrize("depth", [335])
+def test_deeply_nested_macro_use_modules_do_not_exhaust_the_stack(depth: int) -> None:
+    """A deep chain of exporting modules is walked without consuming Python stack frames.
+
+    The walk spends three frames per level, so 335 levels already cross the interpreter
+    limit while 100 levels never could.
+    """
+    source = _nested_macro_use(depth, _MACRO_USE_PRINT, "pub fn f(p: i32) { " + _LABEL + " }")
+    assert _diagnostics(source) == []
+
+
+def test_tuple_struct_import_keeps_its_value_constructor() -> None:
+    """A tuple struct still binds a value, so the call reads the imported constructor."""
+    source = (
+        "mod a { pub struct X(pub u8); }\nfn k() -> u8 { 1 }\n"
+        "pub fn f() { use crate::a::X as k; let x: k = k(1); let _ = x.0; }"
+    )
+    assert _diagnostics(source) == [("unused.function", 2, 4)]
+
+
+def test_known_limit_03_conditional_compilation_is_not_evaluated() -> None:
+    """Every ``cfg`` and ``cfg_attr`` item stays enabled instead of being evaluated.
+
+    A call written under ``#[cfg(any())]`` keeps counting as a read, so the private function
+    it calls is not reported. A same-named duplicate written beside a live one competes like
+    any other declaration: the first module answers ``crate::m::f``, so the discarded result
+    of its ``i32`` function is reported. A ``cfg_attr`` still contributes the suppression it
+    lists, and the labelled print it guards reads the parameter through its inline capture.
+    """
+    disabled_reader = "mod live{fn work(){}}\n#[cfg(any())] fn ghost(){crate::live::work();}\n"
+    assert _diagnostics(disabled_reader) == []
+    duplicate = (
+        "#[cfg(any())] mod m{pub fn f()->i32{1}} mod m{pub fn f(){}}\npub fn go(){crate::m::f();}\n"
+    )
+    assert _diagnostics(duplicate) == [("unused.return", 2, 13)]
+    suppression = (
+        "#[cfg_attr(any(), allow(dead_code))]\nmod m { "
+        + _MACRO_USE_PRINT
+        + " }\npub fn f(p: i32) { "
+        + _LABEL
+        + " }\n"
+    )
+    assert _diagnostics(suppression) == [("type.suppression", 1, 1)]
+
+
+def _encoder_alias_source(hops: int) -> str:
+    """Spell a chain of value aliases that ends at a recognized serializer call."""
+    aliases = "".join(f"let a{index} = a{index - 1};" for index in range(1, hops))
+    return (
+        "pub fn go() {\nlet a0 = serde_json::to_string;\n"
+        + aliases
+        + f"\nlet p = a{hops - 1}(&1);\n}}\n"
+    )
+
+
+def test_value_alias_chain_spends_a_fixed_spelling_budget() -> None:
+    """A long value alias chain yields no path spelling, while a short chain keeps it.
+
+    The spelling walk counts alias and syntax steps against a fixed budget, so 1042 hops
+    reach "unknown" instead of exhausting the interpreter stack. Unknown serializers are
+    never reported, so the long chain keeps only the metric findings.
+    """
+    assert _diagnostics(_encoder_alias_source(3)) == [("type.broad", 4, 9)]
+    long_chain = _diagnostics(_encoder_alias_source(1042))
+    assert long_chain
+    assert [finding for finding in long_chain if finding[0].startswith("type.")] == []
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        (
+            "pub struct S { pub n: i32 }\npub type Id<T = S> = T;\n"
+            "pub type T = crate::Id;\npub fn f(x: &T) -> i32 { x.n }\n"
+        ),
+        (
+            "pub struct S { pub n: i32 }\npub mod m { pub type Id<T = crate::S> = T; }\n"
+            "pub type T = m::Id;\npub fn f(x: &T) -> i32 { x.n }\n"
+        ),
+        (
+            "pub struct S { pub n: i32 }\npub type Id<T = S> = T;\n"
+            "pub type T = crate::Id;\npub fn f(x: &crate::T) -> i32 { x.n }\n"
+        ),
+    ],
+    ids=["V1", "V2", "V3"],
+)
+def test_defaulted_generic_alias_parameter_does_not_recurse(source: str) -> None:
+    """`type Id<T = S> = T` reuses the name of the alias `T`, so the walk must terminate."""
+    assert _diagnostics(source) == []
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        (
+            "pub struct C { n: i32 }\ntype A = m::B;\n"
+            "mod m { pub type B = C2; type C2 = super::A; }\npub fn f(x: &A) -> i32 { x.n }\n"
+        ),
+        (
+            "pub struct C { n: i32 }\ntype A = m::B;\n"
+            "mod m { pub type B = C2; type C2 = super::A; }\n"
+            "pub fn f(x: &crate::A) -> i32 { x.n }\n"
+        ),
+        (
+            "struct Left { n: i32 }\nstruct Right { n: i32 }\ntype Pick = crate::Again;\n"
+            "type Again = Pick;\npub fn read(x: &Pick) -> i32 { x.n }\n"
+        ),
+        (
+            "struct S { n: i32 }\ntype A = crate::m::B;\n"
+            "mod m { pub(crate) use crate::A as B; }\npub fn f(x: &A) -> i32 { x.n }\n"
+        ),
+        (
+            "struct S { n: i32 }\ntype A = crate::m::B;\n"
+            "mod m { pub(crate) use crate::A as B; }\n"
+            "pub fn f() { use crate::A as C; let _ = |x: &C| x.n; }\n"
+        ),
+    ],
+    ids=["K1", "K4", "A17", "UD01", "UD02"],
+)
+def test_type_alias_cycle_terminates_without_recursing(source: str) -> None:
+    """Rust rejects an alias cycle (E0391), so the walk keeps the annotation and stops.
+
+    syntax-only reproduction: rustc rejects these declarations, so only the parsed syntax
+    is meaningful; the analysis must terminate rather than exhaust the interpreter stack.
+    """
+    assert _diagnostics(source) == []
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (
+            "pub struct C { n: i32 }\ntype A = m::B;\nmod m { pub type B = super::A; }\n"
+            "pub fn f(x: &A) -> i32 { x.n }\n",
+            [],
+        ),
+        (
+            "pub struct C { n: i32 }\ntype A = B;\ntype B = A;\npub fn f(x: &A) -> i32 { x.n }\n",
+            [],
+        ),
+        (
+            "pub struct C { n: i32 }\ntype A = m::B;\n"
+            "mod m { pub type B = C2; type C2 = crate::C; }\npub fn f(x: &A) -> i32 { x.n }\n",
+            [],
+        ),
+        (
+            "struct S { n: i32 }\ntype A = crate::p::B;\n"
+            "mod p { pub(crate) type B = crate::q::C; }\n"
+            "mod q { pub(crate) type C = crate::A; }\npub fn f(x: &A) -> i32 { x.n }\n",
+            [],
+        ),
+    ],
+    ids=["K2", "K3", "K5", "UD03"],
+)
+def test_alias_cycle_controls_keep_the_evidence_they_reach(
+    source: str, expected: list[Diagnostic]
+) -> None:
+    """A path-only, a bare-only and an acyclic chain keep answering, and a re-export resolves.
+
+    syntax-only reproduction: K2, K3 and UD03 are rejected by rustc as alias cycles.
+    """
+    assert _diagnostics(source) == expected
+
+
+_STOPPED_PARAMETER_CASES: dict[str, tuple[str, list[Diagnostic]]] = {
+    "b-annotation-and-parameter-both-homonyms": (
+        (
+            "struct Id { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod p{pub(crate) type Id<R=crate::R>=R;}\n"
+            "pub fn read(x:&crate::p::Id)->i32{x.v}"
+        ),
+        [],
+    ),
+    "b-bare-annotation-shadow-default": (
+        (
+            "struct Id { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod p{type Id<R=crate::R>=R;pub fn read(x:&Id)->i32{x.v}}"
+        ),
+        [],
+    ),
+    "b-imported-annotation-shadow": (
+        (
+            "struct Id { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod p{pub(crate) type Id<R=crate::R>=R;}pub fn go(){use "
+            "crate::p::Id;let _=|x:&Id|->i32{x.v};}"
+        ),
+        [],
+    ),
+    "b-annotation-homonym-default": (
+        (
+            "struct Id { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod p{pub(crate) type Id<T=crate::R>=T;}\n"
+            "pub fn read(x:&crate::p::Id)->i32{x.v}"
+        ),
+        [],
+    ),
+    "b-double-ref-to-parameter": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "type Id<'a,L=R>=&'a &'a L; type Alias=Id<'static>;pub fn "
+            "read(x:&Alias)->i32{x.v}"
+        ),
+        [],
+    ),
+    "b-bare-reference-parameter": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "type Id<'x,L=R>=&'x L; type Alias=Id<'static>;pub fn "
+            "read(x:&Alias)->i32{x.v}"
+        ),
+        [],
+    ),
+    "b-const-and-own-param": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "type Id<const N:usize,L=R>=L; type Alias=Id<3>;pub fn "
+            "read(x:&Alias)->i32{x.v}"
+        ),
+        [],
+    ),
+    "b-qualified-no-default": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "mod m{pub(crate) type Id<L>=L;}type Alias=crate::m::Id<R>;pub fn "
+            "read(x:&Alias)->i32{x.v}"
+        ),
+        [],
+    ),
+    "b-alias-in-method-block": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "pub fn go(){type Id<L=R>=L; type Alias=Id;{let _=|x:&Alias|x.v;}}"
+        ),
+        [],
+    ),
+    "b-wrapped-qualified-vec": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "type Id<L=R>=std::vec::Vec<L>;type Alias=Id;pub fn "
+            "go(x:&Alias)->i32{x[0].v}"
+        ),
+        [],
+    ),
+    "b-raw-identifier-rhs": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "type Id<L=R>=r#L;type Alias=Id;pub fn read(x:&Alias)->i32{x.v}"
+        ),
+        [],
+    ),
+    "b-lifetime-and-const": (
+        (
+            "struct L { v:i32 }\n"
+            "struct R { v:i32 }\n"
+            "type Id<'a,const N:usize,L=R>=&'a L;type Alias=Id<'static,5>;pub "
+            "fn read(x:&Alias)->i32{x.v}"
+        ),
+        [],
+    ),
+    "B-B-closure-param-bracketed-stop": (
+        (
+            "struct Id { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "trait Tr{type Id;} struct W; impl Tr for W{type Id=crate::R;}\n"
+            "mod p{pub(crate) type Id=<crate::W as crate::Tr>::Id; pub fn "
+            "go(){let _=|x:&Id|->i32{x.v};}}"
+        ),
+        [],
+    ),
+    "B-B-param-middle-reexport-homonym": (
+        (
+            "struct Id { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod p{pub(crate) use crate::q::inner as sub;} mod q{pub(crate) "
+            "mod inner{pub(crate) type Id=crate::R;}}\n"
+            "mod m{pub(crate) type Id=crate::p::sub::Id; pub fn "
+            "read(x:&Id)->i32{x.v}}"
+        ),
+        [],
+    ),
+    "B-B-two-hop-stop-at-second": (
+        (
+            "struct Id { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod p{pub(crate) type Id=Mid; pub(crate) type Mid<T=crate::R>=T; "
+            "pub fn read(x:&Id)->i32{x.v}}"
+        ),
+        [],
+    ),
+    "B-B-impl-method-param-homonym": (
+        (
+            "struct Id { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod p{pub(crate) type Id<T=crate::R>=T; pub struct S; impl S{pub "
+            "fn read(&self, x:&Id)->i32{x.v}}}"
+        ),
+        [],
+    ),
+    "B-B-trait-default-method-param-homonym": (
+        (
+            "struct Id { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod p{pub(crate) type Id<T=crate::R>=T; pub trait Q{fn "
+            "read(&self, x:&Id)->i32{x.v}}}"
+        ),
+        [],
+    ),
+    "i2-07 trait method param, own-module alias with default": (
+        (
+            "struct Id { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod p{type Id<R=crate::R>=R;pub trait T{fn "
+            "read(&self,x:&Id)->i32{x.v}}pub struct S;impl T for S{}}\n"
+        ),
+        [],
+    ),
+    "i2-08 sibling module imports the alias, param homonym": (
+        (
+            "struct Id { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod p{pub(crate) type Id<R=crate::R>=R;}mod q{use "
+            "crate::p::Id;pub fn read(x:&Id)->i32{x.v}}\n"
+        ),
+        [],
+    ),
+    "i2-09 impl method param, own-module alias with default": (
+        (
+            "struct Id { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod p{type Id<R=crate::R>=R;pub struct S;impl S{pub fn "
+            "read(&self,x:&Id)->i32{x.v}}}\n"
+        ),
+        [],
+    ),
+    "i2-10 stopped param is reassigned inside the body": (
+        (
+            "struct Id { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod p{type Id<R=crate::R>=R;pub fn read(mut "
+            "x:&Id)->i32{x=&crate::R{v:1};x.v}}\n"
+        ),
+        [("unused.field", 1, 13)],
+    ),
+    "i2-11 two stopped params, both homonyms, both fields read": (
+        (
+            "struct Id { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod p{type Id<R=crate::R>=R;type Jj<X=crate::R>=X;pub fn "
+            "read(x:&Id,y:&Jj)->i32{x.v+y.v}}\n"
+        ),
+        [],
+    ),
+    "i2-12 self-rooted qualified annotation to a defaulted alias": (
+        (
+            "struct Id { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod p{type Id<R=crate::R>=R;pub fn read(x:&self::Id)->i32{x.v}}\n"
+        ),
+        [],
+    ),
+}
+
+
+_RESULT_POSITION_CASES: dict[str, tuple[str, Policy, list[Diagnostic]]] = {
+    "B-result-position-homonym": (
+        (
+            "struct Id { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod p{pub(crate) type Id<T=crate::R>=T; pub fn mk(v:i32)->Id{crate::R{v}} pub"
+            " fn go()->i32{mk(1).v}}"
+        ),
+        Policy(),
+        [],
+    ),
+    "B-result-position-let-binding": (
+        (
+            "struct Id { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod p{pub(crate) type Id<T=crate::R>=T; pub fn mk(v:i32)->Id{crate::R{v}} pub"
+            " fn go()->i32{let y=mk(1); y.v}}"
+        ),
+        Policy(),
+        [],
+    ),
+    "B-let-annotation-homonym": (
+        (
+            "struct Id { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod p{pub(crate) type Id<T=crate::R>=T; pub fn go(r:crate::R)->i32{let y:&Id=&r;"
+            " y.v}}"
+        ),
+        Policy(),
+        [("unused.field", 2, 12)],
+    ),
+    "B-discarded-result-of-stopped-alias": (
+        (
+            "struct Id { v:bool }\n"
+            "struct R { v:i32 }\n"
+            "mod p{pub(crate) type Id<T=crate::R>=T; pub fn mk()->Id{todo!()} pub fn go(){mk();}}"
+        ),
+        Policy(),
+        [("unused.field", 1, 13), ("unused.field", 2, 12), ("unused.return", 3, 78)],
+    ),
+    "B-boundary-converter-returns-stopped-alias": (
+        (
+            "struct R { v:i32 }\n"
+            "use ext::fetch;\n"
+            "type Out<T=R>=T;\n"
+            "pub fn conv(raw: ext::Value)->Out{R{v:raw.n}}\n"
+            "pub fn go()->i32{let raw=fetch(); conv(raw).v}"
+        ),
+        Policy(third_party_modules=("ext",)),
+        [],
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    list(_STOPPED_PARAMETER_CASES.values()),
+    ids=list(_STOPPED_PARAMETER_CASES),
+)
+def test_a_stopped_parameter_annotation_gives_no_type_evidence(
+    source: str, expected: list[Diagnostic]
+) -> None:
+    """A parameter whose annotation chain stops has no type for its member reads.
+
+    The written annotation names a declaration the file never confirms, so the reads stay
+    unresolved and no in-file type of the same name answers for them; this holds for a
+    method parameter, a closure parameter and a parameter that is reassigned in the body.
+    The result position is different: it keeps the declared value but offers no type
+    evidence for a stopped chain either (see `_RESULT_EVIDENCE_CASES`). The rows that
+    assert `[]` also accept the Rust-correct `unused.field (1,13)`.
+    """
+    assert _diagnostics(source) == expected
+
+
+@pytest.mark.parametrize(
+    ("source", "policy", "expected"),
+    list(_RESULT_POSITION_CASES.values()),
+    ids=list(_RESULT_POSITION_CASES),
+)
+def test_a_stopped_result_annotation_keeps_its_written_type(
+    source: str, policy: Policy, expected: list[Diagnostic]
+) -> None:
+    """A stopped result keeps its written declaration as the result contract reads it.
+
+    The name keeps the name-based identification of the changed-audit gate, while these
+    assertions record the behavior of the current rule: the declaration still proves the
+    function returns a value, so the discarded-result warning and the typed converter
+    reading stay as they are, while the written name is no evidence for the type, so a
+    member read of the result stays unresolved instead of binding to a same-named in-file
+    type. The `let` annotation position keeps the pre-existing false positive, because it
+    never passes through the result hook.
+    """
+    findings = _findings(source, policy)
+    assert sorted((finding.rule, finding.line, finding.column) for finding in findings) == expected
+
+
+_RESULT_EVIDENCE_CASES: dict[str, tuple[str, list[Diagnostic]]] = {
+    "B-result-qself-tail-correct": (
+        (
+            "struct L { v:bool }\nstruct R { v:i32 }\ntrait Tr{type R;} struct X; impl Tr for X"
+            "{type R=crate::R;} mod m{pub(crate) type L=<crate::X as crate::Tr>::R;pub fn make("
+            ")->L{crate::R{v:2}} pub fn run()->i32{make().v}}"
+        ),
+        [],
+    ),
+    "B08-result-tail-was-correct": (
+        (
+            "struct L { v:bool }\nstruct R { v:i32 }\nmod q{pub(crate) use crate::R;} mod p{pub"
+            "(crate) use crate::q as hop;} mod m{pub(crate) type L=crate::p::hop::R; pub fn mak"
+            "e()->L{crate::R{v:1}} pub fn run()->i32{make().v}}"
+        ),
+        [],
+    ),
+    "B-result-qself-local": (
+        (
+            "struct L { v:bool }\nstruct R { v:i32 }\ntrait Tr{type R;} struct X; impl Tr for X"
+            "{type R=crate::R;} mod m{pub(crate) type L=<crate::X as crate::Tr>::R;pub fn make("
+            ")->L{crate::R{v:2}} pub fn run()->i32{let tmp=make();tmp.v}}"
+        ),
+        [],
+    ),
+    "B-path-short-result": (
+        (
+            "struct L { v:bool }\nstruct R { v:i32 }\ntrait Tr {type L;} struct W; impl Tr for "
+            "W {type L=R;}\nfn make<A:Tr<L=R>>()->A::L {R{v:3}} pub fn run()->i32{make::<W>().v"
+            "}"
+        ),
+        [],
+    ),
+    "B-path-qual-result": (
+        (
+            "struct L { v:bool }\nstruct R { v:i32 }\ntrait Tr {type L;} struct W; impl Tr for "
+            "W {type L=R;}\nfn make<A:Tr<L=R>>()-><A as Tr>::L {R{v:3}} pub fn run()->i32{make:"
+            ":<W>().v}"
+        ),
+        [],
+    ),
+    "B07-outer-result-collision": (
+        (
+            "struct L { v:bool }\nstruct R { v:i32 }\ntrait Tr {type L;} struct W; impl Tr for "
+            "W {type L=R;}\nmod m{pub(crate) type L=<crate::W as crate::Tr>::L; pub fn make()->"
+            "L{crate::R{v:1}} pub fn run()->i32{make().v}}"
+        ),
+        [],
+    ),
+    "n1-qself-other-target": (
+        (
+            "struct L { v:bool }\nstruct R { v:i32 }\nstruct Q { v:u8 }\ntrait Tr{type R;} stru"
+            "ct X; impl Tr for X{type R=crate::Q;} mod m{pub(crate) type L=<crate::X as crate::"
+            "Tr>::R; pub fn make()->L{crate::Q{v:2}} pub fn run()->u8{make().v}}\n"
+        ),
+        [],
+    ),
+    "n2-reexport-renamed": (
+        (
+            "struct L { v:bool }\nstruct R { v:i32 }\nstruct Q { v:u8 }\nmod q{pub(crate) use c"
+            "rate::Q as R;} mod p{pub(crate) use crate::q as hop;} mod m{pub(crate) type L=crat"
+            "e::p::hop::R; pub fn make()->L{crate::Q{v:1}} pub fn run()->u8{make().v}}\n"
+        ),
+        [],
+    ),
+    "n3-qself-let-other": (
+        (
+            "struct L { v:bool }\nstruct R { v:i32 }\nstruct Q { v:u8 }\ntrait Tr{type R;} stru"
+            "ct X; impl Tr for X{type R=crate::Q;} mod m{pub(crate) type L=<crate::X as crate::"
+            "Tr>::R; pub fn make()->L{crate::Q{v:2}} pub fn run()->u8{let t=make(); t.v}}\n"
+        ),
+        [],
+    ),
+    "n5-discarded-stopped": (
+        (
+            "struct L { v:bool }\nstruct R { v:i32 }\ntrait Tr{type R;} struct X; impl Tr for X"
+            "{type R=crate::R;} mod m{pub(crate) type L=<crate::X as crate::Tr>::R; pub fn make"
+            "()->L{crate::R{v:2}} pub fn run(){make();}}\n"
+        ),
+        [("unused.field", 1, 12), ("unused.field", 2, 12), ("unused.return", 3, 158)],
+    ),
+    "n6-unit-alias-control": (
+        (
+            "struct L { v:bool }\nmod m{pub(crate) type U=(); pub fn act()->U{} pub fn run(){ac"
+            "t();}}\n"
+        ),
+        [("unused.field", 1, 12), ("unused.return", 2, 60)],
+    ),
+    "n7-self-result-control": (
+        (
+            "struct L { v:bool }\nstruct R { v:i32 }\nimpl R { fn new()->Self{R{v:1}} } pub fn "
+            "run()->i32{R::new().v}\n"
+        ),
+        [("unused.field", 1, 12)],
+    ),
+    "n8-plain-result-control": (
+        (
+            "struct L { v:bool }\nstruct R { v:i32 }\nfn make()->L{L{v:true}} pub fn run()->boo"
+            "l{make().v}\n"
+        ),
+        [("unused.field", 2, 12)],
+    ),
+    "n9-stopped-method-chain": (
+        (
+            "struct L { v:bool }\nstruct R { v:i32 }\ntrait Tr{type R;} struct X; impl Tr for X"
+            "{type R=crate::R;} mod m{pub(crate) type L=<crate::X as crate::Tr>::R; pub fn make"
+            "()->L{crate::R{v:2}} pub fn run()->i32{let a=make(); let b=a; b.v}}\n"
+        ),
+        [],
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    list(_RESULT_EVIDENCE_CASES.values()),
+    ids=list(_RESULT_EVIDENCE_CASES),
+)
+def test_a_stopped_result_alias_gives_no_type_evidence(
+    source: str, expected: list[Diagnostic]
+) -> None:
+    """A stopped result alias leaves a caller's member read unresolved.
+
+    The written name names a declaration the file never confirms, so the read is not bound
+    to a same-named in-file struct: a plain call, a `let` binding and a chain of `let`
+    bindings all stop, and so do the three neighbours whose target is a third struct (the
+    corpus accepts their conservative stop). A chain that resolves still reaches its class
+    (`n4`), `Self` still names the type of its impl (`n7`), an unaliased result keeps its
+    own type (`n8`), discarding a stopped result still reports `unused.return` (`n5`), and
+    the unit alias keeps the pre-existing gap that reads it as a value (`n6`).
+    """
+    assert _diagnostics(source) == expected
+
+
+def test_known_limit_01_only_inline_modules_of_this_file_answer_a_path() -> None:
+    """Only ``crate``/``self``/``super`` paths through inline modules reach a declaration.
+
+    A path the file confirms still resolves, so the member read binds its target and the
+    other same-named declaration is reported. A re-exported or globbed middle segment stays
+    unknown, so the last segment name keeps every same-named declaration reachable and
+    nothing is reported.
+    """
+    confirmed = (
+        "struct L { v:i32 }\nmod m { pub struct R { pub v: i32 } }\n"
+        "pub fn read(x: &crate::m::R) -> i32 { x.v }\n"
+    )
+    assert _diagnostics(confirmed) == [("unused.field", 1, 12)]
+    reexported = (
+        "struct L { v:i32 }\nstruct R { v:i32 }\n"
+        "mod a { pub(crate) use crate::R as Pick; }\n"
+        "pub fn read(x: &crate::a::Pick) -> i32 { x.v }\n"
+    )
+    assert _diagnostics(reexported) == []
+    globbed = (
+        "mod m { pub fn work() {} }\nmod n { pub(crate) use crate::m::*; }\n"
+        "pub fn go() { crate::n::work(); }\n"
+    )
+    assert _diagnostics(globbed) == []
+
+
+def test_known_limit_01_a_glob_call_can_bind_to_a_nearer_private_function() -> None:
+    """Known limit 1: a bare glob call binds to the nearer same-named private function.
+
+    This is the ``use crate::*`` control for that limit. rustc binds the call to the
+    crate-root ``h`` and warns the unused ``a::h``, while the audit reports the crate-root
+    ``h`` as ``unused.function`` (false positive) and stays silent about ``a::h`` (false
+    negative). An explicit ``use crate::h;`` resolves correctly, so this case pins the limit's
+    pre-existing behavior without changing the analysis.
+    """
+    globbed = (
+        "fn h() -> i32 { 1 }\n"
+        "mod a {\n"
+        "    fn h() -> i32 { 2 }\n"
+        "    pub mod b {\n"
+        "        use crate::*;\n"
+        "        pub fn go() -> i32 { h() }\n"
+        "    }\n"
+        "}\n"
+        "pub use a::b::go;\n"
+    )
+    assert _diagnostics(globbed) == [("unused.function", 1, 4)]
+    explicit = globbed.replace("use crate::*;", "use crate::h;")
+    assert _diagnostics(explicit) == [("unused.function", 3, 8)]
+
+
+def test_known_limit_04_type_aliases_and_renames_carry_no_type_evidence() -> None:
+    """An annotation naming a type alias or a rename carries no type evidence.
+
+    A confirmed inline-module path whose terminal is a type alias, a plain name this file
+    aliases or renames, and a result written with an alias all leave their member reads
+    unresolved, so the same-named fields they could name are not reported.
+    """
+    member = "struct L { v:bool }\nstruct R { v:i32 }\n"
+    alias = member + (
+        "mod m { pub(crate) type Pick = crate::R; }\n"
+        "pub fn read(x: &crate::m::Pick) -> i32 { x.v }\n"
+    )
+    assert _diagnostics(alias) == []
+    renamed = "struct R { v:i32 }\nuse crate::R as Pick;\npub fn read(x: &Pick) -> i32 { x.v }\n"
+    assert _diagnostics(renamed) == []
+    result = member + (
+        "type Pick = R;\npub fn make() -> Pick { R { v: 1 } }\npub fn run() -> i32 { make().v }\n"
+    )
+    assert _diagnostics(result) == []
+
+
+_USER_PRINT_MACRO = (
+    "macro_rules! println { ($s:literal, $v:ident = $e:expr) => { let _ = &$v; }; "
+    "($($t:tt)*) => { let _ = 0; }; }\n"
+)
+
+
+def test_known_limit_07_inline_captures_are_reads_and_macro_names_are_not_inspected() -> None:
+    """An inline capture counts as a read of the binding it names, whatever the macro is.
+
+    ``println!("{p}", p = 1)`` therefore keeps ``p`` as a read even though the standard macro
+    would read the named argument instead, a same-named user macro is not distinguished from
+    the standard one, and a plain capture such as ``println!("{level}")`` reads its parameter.
+    A name the call only passes as a named argument and never captures stays unreported as a
+    read, so the labelled argument keeps its diagnostic.
+    """
+    assert _diagnostics('pub fn f(p: i32) { println!("{p}", p = 1); }\n') == []
+    user_capture = (
+        "macro_rules! eprintln { ($s:literal, $v:ident = $e:expr) => { let _ = &$v; }; "
+        "($s:literal) => { let _ = &$s; }; }\n"
+        'pub fn show(p: i32) { eprintln!("value {p}"); }\n'
+    )
+    assert _diagnostics(user_capture) == []
+    assert _diagnostics('pub fn report(level: i32) { println!("{level}"); }\n') == []
+    labelled = 'pub fn send(msg: i32, p: i32) { println!("{}", msg = p); }\n'
+    assert _diagnostics(labelled) == [("unused.parameter", 1, 13)]
+
+
+def test_known_limit_07_a_named_argument_is_no_read_for_a_same_named_user_macro() -> None:
+    """A same-named user macro that reads its name token cannot be told from the standard one.
+
+    The call passes ``p`` only as a named argument, which no capture mentions, so the
+    parameter keeps its diagnostic even though this user macro's body reads ``$v``.
+    """
+    source = _USER_PRINT_MACRO + 'pub fn f(p: i32) { println!("{}", p = 7); }\n'
+    assert _diagnostics(source) == [("unused.parameter", 2, 10)]
+
+
+_REEXPORTED_FREE = "pub mod api {\n    pub use crate::source::*;\n    fn n() -> i32 { 8 }\n}\n"
+_REEXPORTED_ROW = "mod source {\n    pub struct Row;\n    impl Row { fn n(&self) -> i32 { 7 } }\n"
+
+
+def test_a_reexported_path_terminal_gives_no_type_evidence() -> None:
+    """A path terminal that only a re-export reaches carries no type evidence.
+
+    ``crate::api::Row`` names no item the reached inline module declares, so a parameter and
+    a result written with it stay untyped: the member read reaches no in-file method, the
+    method the call runs is therefore not reported, and the same-named free function is not
+    credited with that read.
+    """
+    parameter = (
+        _REEXPORTED_FREE
+        + _REEXPORTED_ROW
+        + "    pub fn run(row: &crate::api::Row) -> i32 { row.n() }\n}\n"
+    )
+    result = (
+        _REEXPORTED_FREE
+        + _REEXPORTED_ROW
+        + "    pub fn make() -> crate::api::Row { Row }\n"
+        + "    pub fn run() -> i32 { make().n() }\n}\n"
+    )
+    assert _diagnostics(parameter) == []
+    assert _diagnostics(result) == []
+    index = _rust_index(parameter)
+    free = next(
+        symbol
+        for symbol in index.symbols()
+        if symbol.kind == "function" and symbol.node.start_point.row == 2
+    )
+    assert free.name == "n" and free.reads == []
+
+
+_ID_VALUES = ("pub const ID: usize = 1;", "pub static ID: usize = 1;", "fn ID() -> i32 { 8 }")
+_GLOBBED_ID_PARAMETER = (
+    "mod source {\n"
+    "    pub struct ID {}\n"
+    "    impl ID { fn n(&self) -> i32 { 7 } }\n"
+    "    pub fn run(row: &crate::api::ID) -> i32 { row.n() }\n"
+    "}\n"
+)
+_GLOBBED_ID_RESULT = (
+    "mod source {\n"
+    "    pub struct ID {}\n"
+    "    impl ID { fn n(&self) -> i32 { 7 } }\n"
+    "    pub fn make() -> crate::api::ID { ID {} }\n"
+    "    pub fn run() -> i32 { make().n() }\n"
+    "}\n"
+)
+
+
+def _globbing_api(value: str) -> str:
+    """Spell the module that globs ``ID`` and declares a value under the same name."""
+    leader = "pub mod api {\n    pub use crate::source::*;\n    "
+    return leader + value + "\n    fn n() -> i32 { 8 }\n}\n"
+
+
+def _declaring_api(declaration: str) -> str:
+    """Spell the module that declares ``ID`` itself beside a same-named free function."""
+    leader = "pub mod api {\n    " + declaration + "\n"
+    return (
+        leader
+        + "    fn n() -> i32 { 8 }\n    pub fn run(row: &crate::api::ID) -> i32 { row.n() }\n}\n"
+    )
+
+
+def _declared(source: str, kind: str, row: int) -> Symbol:
+    """Return the declaration of one kind that starts on a zero-based source row."""
+    return next(
+        symbol
+        for symbol in _rust_index(source).symbols()
+        if symbol.kind == kind and symbol.node.start_point.row == row
+    )
+
+
+def test_a_value_namespace_terminal_is_no_type_evidence() -> None:
+    """A constant, static or function named like a globbed type is no type evidence.
+
+    ``api`` declares ``ID`` only in the value namespace and reaches the struct through a
+    glob, so a parameter and a result written with ``crate::api::ID`` stay untyped: the free
+    function gains no read, the ``ID::n`` the call actually runs is not reported, and a
+    value-namespace entry is never taken for a direct type declaration.
+    """
+    for value in _ID_VALUES:
+        parameter = _globbing_api(value) + _GLOBBED_ID_PARAMETER
+        result = _globbing_api(value) + _GLOBBED_ID_RESULT
+        assert _diagnostics(parameter) == []
+        assert _diagnostics(result) == []
+        assert _declared(parameter, "parameter", 8).type_evidence() is None
+        assert _declared(result, "function", 8).result_type is None
+        assert _declared(parameter, "function", 3).reads == []
+
+
+def test_every_type_category_that_declares_the_terminal_confirms_the_path() -> None:
+    """A module that declares the type itself still confirms the path it spells.
+
+    A struct, an enum and a union each confirm the terminal, so the method the call runs is
+    credited with the read and only the same-named free function is reported; a type alias
+    keeps its own criterion in the alias and rename regression above.
+    """
+    declarations = (
+        "pub struct ID {}\n    impl ID { fn n(&self) -> i32 { 7 } }",
+        "pub enum ID { A }\n    impl ID { fn n(&self) -> i32 { 7 } }",
+        "pub union ID { value: i32 }\n    impl ID { fn n(&self) -> i32 { unsafe { self.value } } }",
+    )
+    for declaration in declarations:
+        assert _diagnostics(_declaring_api(declaration)) == [("unused.function", 4, 8)]
+
+
+def test_a_qualified_macro_name_reaches_no_same_named_value() -> None:
+    """A macro name stays in the macro namespace, qualified or not, and its arguments read.
+
+    ``crate::work!()`` and ``work!()`` both leave the same-named private function unused,
+    while a value the call passes to the macro stays a read.
+    """
+    declarations = (
+        "#[macro_export]\nmacro_rules! work { ($($t:tt)*) => { 0 }; }\nfn work() -> i32 { 7 }\n"
+    )
+    assert _diagnostics(declarations + "pub fn run() -> i32 { work!() }\n") == [
+        ("unused.function", 3, 4)
+    ]
+    assert _diagnostics(declarations + "pub fn run() -> i32 { crate::work!() }\n") == [
+        ("unused.function", 3, 4)
+    ]
+    assert _diagnostics(declarations + "pub fn run() -> i32 { crate::work!(work()) }\n") == []
+
+
+def _unresolved(source: str) -> frozenset[str]:
+    """Return the names this snapshot's in-file keyword paths leave unresolved."""
+    from pluvy.languages.rust.modules import _module_uses
+
+    snapshot = Source("Example.rs", source.encode(), Language.RUST)
+    return _module_uses(_PARSER.tree(snapshot).root_node).unresolved
+
+
+def _aliased_macro_call(call: str) -> str:
+    """Spell the fixture whose macro is reached through a renamed re-export of ``std``."""
+    return (
+        "mod api { pub(crate) use std::println as work; }\n"
+        "use crate::api as work;\n"
+        "mod jobs { fn work() {} }\n"
+        "pub fn run() { " + call + " }\n"
+    )
+
+
+def _reexport_prefix_macro_call(call: str) -> str:
+    """Spell the fixture whose macro module is a renamed re-export of ``std::println``."""
+    return (
+        "mod api { pub(crate) use std::println; }\n"
+        "use crate::api as out;\n"
+        "mod task { fn out() {} }\n"
+        "pub fn run() { " + call + " }\n"
+    )
+
+
+def test_no_segment_of_a_qualified_macro_name_keeps_a_same_named_item_reachable() -> None:
+    """Every segment of a qualified macro name stays in the macro namespace.
+
+    ``crate::work::work!()`` and ``crate::out::println!()`` reach their macro through a
+    renamed re-export, so neither the alias segment nor a middle segment may keep the private
+    function of the same name reachable; the relative spellings agree, and a path the call
+    passes as a macro argument stays a read.
+    """
+    for build, call in (
+        (_aliased_macro_call, 'work::work!("ok");'),
+        (_reexport_prefix_macro_call, 'out::println!("hi");'),
+    ):
+        qualified = build("crate::" + call)
+        relative = build(call)
+        assert _diagnostics(qualified) == [("unused.function", 3, 15)]
+        assert _diagnostics(relative) == [("unused.function", 3, 15)]
+        assert _unresolved(qualified) == frozenset()
+        assert _unresolved(relative) == frozenset()
+    argument = (
+        "#[macro_export]\nmacro_rules! wrap { ($e:expr) => { $e }; }\n"
+        "fn helper() -> i32 { 9 }\n"
+        "pub fn run() -> i32 { crate::wrap!(crate::helper()) }\n"
+    )
+    assert _diagnostics(argument) == []
+    assert _unresolved(argument) == frozenset()
+
+
+_RELATIVE_MACRO_PREFIX = (
+    "mod api { pub(crate) mod log { pub(crate) use std::println; } }\n"
+    "use crate::api as facade;\n"
+    "mod jobs { fn log() {} }\n"
+    'pub fn run() { facade::log::println!("ok"); }\n'
+)
+_DEEP_RELATIVE_MACRO_PREFIX = (
+    "mod facade { pub(crate) mod b { pub(crate) mod c { pub(crate) use std::println; } } }\n"
+    "use crate::facade as shortcut;\n"
+    "mod other { fn shortcut() {} fn b() {} fn c() {} }\n"
+    'pub fn run() { shortcut::b::c::println!("ok"); }\n'
+)
+
+
+def test_no_prefix_of_a_relative_macro_name_is_a_member_read() -> None:
+    """A macro name reached through a renamed re-export keeps no prefix as a member read.
+
+    ``facade::log::println!`` and the ``crate::`` spelling name the same macro, and
+    ``shortcut::b::c::println!`` names it three segments deep, so no segment of any of them is
+    a member read: the private function of the same name keeps its diagnostic, the module
+    evidence and the index's unresolved member reads stay empty, an ordinary relative call
+    keeps its member treatment, and a macro argument still reads its path.
+    """
+    keyword = _RELATIVE_MACRO_PREFIX.replace(
+        "facade::log::println!", "crate::facade::log::println!"
+    )
+    assert _diagnostics(_RELATIVE_MACRO_PREFIX) == [("unused.function", 3, 15)]
+    assert _diagnostics(keyword) == [("unused.function", 3, 15)]
+    assert _diagnostics(_DEEP_RELATIVE_MACRO_PREFIX) == [
+        ("unused.function", 3, 16),
+        ("unused.function", 3, 33),
+        ("unused.function", 3, 43),
+    ]
+    for source in (_RELATIVE_MACRO_PREFIX, keyword, _DEEP_RELATIVE_MACRO_PREFIX):
+        assert _unresolved(source) == frozenset()
+        assert _rust_index(source).unresolved_reads == set()
+    ordinary = (
+        "mod api { pub(crate) mod log { pub(crate) fn write() {} } }\n"
+        "use crate::api as facade;\n"
+        "pub fn run() { facade::log::write(); }\n"
+    )
+    assert _diagnostics(ordinary) == []
+    assert _rust_index(ordinary).unresolved_reads == {"log", "write"}
+    argument = (
+        "#[macro_export]\nmacro_rules! wrap { ($e:expr) => { $e }; }\n"
+        "fn helper() -> i32 { 9 }\n"
+        "pub fn run() -> i32 { crate::wrap!(crate::helper()) }\n"
+    )
+    assert _diagnostics(argument) == []
+    assert _declared(argument, "function", 2).reads
+
+
+_MACRO_NAME_SEGMENTS = (
+    (
+        'pub fn run(println: i32) { std::println!("ok"); }\n',
+        [("unused.parameter", 1, 12)],
+    ),
+    (
+        'fn println() {}\npub fn run() { std::println!("ok"); }\n',
+        [("unused.function", 1, 4)],
+    ),
+    (
+        "mod m { pub(crate) use std::println as work; }\n"
+        'pub fn run(m: i32, work: i32) { m::work!("ok"); }\n',
+        [("unused.parameter", 2, 12), ("unused.parameter", 2, 20)],
+    ),
+    (
+        "mod m { pub(crate) use std::println as work; }\n"
+        'fn work() {}\npub fn run() { m::work!("ok"); }\n',
+        [("unused.function", 2, 4)],
+    ),
+    (
+        "mod api { pub(crate) mod log { pub(crate) use std::println; } }\n"
+        "use crate::api as facade;\n"
+        'pub fn run(facade: i32, log: i32, println: i32) { facade::log::println!("ok"); }\n',
+        [("unused.parameter", 3, 12), ("unused.parameter", 3, 25), ("unused.parameter", 3, 35)],
+    ),
+    (
+        "mod api { pub(crate) mod log { pub(crate) use std::println; } }\n"
+        "use crate::api as facade;\n"
+        "fn log() {}\n"
+        "fn println() {}\n"
+        'pub fn run() { facade::log::println!("ok"); }\n',
+        [("unused.function", 3, 4), ("unused.function", 4, 4)],
+    ),
+    ('pub fn run(info: i32) { log::info!("ok"); }\n', [("unused.parameter", 1, 12)]),
+)
+
+
+def test_no_segment_of_a_relative_macro_name_is_a_value_read() -> None:
+    """Every segment of a macro name stays out of the value namespace.
+
+    ``std::println!``, ``m::work!``, ``facade::log::println!`` and ``log::info!`` spell their
+    macro with segments that also name parameters or free functions. No segment is a value
+    read and no segment is an uncertain member read, so each same-named declaration keeps its
+    own diagnostic.
+    """
+    for source, expected in _MACRO_NAME_SEGMENTS:
+        assert _diagnostics(source) == expected
+        assert _rust_index(source).unresolved_reads == set()
+
+
+def test_a_relative_macro_prefix_hides_no_unused_function_across_files(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The relative macro prefix also hides no unused declaration across files.
+
+    ``jobs.rs`` declares the same-named method, so the short macro spelling is audited through
+    the CLI: the method keeps its ``unused.function`` diagnostic, exactly as with the
+    ``crate::`` spelling.
+    """
+    (tmp_path / ".pluvy").mkdir()
+    (tmp_path / ".pluvy/pluvy.json").write_text("{}\n")
+    (tmp_path / "jobs.rs").write_text("pub struct Widget;\nimpl Widget { fn log(&self) {} }\n")
+    library = (
+        "mod api { pub(crate) mod log { pub(crate) use std::println; } }\n"
+        "use crate::api as facade;\n"
+        "mod jobs;\n"
+        'pub fn run() { facade::log::println!("ok"); }\n'
+    )
+    (tmp_path / "lib.rs").write_text(library)
+    for call in ("facade::log::println!", "crate::facade::log::println!"):
+        (tmp_path / "lib.rs").write_text(library.replace("facade::log::println!", call))
+        assert main(["--root", str(tmp_path), "--all", "--format", "json"]) == 1
+        report = Report.model_validate_json(capsys.readouterr().out)
+        assert [(finding.rule, finding.path, finding.line) for finding in report.findings] == [
+            ("unused.function", "jobs.rs", 2)
+        ]
