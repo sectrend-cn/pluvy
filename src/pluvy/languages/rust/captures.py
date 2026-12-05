@@ -198,7 +198,9 @@ def _capture_names(literal: str) -> frozenset[str]:
 def _read_names(literal: str) -> frozenset[str]:
     """Combine inline captures with the named width and precision a placeholder reads."""
     return _capture_names(literal) | frozenset(
-        name for _, spec in _format_fields(literal) for name in _parameter_names(spec)
+        name
+        for _, spec in _format_fields(literal, brace_fill=True)
+        for name in _parameter_names(spec)
     )
 
 
@@ -211,8 +213,8 @@ def _parameter_names(spec: str) -> tuple[str, ...]:
 
 def _parameter_name(text: str) -> str:
     """Read the name a width or precision spells as ``name$`` instead of a count."""
-    name = text.partition("$")[0]
-    return name if name.isidentifier() else ""
+    name, marker, _ = text.partition("$")
+    return name if marker and name.isidentifier() else ""
 
 
 def _positional_arguments(literal: str) -> frozenset[int]:
@@ -252,8 +254,12 @@ def _spec_body(spec: str) -> str:
     return body.lstrip("+-#0")
 
 
-def _format_fields(literal: str) -> tuple[tuple[str, str], ...]:
-    """Read the argument field and format spec of every placeholder, honouring escapes."""
+def _format_fields(literal: str, *, brace_fill: bool = False) -> tuple[tuple[str, str], ...]:
+    """Read the argument field and format spec of every placeholder, honouring escapes.
+
+    ``brace_fill`` additionally skips a right brace used as the fill character of a
+    placeholder whose format spec continues with an alignment.
+    """
     fields: list[tuple[str, str]] = []
     index = 0
     while index < len(literal):
@@ -263,13 +269,26 @@ def _format_fields(literal: str) -> tuple[tuple[str, str], ...]:
         if literal[index] != "{":
             index += 1
             continue
-        end = literal.find("}", index + 1)
+        end = _field_end(literal, index + 1, brace_fill)
         if end < 0:
             break
         argument, _, spec = literal[index + 1 : end].partition(":")
         fields.append((argument.strip(), spec))
         index = end + 1
     return tuple(fields)
+
+
+def _field_end(literal: str, start: int, brace_fill: bool) -> int:
+    """Find the closing brace of one placeholder, skipping a right brace fill character."""
+    end = literal.find("}", start)
+    while (
+        brace_fill
+        and end > start
+        and literal[end - 1] == ":"
+        and literal[end + 1 : end + 2] in _ALIGNMENTS
+    ):
+        end = literal.find("}", end + 1)
+    return end
 
 
 def _internal_capture(owner: Node, name: str, values: ImportValues) -> bool:
