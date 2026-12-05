@@ -238,7 +238,7 @@ def _encoder_binding(body: str, tail: str) -> str:
 )
 def test_range_argument_stays_an_internal_use(argument: str) -> None:
     """A range built from the payload is derived data, not the payload reaching output."""
-    source = _encoder_binding(argument, 'println!("{}", p);')
+    source = _encoder_binding('println!("{}", p);', argument)
     assert _diagnostics(source) == [(_INTERNAL_USE, 2, 13)]
 
 
@@ -341,8 +341,8 @@ def test_try_suffix_keeps_wrapped_arguments_transparent(argument: str) -> None:
     [
         'println!("{}", (p,).0);',
         'println!("{}", &(p,).0);',
-        'println!("{}", p..);',
-        'println!("{}", &(p..));',
+        'println!("{:?}", p..);',
+        'println!("{:?}", &(p..));',
         'println!("{}", &(p.n));',
     ],
 )
@@ -873,7 +873,7 @@ def test_associated_function_keeps_its_own_call_paths(
     "argument",
     [
         'println!("{}", msg=p.unwrap(1));',
-        'println!("{msg}", msg=p..);',
+        'println!("{msg:?}", msg=p..);',
     ],
 )
 def test_named_derived_arguments_stay_an_internal_use(argument: str) -> None:
@@ -966,7 +966,7 @@ def test_try_suffix_stays_transparent_inside_a_print_argument(argument: str) -> 
     [
         'println!("{}", p.unwrap()?.as_str());',
         'println!("{:?}", (p,));',
-        'println!("{}", [p]);',
+        'println!("{:?}", [p]);',
         'println!("{}", p.unwrap(1));',
         'println!("{}", p.expect());',
     ],

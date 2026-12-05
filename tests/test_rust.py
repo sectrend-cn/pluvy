@@ -547,7 +547,7 @@ def test_rust_decoding_stays_internal_and_is_not_an_encoding_flow() -> None:
         'let record = (serde_json::to_string(&user)?, 1); println!("{}", record.1);',
         "let bytes = serde_json::to_vec(&user)?; "
         "std::io::Write::write_all(&mut Vec::new(), &bytes)?;",
-        "let bytes = serde_json::to_vec(&user)?; std::fs::write(&bytes, path)?;",
+        "let bytes = serde_json::to_string(&user)?; std::fs::write(&bytes, path)?;",
         "let value = serde_json::to_value(&user)?; fn inspect<T>(_value: T) {} inspect(value);",
     ],
 )
@@ -786,7 +786,7 @@ def test_rust_boundary_results_converted_by_recognized_forms(conversion: str) ->
     policy = Policy(third_party_modules=("vendor_api::Client",))
     content = (
         "use vendor_api::Client;\n"
-        "struct User;\n"
+        "type User = String;\n"
         "pub fn run() -> usize { let raw_input = Client::fetch(); " + conversion + " }\n"
     )
     assert _rules(content, policy, "type.boundary") == []
@@ -1247,7 +1247,10 @@ def test_rust_local_value_name_is_not_the_erased_json_value() -> None:
     assert [f for f in _check(local) if f.rule == "type.broad"] == []
     imported = "use serde_json::Value;\npub fn run(value: Value) {}\n"
     assert [(f.line, f.column) for f in _rules(imported, Policy(), "type.broad")] == [(2, 19)]
-    shadowed = "use serde_json::Value;\nstruct Value { n: i32 }\npub fn run(value: Value) {}\n"
+    shadowed = (
+        "use serde_json::Value;\n"
+        "mod inside { struct Value { n: i32 } pub fn run(value: Value) {} }\n"
+    )
     assert [f for f in _check(shadowed) if f.rule == "type.broad"] == []
 
 
@@ -1454,7 +1457,7 @@ def test_rust_encoding_reports_when_only_the_consumption_moves(body: str) -> Non
     ],
 )
 def test_rust_boundary_results_convert_through_data_flow(conversion: str) -> None:
-    prefix = "struct User;\nfn decode<T>(_input: &str) -> T { unimplemented!() }\n"
+    prefix = "type User = String;\nfn decode<T>(_input: &str) -> T { unimplemented!() }\n"
     direct = (
         prefix
         + "pub fn run() { let raw_input = vendor_api::Client::fetch(); "
@@ -2122,11 +2125,14 @@ def test_rust_wildcard_import_keeps_the_direct_path_identity() -> None:
     "order", [("serde_json",), ("serde_json", "vendor_api"), ("vendor_api", "serde_json")]
 )
 def test_rust_configured_encoder_crate_reports_boundary_and_broad(order: tuple[str, ...]) -> None:
-    content = "pub fn run(value: u32) -> Result<String, String> { serde_json::to_string(&value) }\n"
+    content = (
+        "pub fn run(value: u32) -> Result<String, serde_json::Error> "
+        "{ serde_json::to_string(&value) }\n"
+    )
     findings = _rules(content, _configured(*order), "type.broad")
     boundary = _rules(content, _configured(*order), "type.boundary")
-    assert [(f.line, f.column) for f in findings] == [(1, 52)]
-    assert [(f.line, f.column) for f in boundary] == [(1, 52)]
+    assert [(f.line, f.column) for f in findings] == [(1, 63)]
+    assert [(f.line, f.column) for f in boundary] == [(1, 63)]
 
 
 @pytest.mark.parametrize(
@@ -2164,7 +2170,7 @@ def test_rust_transparent_calls_require_matching_arity(call: str, reported: bool
 )
 def test_rust_macro_transparent_calls_count_top_level_arguments(call: str, reported: bool) -> None:
     content = (
-        "struct User;\nfn msg() -> String { String::new() }\n"
+        'struct User;\nfn msg() -> &\'static str { "reason" }\n'
         "pub fn run(user: &User) { let p = serde_json::to_string(&user); "
         'println!("{}", ' + call + "); }\n"
     )
@@ -2179,7 +2185,7 @@ def test_rust_macro_transparent_calls_count_top_level_arguments(call: str, repor
         ('payload = String::new(); println!("{payload}");', True),
         ('println!("{payload}");', False),
         ('println!("{payload:?}");', False),
-        ('println!(concat!("{", "payload", "}"), payload = "{payload}");', True),
+        ('println!(concat!("{}"), "{payload}");', True),
         ('println!("{p}", p = payload);', False),
         ('println!("{}", (payload));', False),
         ('println!("{}", ((payload)));', False),
@@ -2287,14 +2293,17 @@ def test_rust_inline_capture_resolves_the_captured_declaration(body: str, report
 
 
 @pytest.mark.parametrize(
-    ("body", "reported"),
+    ("encoder", "body", "reported"),
     [
-        ('println!("{}", &payload[..1]);', True),
-        ('println!("{}", payload.as_bytes()[0]);', True),
-        ("vendor::publish!(tag::<Option<u8>, u32>(), payload);", False),
+        ("to_string", 'println!("{}", &payload[..1]);', True),
+        ("to_vec", 'println!("{}", payload[0]);', True),
+        ("to_vec", 'println!("{:?}", payload);', False),
+        ("to_string", "vendor::publish!(tag::<Option<u8>, u32>(), payload);", False),
     ],
 )
-def test_rust_macro_argument_groups_keep_derived_values(body: str, reported: bool) -> None:
+def test_rust_macro_argument_groups_keep_derived_values(
+    encoder: str, body: str, reported: bool
+) -> None:
     policy = Policy.model_validate_json(
         '{"checkers": {"type.broad": {"encoding": {"outputs": [{"call": '
         '"vendor::publish", "arguments": [1]}]}}}}'
@@ -2303,7 +2312,7 @@ def test_rust_macro_argument_groups_keep_derived_values(body: str, reported: boo
         "fn tag<A, B>() -> u32 { 0 }\n"
         "struct User;\n"
         "pub fn run(user: &User) -> Result<(), Box<dyn std::error::Error>> { "
-        "let payload = serde_json::to_string(&user)?; " + body + " Ok(()) }\n"
+        "let payload = serde_json::" + encoder + "(&user)?; " + body + " Ok(()) }\n"
     )
     assert bool(_rules(content, policy, "type.broad")) is reported
 
@@ -2401,7 +2410,7 @@ def test_rust_dictionary_paths_match_the_type_rule_identity(annotation: str) -> 
     assert [(f.rule, f.line, f.column) for f in findings] == [("type.boundary", 4, 25)]
     assert _rules(turbofish, _configured("vendor_api::Client"), "type.broad")
     callback = use + (
-        "fn send(_value: i32) {}\n"
+        "use std::mem::drop as send;\n"
         "pub fn run() { Client::subscribe(|value: " + annotation + "| { send(value); }); }\n"
     )
     callbacks = _rules(callback, _configured("vendor_api::Client"), "type.boundary")
@@ -2677,7 +2686,7 @@ def test_rust_local_value_type_is_not_the_erased_json_value(annotation: str) -> 
     assert _rules(turbofish, policy, "type.boundary") == []
     assert _rules(turbofish, policy, "type.broad") == []
     external = (
-        "use vendor_api::Client;\nuse serde_json as sj;\nfn send(_value: i32) {}\n"
+        "use vendor_api::Client;\nuse serde_json as sj;\nuse std::mem::drop as send;\n"
         "pub fn run() { Client::subscribe(|value: " + annotation + "| { send(value); }); }\n"
     )
     assert _rules(external, policy, "type.boundary") == []
