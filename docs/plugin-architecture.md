@@ -93,89 +93,20 @@ is `PhantomData`, and non-wildcard struct pattern bindings as read.
 
 Single-file name resolution resolves only keyword-rooted paths (`crate::`,
 `self::`, `super::`) whose intermediate segments descend through inline `mod`
-declarations in the same file, together with `use` aliases rooted at those
-paths. Everything else is treated as unknown, with two conservative exits that
-both suppress false positives rather than guessing:
-
-- **Unknown keyword-rooted paths**: when a `crate::`, `self::` or `super::`
-  path cannot be confirmed through this file's inline `mod` declarations (for
-  example through a `use` re-export, a glob import, or `super::` stepping past
-  the file root), its final segment enters `ModuleUses.unresolved` and keeps
-  every same-named declaration in that file reachable (not reported). Explicitly
-  absolute `::`-prefixed paths do not enter `ModuleUses.unresolved`, so an
-  unreached local function called only through a leading `::` path (such as
-  `::api::work()` with `extern crate self as api;`) can still be reported; bare
-  identifier calls imported via a glob do not enter `ModuleUses.unresolved`
-  either—the shared index resolves them lexically, innermost scope first, so a
-  glob-imported call usually binds correctly, yet when an enclosing module
-  declares a same-named private function nearer than the glob's source the call
-  binds to that nearer item (reporting the glob's source-module function that
-  is actually called—whether declared at the crate root or in an inline
-  module—as a false positive and leaving the unused nearer function unreported;
-  an explicit import such as `use crate::h;` resolves correctly, see limit 1
-  below).
-- **Unconfirmed type annotations**: `result_type` (result position) and
-  `parameter_annotation` (parameter position) withhold type evidence (`None`)
-  when the annotation's outer type (looking through `&`/`&mut` and generic
-  wrappers such as `A<T>`) is a qualified path whose intermediate segments do
-  not descend through inline `mod` declarations in this file or whose terminal
-  is not a directly declared type (`struct`, `enum`, `union` or `trait`) in the
-  reached inline module (a terminal provided only via `pub use` / glob
-  re-export, or matched only by a same-named `fn`, `const`, `static` or `mod`,
-  gives no type evidence and stays unconfirmed), confirms to a `type` alias, or
-  uses a bare name declared as a `type` alias or `use … as` rename in the same
-  file. Member reads on that value therefore stay unresolved by member name
-  instead of binding to a same-named local type.
-
-Conditional compilation (`#[cfg(...)]` / `#[cfg_attr(...)]`) is not evaluated:
-gated items and reads count as enabled, and same-named items in one container
-resolve in source order. In lexical binding lookup (`_visible_binding`), value
-bindings and `use` aliases compete innermost scope first and stop at the
-innermost `mod` boundary (non-alias bare calls still resolve across `mod`
-through the shared index), with any `let` visible at the query point taking
-precedence over same-scope hoisted items (`fn`, `const`, `static`, tuple/unit
-`struct` constructors) and `use` aliases regardless of source order.
-`extern crate` declarations do not bind values (`binds_value` returns `False`),
-braced `struct` declarations (`struct K { x: i32 }`) alongside `type`, `enum`,
-`trait`, `union` and `mod` stay in the type namespace, a `use` alias whose
-in-file target resolves to a type-only item has `binds_value=False` (when a
-target module declares both a type and a value under one name, value lookup
-selects the value item and `use path::{self}` / `use path::{self as k}` stays
-type-only), and `impl`/`trait` member lists contribute no bare names while
-associated `fn` declarations have `binds_value=False`.
-
-Macro bodies stay untyped token trees: `macro_rules!` definition bodies are
-skipped completely by read collection (so fields or methods referenced only
-inside a macro definition body still report `unused.field` or
-`unused.function`), whereas `.name` and `::name` member tokens inside macro
-invocation arguments record unresolved member reads inside the `"rust"` interop
-group; encoder calls and broad markers written inside macro invocations are not
-inspected. For any macro invocation, inline format captures `{name}` as well as named
-format width and precision parameters (`{v:width$}`, `{v:.decimals$}`, requiring
-the `$` marker so plain format type letters such as `{v:x}` are not reads, and
-skipping a `}` fill character written before an alignment such as
-`{v:}>width$}`) in string literals count as reads of the visible value binding
-at the call site (without subtracting explicit `name = …` arguments); on the
-serialization side, named width/precision parameters are never treated as
-captures and `}`-fill skipping is not enabled, so format-spec modifiers after a
-`}` fill (such as `.*` in `{:}>.*}`) are not parsed while the argument before
-`:` in `{v:}>5}` is still captured. Format and print macros
-(`println!`, `print!`, `eprintln!`, `eprint!`, `format!`, `format_args!`) are
-recognized solely by final path segment without modeling `macro_rules!`
-shadowing; macro names—both bare (`work!()`) and qualified, whether
-keyword-rooted, absolute or relative at any depth (`crate::work!()`,
-`crate::m::work!()`, `self::m::work!()`, `facade::log::println!()`)—stay in the
-macro namespace at every path level of the macro-name field (including
-intermediate prefixes such as `crate::m` in `crate::m::work!()` and
-`facade::log` in `facade::log::println!()`): they match macros only, never
-count as value reads, unresolved member reads or call targets and never enter
-`ModuleUses.unresolved`, while reads inside macro invocation arguments remain
-unaffected. Loop labels
-(`'label:`) are not value reads. Files declaring an
-external submodule (`mod child;`) exempt private functions and methods declared
-directly at file level or inside inline `mod`/`impl`/`trait` bodies as well as
-all `struct`/`union` fields (including `pub`), without exempting nested
-functions or named closures inside function bodies.
+declarations in the same file, plus `use` aliases rooted at those paths.
+Unconfirmed keyword-rooted paths fall back to `ModuleUses.unresolved` (keeping
+same-named declarations reachable), and unconfirmed type annotations withhold
+type evidence (`None`) so member reads stay unresolved rather than mis-binding
+to a same-named local type. In lexical lookup (`_visible_binding`), value
+bindings and `use` aliases compete innermost scope first up to the innermost
+`mod` boundary, with visible `let` bindings outranking hoisted items and `use`
+aliases, while type-only items (`struct` with braces, `type`, `enum`, `trait`,
+`union`, `mod`), `extern crate`, type-only `use` aliases and `impl`/`trait`
+associated `fn` declarations stay out of value resolution (`binds_value=False`).
+Conditional compilation (`#[cfg]`) is not evaluated and macro bodies remain
+untyped token trees; exact resolution boundaries and conservative fallbacks are
+recorded in
+[Rust name-resolution known limits](#rust-name-resolution-known-limits).
 
 Session-scoped adapter instances are created through `for_session()`.
 `AnalysisSession` caches one session-scoped instance per composed adapter
@@ -269,206 +200,112 @@ across the six other built-in analyzers.
 ### Rust name-resolution known limits
 
 Twelve known Rust name-resolution, macro and changed-scope limits apply
-(user-visible entries are also documented on the affected checker pages):
+(user-visible entries are also summarized in the skill checker index and on
+affected checker pages):
 
 1. **Single-file analysis and keyword-rooted paths.** Each `.rs` file is
-   analyzed independently: out-of-line modules (`mod child;` and
-   `#[path = "..."] mod name;`), cross-file
-   `crate::…` paths, `pub use` re-exports, glob imports (`use m::*;`),
-   `extern crate self as name;` and explicitly absolute `::name::…` paths are
-   not followed. Because out-of-line modules are not followed into their target
-   file, private functions declared in that target file (for example `fn work`
-   in `api.rs` included via `#[path = "api.rs"] mod internal;` from another
-   file) can still be reported as `unused.function` when that file itself does
-   not call them or declare an out-of-line submodule; non-keyword external
-   crate imports (`use api as foreign;`, `extern crate api as foreign;`) never
-   link to a sibling local `.rs` file of the same name. Only keyword-rooted
-   paths (`crate::`, `self::`, `super::`)
-   whose intermediate segments descend through inline `mod` declarations in the
-   same file resolve to their target declaration. When a keyword-rooted path
-   cannot be confirmed through this file's inline `mod` items (for example
-   `crate::n::work()` through `mod n { pub(crate) use crate::m::*; }`,
-   `self::run_task()` inside a module with `use super::*;`,
-   `crate::via::hop::work()` where `via` comes from a `use` re-export, or
-   `pub(crate) use crate::a::b;` when `a::b` is not an inline item), its final
-   segment name is treated as used throughout the file (not reported).
-   Explicitly absolute `::`-prefixed paths do not receive that final-segment
-   exemption, so an unreached local function called only through a leading `::`
-   path (such as `extern crate self as api; fn work() {} pub fn go() { ::api::work(); }`)
-   still reports `unused.function` (a known false-positive limit).
-   Bare calls imported through a glob do not enter `ModuleUses.unresolved`; the
-   shared index resolves them lexically, innermost scope first. That usually
-   binds correctly—for example when the glob-imported item carries visibility
-   (`mod m { pub(crate) fn hidden() {} } use crate::m::*; pub fn go() { hidden(); }`)
-   or when a submodule calls a parent module's private function via
-   `use super::*;`—but when a module enclosing the call declares a same-named
-   private function nearer than the glob's source (whether that source is the
-   crate root or an inline module), the call binds to that nearer item,
-   reporting the actually called function in the glob's source module as a
-   false positive while leaving the unused nearer function unreported: in
-   `fn h() {} mod k { fn h() {} pub mod j { use crate::*; pub fn go() { h(); } } } pub use k::j::go;`
-   rustc calls the crate-root `h`, yet the crate-root `h` is reported as
-   `unused.function` (false positive) while the unused `k::h` is not reported
-   (false negative); an explicit `use crate::h;` resolves correctly (known
-   under-reporting also applies when two inline modules both declare
-   `pub fn hidden` and only one is glob-imported: the unused sibling is not
-   reported).
+   analyzed independently: out-of-line modules (`mod child;`,
+   `#[path = "..."] mod name;`), cross-file `crate::…` paths, `pub use`
+   re-exports, glob imports (`use m::*;`), `extern crate self as name;` and
+   leading `::` absolute paths are not followed across files, and non-keyword
+   external crate imports never link to sibling local `.rs` files. Only
+   keyword-rooted paths (`crate::`, `self::`, `super::`) descending through
+   inline `mod` declarations in the same file resolve to their target
+   declaration; unconfirmed keyword-rooted paths place their final segment in
+   `ModuleUses.unresolved` (keeping same-named declarations reachable). Leading
+   `::`-prefixed paths do not receive that exemption (false-positive limit for
+   `::api::work()` under `extern crate self as api;`). Bare calls imported via a
+   glob resolve lexically innermost-scope-first rather than entering
+   `ModuleUses.unresolved`: if an enclosing module declares a same-named private
+   function nearer than the glob's source, the call binds to the nearer item
+   (false positive on the glob source, false negative on the nearer item; an
+   explicit `use` resolves accurately, and unused siblings across multiple
+   modules declaring `pub fn hidden` are not reported).
 2. **Files declaring an out-of-line module.** Whenever a file contains
    `mod child;`, private functions and methods declared at file root or inside
    inline `mod`/`impl`/`trait` bodies, as well as all `struct` and `union`
    fields (including `pub`), are not reported. Nested functions and named
-   closures inside function bodies are still checked.
+   closures inside function bodies remain candidates.
 3. **Conditional compilation is not evaluated.** Every `#[cfg(…)]` and
    `#[cfg_attr(…)]` item (including `#[cfg(any())]`, `#[cfg(test)]` and feature
-   predicates) is treated as enabled, so calls and field reads inside them still
-   count (not reported). When `cfg`-gated same-named items coexist in the same
-   container, all of them participate in lookup and keyword-rooted paths bind to
-   the **first** declaration in source order, which can shift or add
-   diagnostics: for example,
-   `#[cfg(windows)] mod sys { pub fn f() -> i32 { 1 } } #[cfg(unix)] mod sys { pub fn f() {} }`
-   resolves `crate::sys::f();` to the first `sys` and warns `unused.return`, and
-   `mod m { #[cfg(any())] fn h() {} fn h() {} pub fn run() { self::h(); } }`
-   binds to the first `h` and reports the second `h` as `unused.function`.
-4. **Type aliases and unconfirmed type paths are not followed.** A parameter or
-   return type annotation written with a local `type` alias (`type A = B;`
-   followed by `A`), a `use … as` rename (`use crate::C as B;` followed by `B`),
-   or a qualified path not confirmed to a directly declared type (`struct`,
-   `enum`, `union` or `trait`) through this file's inline `mod` declarations
-   (`A::L`, `other::m::T`, or `crate::api::Row` when `api` exposes `Row` only
-   through `pub use crate::source::*;`—even if `api` also declares a same-named
-   `fn`, `const`, `static` or `mod`, which gives no type evidence) provides no
-   type evidence: member reads
-   through it are not attributed to any type and stay unresolved by member name,
-   so same-named fields and methods are **not reported** (and unconverted
-   callback parameters annotated with qualified or renamed `serde_json::Value`
-   spellings do not report `type.boundary`, while `type.broad` still reports
-   them). `Self` is resolved to the `impl` type only when written as bare
-   `Self` or a reference form (`&Self`, `&mut Self`, `&'a Self`, `&&Self`);
-   wrapped forms such as `Wrap<Self>` and `Option<&Self>` keep their outer type
-   as written.
+   predicates) is treated as enabled, and nested
+   `#[cfg_attr(..., cfg_attr(...))]` attributes are not expanded recursively.
+   When `cfg`-gated same-named items coexist in one container, keyword-rooted
+   paths bind to the **first** declaration in source order (which can shift
+   `unused.function` or `unused.return` findings).
+4. **Type aliases and unconfirmed type paths are not followed.** Parameter or
+   return annotations written with a local `type` alias, a `use … as` rename, or
+   a qualified path not confirmed to a directly declared type (`struct`, `enum`,
+   `union`, `trait`) through this file's inline `mod` declarations (including
+   re-exported terminals or terminals matched only by a same-named
+   `fn`/`const`/`static`/`mod`) provide no type evidence (`None`): member reads
+   stay unresolved by member name rather than mis-binding (and qualified or
+   renamed `serde_json::Value` callback parameters do not report `type.boundary`,
+   while `type.broad` still reports them). `Self` resolves to the `impl` type
+   only for bare `Self` and reference forms (`&Self`, `&mut Self`, `&'a Self`,
+   `&&Self`), leaving wrapped forms such as `Option<&Self>` as written.
 5. **Member reads with unknown receiver type.** When a receiver's type cannot be
-   determined—such as generics, trait objects, pattern bindings, or `.name` /
-   `::name` tokens inside macro arguments—the member name is treated as read
-   across Rust files, so same-named Rust fields and methods are not reported.
-   This uncertainty **never affects files in other languages**.
+   determined (generics, trait objects, pattern bindings, or `.name`/`::name`
+   tokens inside macro arguments), the member name is treated as read across
+   Rust files only and **never affects files in other languages**.
 6. **Same-scope value and type collisions.** Within one scope, a function shares
    a single symbol slot with a same-named `mod`, type, `extern crate` or
-   type-only `use`, so the later declaration overwrites the earlier one; raw
-   identifiers `r#p` and `p` are treated as distinct names; and block-local type
-   items (`struct`, `enum`, `trait`, `union`, `mod`) as well as associated
-   `const` items still participate in bare-name lookup.
-7. **Macros.** Macro bodies are not expanded. `macro_rules!` definition
-   bodies are skipped completely by read collection—tokens such as `$s.secret`
-   or `Type::method(...)` inside a definition body neither count as reads nor
-   contribute unresolved member reads—so fields or methods referenced only
-   inside a macro definition body are **still reported** (`unused.field` /
-   `unused.function`), for example `secret` in
-   `macro_rules! peek { ($s:expr) => { $s.secret }; }`. Only `.name` and
-   `::name` tokens inside macro **invocation arguments** contribute unresolved
-   member reads under limit 5 (so `println!("{}", s.secret)` does not report
-   `secret`). For any macro invocation, inline `{name}` captures and named
-   format width or precision parameters (`{v:width$}`, `{v:.decimals$}`,
-   requiring `$` and skipping a `}` fill character before an alignment such as
-   `{v:}>width$}`) inside string literals count as reads of the visible value
-   binding at the call site (on the usage-read side only: on the serialization
-   side, named width/precision parameters are never treated as captures and
-   `}`-fill skipping is not enabled, so format-spec modifiers after a `}` fill
-   such as `.*` in `{:}>.*}` are not parsed while the argument before `:` in
-   `{v:}>5}` is still captured); even when the same call passes an explicit `name = …` named
-   argument, `{name}` still counts as a read, so an actually unused `p` in
-   `println!("{p}", p = 7)` is **not reported** (under-reporting). Format and
-   print macros are recognized solely by final path segment without
-   distinguishing a locally redefined macro of the same name: its `name = …`
-   argument name is not counted as a read, so a call without `{p}` in the format
-   string (such as `println!("{}", p = 7)` invoking a local `println!` whose
-   macro body actually reads `$v`) can still report `unused.parameter`. Macro
-   names—both bare (`work!()`) and qualified, whether keyword-rooted, absolute
-   or relative at any depth (`crate::work!()`, `crate::m::work!()`,
-   `self::m::work!()`, `facade::log::println!()`)—stay in the macro namespace
-   at every path level of the macro-name field (including intermediate prefixes
-   such as `crate::m` in `crate::m::work!()` and `facade::log` in
-   `facade::log::println!()`): they match macros only, never count as value
-   reads or unresolved member reads, never match or consume same-named
-   functions or values and never enter `ModuleUses.unresolved`, while reads
-   inside macro invocation arguments remain unaffected.
+   type-only `use` (later overwrites earlier); raw identifiers `r#p` and `p` are
+   distinct names; and block-local type items (`struct`, `enum`, `trait`,
+   `union`, `mod`) plus associated `const` items still participate in bare-name
+   lookup.
+7. **Macros.** Macro bodies are not expanded. `macro_rules!` definition bodies
+   are skipped completely by read collection (so fields or functions referenced
+   only inside a definition body can still be reported), whereas `.name` and
+   `::name` tokens inside macro invocation arguments contribute unresolved
+   member reads under limit 5. For any macro invocation, inline `{name}`
+   captures and named format width/precision parameters (`{v:width$}`,
+   `{v:.decimals$}`, skipping `}` fill before alignment) count as reads of the
+   visible value binding without subtracting explicit `name = …` arguments
+   (under-reporting an unused `p` in `println!("{p}", p = 7)`); on the
+   serialization side, named width/precision parameters are not captures and
+   `}`-fill skipping is not enabled. Format and print macros (`println!`,
+   `print!`, `eprintln!`, `eprint!`, `format!`, `format_args!`) are matched
+   solely by final path segment without modeling `macro_rules!` shadowing (their
+   `name = …` labels are not counted as reads). Macro names—bare or qualified at
+   any depth—stay in the macro namespace at every path segment and never count
+   as value reads, unresolved member reads, call targets or
+   `ModuleUses.unresolved`, while reads inside macro arguments stay unaffected.
 8. **Assertion macro recognition.** `assert!`, `assert_eq!`, `assert_ne!`,
    `debug_assert!`, `debug_assert_eq!` and `debug_assert_ne!` are recognized by
    final path segment (`std::` and `core::` prefixes match as well); locally
    redefined macros with those names are not distinguished.
-9. **`unused.return` scope.** Discarded-result warnings apply only to functions
-   with a declared non-unit return type (or proven non-unit value bodies),
-   judging the written return annotation without inspecting `async`,
-   `#[must_use]` or type-alias targets. Two opposite limitations result:
-   discarding the `Future` of an unannotated `async fn` (`async fn work() {}`
-   followed by `work();`) or a value from a `#[must_use]` function without a
-   return annotation is **not reported** (under-reporting), whereas a unit
-   return type written through a type alias (`type U = (); fn f() -> U { () }`)
-   is treated as non-unit and **still warns** `unused.return` when discarded.
-10. **Callable spellings and alias depth.** Two distinct limits apply:
-    parenthesized `transmute` calls (`(std::mem::transmute)(x)`) are not matched
-    by the `type.assertion` callee check (which requires a direct identifier or
-    path in the callee slot without unwrapping parentheses), so they are not
-    reported, whereas path spelling itself unwraps parentheses so parenthesized
-    serialization calls such as `(serde_json::to_string)(x).unwrap()` still
-    report `type.broad` and `(std::fs::write)(…)` is still recognized as a
-    permitted output; separately, value alias chains exceeding the 64-step
-    path-spelling budget (counting each syntax unwrap and each alias hop) yield
-    no resolved path spelling, so path-based type diagnostics (`type.broad` and
-    `type.assertion`) do not report once the budget is exhausted.
+9. **`unused.return` scope.** Discarded-result warnings inspect only the written
+   return annotation (or proven value body) without modeling `async`,
+   `#[must_use]` or type-alias targets: discarding an unannotated `async fn`
+   `Future` or unannotated `#[must_use]` result is not reported, whereas a unit
+   return written through a type alias (`type U = (); fn f() -> U`) still warns.
+10. **Callable spellings and alias depth.** Parenthesized `transmute` calls
+    (`(std::mem::transmute)(x)`) are not matched by `type.assertion` (which
+    requires a direct identifier or path callee), whereas path spelling unwraps
+    parentheses for serialization checks. Separately, value alias chains
+    exceeding the 64-step path-spelling budget (counting each syntax unwrap and
+    alias hop) yield no resolved path spelling, so path-based `type.broad` and
+    `type.assertion` findings stop reporting once the budget is exhausted.
 11. **Extreme syntax nesting.** Deeply nested expressions or blocks (roughly
-    300+ levels, such as a thousand-term `1 + 1 + …` expression) exceed the
-    interpreter recursion limit and fail the run with exit code 2. This limit
-    is shared across all seven built-in analyzers.
-12. **Changed-mode diagnostic scope (`--base` / `--staged`).** In changed modes,
-    every direct item declared inside an `impl`, `trait` or inline `mod` body
-    (excluding comments and outer attributes)—including methods, functions,
-    associated `const`/`type` items, `static` items, multi-line `use`
-    declarations and `struct` declarations with their fields—is an independent
-    incremental unit, so editing any line of one direct item selects only that
-    item (without treating arbitrary nested expressions as separate units);
-    editing a block header (from its keyword through the line containing its
-    opening `{`, including any trailing comment on that line) selects the whole
-    block; adding or editing only an outer attribute line (such as `#[test]` or
-    `#[repr(C)]`) or a standalone doc-comment line above an item does not select
-    the item (its diagnostics appear under `--all` or when the item itself is
-    edited); and top-level items outside those blocks follow the shared
+    300+ levels) exceed the interpreter recursion limit and fail the run with
+    exit code 2. This limit is shared across all seven built-in analyzers.
+12. **Changed-mode diagnostic scope (`--base` / `--staged`).** Every direct item
+    declared inside an `impl`, `trait` or inline `mod` body (excluding comments
+    and outer attributes—including methods, functions, associated
+    `const`/`type`, `static`, multi-line `use` and `struct` declarations) is an
+    independent incremental unit; editing a block header (through its opening
+    `{` line and trailing comment) selects the whole block; editing only an
+    outer attribute line (such as `#[test]` or `#[repr(C)]`) or standalone
+    doc-comment line above an item does not select the item (use `--all` or edit
+    the item itself); top-level items outside those blocks follow the shared
     root-statement and header rules.
 
-Unscheduled architectural follow-ups: isolating the six other built-in
-analyzers into per-family interop groups (`python`, `go`, `java`, and
-`ecmascript` for JS/TS/TSX) alongside `"rust"`; replacing recursion in shared
-`semantics/aliases.py` with a fixed step budget; making shared
-`semantics/index.py` declaration traversal iterative to lift limit 11; and
-adding a shared scope hook separating match range from selected extent so
-outer-attribute and block-header edits in Rust (limit 12) can be scoped
-independently.
-
 Offline verification and corpus boundaries: Pluvy runs offline on tree-sitter
-grammars without invoking `rustc`, `cargo` or external crate registries. Real
-third-party crate corpora are obtained externally outside the repository and
-analyzed offline against static source snapshots, and regression fixtures that
-reference external crates or unstable syntax cannot be compiled standalone
-without those dependencies. In the offline audit snapshot (not a permanent
-fixture count), collecting unique `Source(..., Language.RUST)` snapshots across
-the repository's test suite yielded 1,027 snapshots; compiling them offline
-with `rustc 1.91.1 --edition 2024 --test --emit=metadata` (so `#[test]` bodies
-are type-checked rather than skipped) compiled 624 cleanly (including 45/45
-snapshots containing a literal `#[test]` attribute) and classified the
-remaining 403 failures as 310 external-environment-only observable diagnostics
-(meaning only missing external crate or import diagnostics were observed
-offline, without promising that those snapshots would compile once real
-dependencies are supplied), 0 positive-fixture errors, and 93 intentionally
-invalid, unstable-syntax (`if let` match guards on stable rustc 1.91.1),
-single-file modeling (such as standalone out-of-line `mod` fixtures) or
-syntax-recovery fixtures. A supplementary stub-backed check (840 passing / 187
-failing, with 91 remaining independent stub diagnostics classified as 53
-stub-signature mismatches, 37 deliberate fixtures, 1 stub-shape boundary and 0
-positive-fixture errors) is bounded to those synthetic stubs rather than real
-dependency compilation: the `serde_json` stub omits `Serialize`/`Deserialize`
-trait bounds (so bare `struct User;` fixtures are not type-checked against real
-derives), and `vendor_api` is a fictional crate whose fixtures assume
-conflicting return signatures. That offline audit does not claim that all 1,027
-snapshots compile standalone or under full real dependencies.
+grammars without invoking `rustc`, `cargo` or external crate registries; real
+third-party crate corpora are analyzed offline against static source snapshots,
+and fixtures referencing external crates or unstable syntax cannot be compiled
+standalone.
 
 ## Shared alias and output analysis
 
@@ -521,31 +358,15 @@ Current serializer adapters cover Python `json.dumps` plus pydantic
 Gson/Jackson Java serializers and Rust `serde_json` `to_string`/`to_string_pretty`/
 `to_vec`/`to_value` paths (spelled through `use` aliases or directly). Exact scoped
 instance outputs are available in Python, Go, Java, JavaScript, TypeScript and TSX;
-Rust does not recognize instance outputs. Java interprets
-invocation nodes and functional-interface fields; Go supplies the proven first
-payload binding of a byte/error result; Rust spells qualified paths through
-`RustPathNames` and treats `println!`/`print!`/`eprintln!`/`eprint!`
-arguments (matched by final path segment, including inline format captures and
-explicit named arguments), receiver-proven `std::io::stdout()`/`stderr()`
-(including single-assignment locals, `(&mut io::stdout()).write_all`, and
-`std::io::Write::write_all`/`write` when argument `0` is a proven
-`stdout()`/`stderr()` receiver, optionally `.lock()`) and
-`std::fs::File::create(...)` `write_all`/`write` writers (after unwrapping the
-`Result`, such as `std::fs::File::create("event.json")?.write_all(...)` or
-`std::fs::File::create("event.json").unwrap().write_all(...)`, including
-single-assignment local handles, but not as `std::io::Write::write_all`/`write`
-trait receivers), and
-`std::fs::write` payload slots as terminal outputs, following a carrier directly
-through `?`, `.await`, zero-argument `.unwrap()`, single-argument `.expect(...)`
-(calls with other argument counts such as `.unwrap(1)`, `.expect()` or
-`.expect(a, b)` are not transparent, including inside macro arguments where
-top-level argument groups decide arity, so `p.expect(msg())` is permitted;
-`.map_err(...)` is also not transparent), borrows, parentheses and `as`
-conversions
-without treating arbitrary `Write` calls, memory buffers, `OpenOptions`,
-`tokio::fs::*`, literal containers or derived values as outputs.
-Shared flow checks that binding's every read and leaves sibling error results
-independent. Exact supported signatures and conservative limits are documented in
+Rust does not recognize instance outputs. Java interprets invocation nodes and functional-interface fields; Go supplies
+the proven first payload binding of a byte/error result; Rust spells qualified
+paths through `RustPathNames` and recognizes `println!`/`print!`/`eprintln!`/
+`eprint!` arguments, receiver-proven `std::io::stdout()`/`stderr()` and
+`Result`-unwrapped `std::fs::File::create(...)` `write_all`/`write` calls, and
+`std::fs::write` payloads as terminal outputs without treating arbitrary `Write`
+calls, memory buffers, containers or derived values as outputs. Shared flow
+checks that binding's every read and leaves sibling error results independent.
+Exact supported signatures and conservative limits are documented in
 [Serialization boundaries](serialization-boundaries.md#source-owned-instance-output-callbacks).
 
 ## Shared guarded projection analysis
@@ -565,15 +386,10 @@ coverage. Exact syntax coverage and conservative limits are documented in
 ## Changed-scope capability
 
 `Source.changed_lines` is `None` for a full audit and a concrete frozen set for
-changed snapshots, including deletion anchors. Built-in analyzers receive a `ScopeSyntax` adapter through
-`TypedAnalyzer.scopes` (Rust registers `RustScopes` in `languages/rust/change_scopes.py`,
-overriding `definition` and `header_end` so every direct item inside an
-`impl_item`, `trait_item` or inline `mod_item`—excluding comments and outer
-attributes—forms an independent incremental unit, `header_end` ends on the line
-containing the opening `{` so block-header edits through that line and any
-trailing comment select the whole block while blank lines or comments on later
-lines inside the body do not, and standalone outer-attribute or doc-comment
-edits do not select the following item; see
+changed snapshots, including deletion anchors. Built-in analyzers receive a `ScopeSyntax` adapter through `TypedAnalyzer.scopes`
+(Rust registers `RustScopes` in `languages/rust/change_scopes.py`, overriding
+`definition` and `header_end` for direct items inside `impl`/`trait`/inline `mod`
+bodies; see
 [Rust name-resolution known limits](#rust-name-resolution-known-limits)
 limit 12). The shared `AffectedScopes`
 consumer expands edits using grammar-owned definition extents and class headers,

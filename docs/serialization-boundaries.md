@@ -147,57 +147,34 @@ dispatch through generic bounds, `Deref` chains beyond `Box`/`Rc`/`Arc`/`Cow`
 annotations, cross-file `use crate::...` or `super::...` module linking,
 macro-generated code and encoder calls written inside macro invocations are not
 resolved; `macro_rules!` definition bodies are skipped completely by read
-collection (so fields or methods referenced only inside a macro definition body
-can still be reported), whereas member tokens after `.` or `::` inside macro
-invocation arguments are treated as
-unresolved reads within Rust files only, trait `impl` blocks do not share
-parameter-read evidence across implementations, and `#[derive]` items (including
-single-level `#[cfg_attr(..., derive(...))]`), `PhantomData` fields and struct
-patterns count as field reads. In `third_party_modules`, configuring a
-crate root (such as `vendor_api`) binds per qualifying use site and classifies
-direct crate-qualified paths anywhere in the file (`vendor_api::Client::fetch()`
-or `::vendor_api::Client::fetch()`), crate-root aliases
-(`use vendor_api as v; v::Client::fetch()`) and sub-item imports from that
-external crate (including single items `use vendor_api::Client;`, grouped
-imports `use vendor_api::{Client};`, aliases `use vendor_api::Client as Api;`,
-deep paths `use vendor_api::a::b::Client;`, and `use ::vendor_api::Client;` under
-a same-named local `mod`); multiple crate roots do not interfere regardless of
-configuration order. Relative imports from a local `mod`, keyword roots
-(sub-item imports such as `use crate::m::Client;` or `use super::m::Client;`,
-and the whole-root alias `use crate as api;`, when `crate`, `self` or `super`
-is configured), sibling
-crates (`use vendor_api_ext::Client;`) and wildcard imports (`use vendor_api::*;`)
-are not classified; Python, Go, Java, JavaScript, TypeScript and TSX retain
-exact import matching (configuring a package root such as `vendor` does not
-classify `vendor.sub`). Configuring a full item path (such as
-`vendor_api::Client`) classifies only explicitly `use`-imported names (including
-aliases and groups) and does not classify direct paths. Local `mod` shadowing is
-checked in the module directly enclosing the `use` declaration or path (a nested
-`mod` does not affect root-level paths), whereas leading `::` paths always
-target external crates and are never shadowed by a local `mod` (known limit: a
-configured crate-root binding for a leading `::` path lives in that statement's
-sequential scope region and visibility is tracked at statement-region
-granularity, so within one block under a same-named local `mod vendor_api`, a
-relative path in the same expression as a leading `::` path, in a later
-statement, or in an earlier ordinary expression statement in the same
-region—such as
-`drop(vendor_api::Client::fetch()); drop(::vendor_api::Client::fetch());`—is
-conservatively classified as the external crate and reports two `type.boundary`
-findings; only a relative path evaluated in an earlier sequential region, such
-as the initializer of a preceding `let` statement
-`let rel = vendor_api::Client::fetch(); drop(rel); drop(::vendor_api::Client::fetch());`
-(which reports one finding for the `::vendor_api` call when shadowed by a local
-`mod vendor_api`, whereas without a local `mod` both calls target the external
-crate and report two findings), cross-function usage and single-form usage
-remain exact). Listing an encoder crate itself (such as `serde_json`) in
-`third_party_modules` reports both `type.boundary` and `type.broad` on a
-consumed unemitted encoding result (returned directly, bound and read later, or
-passed through `.unwrap()`, including `let _ = serde_json::to_string(&1).unwrap();`)
-regardless of configuration order; by exception, directly discarding the raw
-call result without consuming it (`let _ = serde_json::to_string(&1);`,
-statement-position `serde_json::to_string(&1);`, or binding an unread local such
-as `let _s = serde_json::to_string(&1);`, including behind `?`) reports only
-`type.broad` (unknown external calls do not emit `unused.return`).
+collection (so fields or methods referenced only inside a macro definition can
+still be reported), whereas `.name`/`::name` tokens inside macro invocation
+arguments count as unresolved reads within Rust files only. Trait `impl` blocks
+do not share parameter-read evidence across implementations, and `#[derive]`
+items (including single-level `#[cfg_attr(..., derive(...))]`), `PhantomData`
+fields and non-wildcard struct patterns count as field reads. In
+`third_party_modules`, configuring an external crate root (such as `vendor_api`)
+classifies direct crate-qualified paths anywhere in the file
+(`vendor_api::Client::fetch()`, `::vendor_api::Client::fetch()`), crate-root
+aliases and explicit sub-item imports from that crate (single, grouped, nested
+or aliased; multiple crate roots do not interfere). Relative local `mod`
+imports, keyword roots (`crate`, `self`, `super`, including whole-root aliases
+such as `use crate as api;`), sibling crates (`vendor_api_ext`) and wildcard
+imports (`use vendor_api::*;`) are not classified; Python, Go, Java and the
+JavaScript family retain exact import matching. Configuring a full item path
+(`vendor_api::Client`) classifies only explicitly `use`-imported names, not
+direct paths. Local `mod` shadowing applies per directly enclosing module while
+leading `::` paths always target external crates (known limit: a leading `::`
+crate-root binding shares statement-region visibility, so inside one block under
+a local `mod vendor_api`, a relative `vendor_api::...` path in the same
+sequential statement region as `::vendor_api::...` is conservatively classified
+as external, whereas an earlier sequential region such as a preceding `let`
+initializer or another function stays exact). Listing an encoder crate itself
+(such as `serde_json`) in `third_party_modules` reports both `type.boundary` and
+`type.broad` on a consumed unemitted encoding result (returned, read later, or
+passed through `.unwrap()` even if discarded), whereas directly discarding the
+raw call result (`let _ = serde_json::to_string(&1);`, statement-position call
+or unread local, including behind `?`) reports only `type.broad`.
 
 ## Serialization and output boundaries
 
@@ -309,153 +286,59 @@ consume(body); // reported by type.broad
 
 - **Recognized encoders and decoders**: `serde_json::to_string`, `to_string_pretty`,
   `to_vec` and `to_value` (encoders) and `from_str`, `from_slice`, `from_value` and
-  `from_reader` (decoders), spelled through explicit `use` bindings, `use ... as`
-  aliases, `self as` aliases or written directly on the `serde_json` crate path
-  (including leading `::` paths and even when `use serde_json::value::*;` is
-  present). A local `mod serde_json` shadows the external crate only in the module
-  directly enclosing the `use` or path (a nested `mod` does not affect root-level
-  paths), whereas leading `::serde_json::...` always refers to the external crate
-  and retains that external identity for every expanded `use` item (so
-  `use ::serde_json::to_string as enc;`, `use ::serde_json as ext;`,
-  `use {::serde_json::to_string as enc};` and
-  `use ::{serde_json::to_string as enc};` still classify as external encoders
-  under a local `mod serde_json`).
-  Each returns a single `Result`, so the carrier is the bound value behind `?`,
-  zero-argument `.unwrap()` or single-argument `.expect(...)` (calls with other
-  argument counts such as `.unwrap(1)`, `.expect()` or `.expect(a, b)` are not
-  transparent, including inside macro arguments where top-level argument groups
-  decide arity, so `println!("{}", p.expect(msg()))` is permitted while
-  `p.unwrap(1)`, `p.expect()` and `p.expect("a", "b")` report). `.map_err(...)`
-  is not a transparent wrapper:
-  `let r = serde_json::to_string(u).map_err(|e| e.to_string())?; println!("{r}");`
-  treats the result as a derived value and reports `type.broad`. `to_writer` and
-  `impl Serialize::serialize` methods are not classified.
-- **Recognized outputs**: `println!`, `print!`, `eprintln!` and `eprint!` arguments
-  (including inline format captures `{name}`, `{name:?}`, `{name:spec}` and
-  explicit named arguments such as `println!("{p}", p = payload)` when the first
-  argument is a literal format string—a non-literal first argument such as
-  `concat!(...)` does not parse captures; both internal captures and print
-  captures resolve in the value namespace to the binding visible at the capture
-  site—so an inner type-only import (`use crate::Ty as p;`) does not intercept
-  `println!("{p}")` from an outer encoded binding, an inner block
-  `{ let payload = 1; println!("{payload}"); }` does not exempt an outer encoding,
-  rebinding before an internal capture in the same scope
-  (`let p = 0; let p = serde_json::to_string(&1)?; let _s = format!("{p}");`)
-  binds the capture to the latest encoding and reports `type.broad` while
-  rebinding after output (`let p = 1; let _s = format!("{p}");`) does not taint
-  the earlier encoding, `if let`/`while let` (including `let`-chain)
-  condition-pattern bindings are visible to the guarded branch and to later
-  conditions and operands of the same `let` chain—so a capture inside the
-  guarded branch (`if let Some(p) = Some(1) { let _s = format!("{p}"); }`) or in
-  a later condition or operand of the chain
-  (`if let Some(p) = Some(1) && let Some(q) = Some(format!("{p}")) { let _s = q; }`)
-  does not taint an outer encoding that is otherwise only printed, whereas the
-  `else` branch (including after `else if let`, such as
-  `if let Some(p) = None::<i32> { let _ = p; } else { let _ = format!("{p}"); }`)
-  and a condition's own initializer
-  (`if let Some(p) = Some(format!("{p}")) { let _ = p; }`) resolve to the
-  enclosing binding and report `type.broad`—and a `for` loop's iterable
-  evaluates before its pattern binding so
-  `for p in [format!("{p}")] { let _ = p; }` resolves to the enclosing binding
-  and reports `type.broad`, while captures require single assignment and share
-  the all-reads-to-output rule so `format!("{payload}"); println!("{}", payload);`
-  still reports; an explicit named argument in a standard format macro
-  (`println!`, `print!`, `eprintln!`, `eprint!`, `format!` or `format_args!`,
-  matched solely by final path segment)
-  overrides a same-named inline
-  placeholder (with raw-identifier labels `r#name` compared as `name`) so
-  `format!("{p}", p = 1); println!("{}", p);`,
-  `format!("{p}", r#p = 1); println!("{}", p);` and
-  `println!("{msg}", r#msg = p.unwrap())` do not report whereas
-  `format!("{p}"); println!("{}", p);` and custom macros such as
-  `take!("{p}", p = 1); println!("{}", p);` still report; `{{`/`}}` escapes
-  do not capture, `{payload_more}` does not match `payload`, explicit positional
-  and named arguments share the same payload parsing—stripping comments, `mut`
-  markers, complete parentheses without a top-level comma and borrow wrappers
-  (`&`, `&&`, `&mut`) in any nesting order while keeping trailing `?` suffixes
-  and approved zero-argument `.unwrap()` or single-argument `.expect(...)` calls
-  transparent (such as `println!("{}", &(p))`, `println!("{}", &&p)`,
-  `println!("{}", (&(p)))`, `println!("{}", &mut (p))`,
-  `println!("{}", &(p.unwrap()))`, `println!("{}", &((p)?))`,
-  `println!("{msg}", msg = &&(p))`, `println!("{msg}", msg = &(p)?)`,
-  `println!("{msg}", msg = p.unwrap())`,
-  `println!("{msg}", msg = p.expect("reason"))` and
-  `println!("{msg}", msg = p?)`)—and a named argument referenced by a
-  positional placeholder (`{}` or `{N}`, such as
-  `println!("{}", msg = p.unwrap())`, `println!("{0}", msg = p.unwrap())` or
-  `println!("{} {}", x, msg = p.unwrap())`) is also accepted, with empty `{}`
-  placeholders and `.*` precision specs advancing the implicit position
-  counter—`{:.*}` reads the next positional argument for precision and the
-  following positional argument for its value (so
-  `println!("{:.*}", 2, msg = p)` uses `msg` at position `1`), whereas width
-  accepts only a count (integer, `N$` or `name$`, never a bare `*`, so `*`
-  outside `.*` is only a fill character and `println!("{:*<5}", 2, msg = p)`
-  leaves `msg` unused; named width/precision parameters such as `{v:width$}` or
-  `{v:.decimals$}` are read only on the usage-read side and are never treated as
-  captures on the serialization side, and `}`-fill skipping is likewise limited
-  to usage reads so format-spec modifiers after a `}` fill (such as `.*` in
-  `{:}>.*}`) are not parsed on the serialization side, while the argument before
-  `:` in `{v:}>5}` is still captured) and `{name}` captures do not advance the counter (so
-  `println!("{x} {}", msg = p.unwrap())` uses `msg` at position `0`, and direct
-  payload `println!("{}", msg = p)` behaves identically to positional
-  `println!("{}", p)`), whereas further derived access
-  (`println!("{}", p.unwrap()?.as_str())`, `println!("{:?}", &(p.n))`),
-  unapproved calls (`println!("{msg}", msg = p.unwrap(1))`,
-  `println!("{msg}", msg = p.expect())`), range expressions
-  (`println!("{:?}", p..)`, `println!("{:?}", &(p..))` and
-  `println!("{msg:?}", msg = p..)`), trailing-comma single-element tuples `(p,)`
-  (kept distinct from parenthesized values by their top-level comma, including
-  `println!("{msg:?}", msg = (p,))` and `println!("{:?}", &(p,).0)`) and arrays
-  `[p]` are opaque and report `type.broad`, and format/print macros are
-  recognized solely by final path segment without modeling local `macro_rules!`
-  shadowing); `std::io::stdout()` /
-  `std::io::stderr()` (optionally `.lock()`, parenthesized/borrowed as
-  `(&mut io::stdout()).write_all(...)`, or held in a single-assignment local)
-  `write_all` and `write` payload argument `0`; `std::io::Write::write_all` /
-  `write` when argument `0` (after unwrapping `&` / `&mut`) is a proven `stdout()`
-  / `stderr()` receiver (optionally `.lock()`); `std::fs::write` payload argument
-  `1`; and `std::fs::File::create(...)` (including `?`, zero-argument `.unwrap()`,
-  single-argument `.expect(...)` chains such as
-  `File::create("event.json")?.write_all(...)` or
-  `File::create("event.json").unwrap().write_all(...)`, and single-assignment
-  local handles) `write_all` / `write` payload argument `0`. Local `mod std`
-  shadowing applies per enclosing module, while `::std::io::stdout()` always
-  refers to the external standard library. Memory buffers (`&mut Vec::new()`),
-  arbitrary `Write` calls without receiver proof, `OpenOptions::new()...open(...)`,
-  `tokio::fs::*`, `write!`, `dbg!` and `format!` do not establish egress.
+  `from_reader` (decoders), spelled via explicit `use` bindings, aliases,
+  leading `::` or crate-qualified paths (even alongside
+  `use serde_json::value::*;`). A local `mod serde_json` shadows the external
+  crate only in the directly enclosing module, whereas leading
+  `::serde_json::...` always targets the external crate across expanded `use`
+  items.
+  Each returns a `Result`, so the carrier is tracked through `?`,
+  zero-argument `.unwrap()` or single-argument `.expect(...)` (other arities
+  such as `.unwrap(1)`, `.expect()` or `.expect(a, b)` are not transparent,
+  including inside macro arguments). `.map_err(...)`, `to_writer` and
+  `impl Serialize::serialize` are not transparent or classified.
+- **Recognized outputs**: `println!`, `print!`, `eprintln!` and `eprint!`
+  arguments (including inline format captures `{name}`/`{name:?}`/`{name:spec}`
+  and explicit positional or named arguments when the first argument is a
+  literal format string—non-literal first arguments such as `concat!(...)` do
+  not parse captures; captures resolve in the value namespace to the visible
+  binding at the capture site, require single assignment with all reads reaching
+  permitted outputs, let explicit named arguments in standard format macros
+  override same-named inline placeholders with raw labels `r#name` compared as
+  `name`, accept named arguments referenced by `{}`/`{N}` with `{}` and `.*`
+  precision advancing the implicit position counter, and do not treat named
+  width/precision parameters `{v:width$}`/`{v:.decimals$}` or `}`-fill modifiers
+  as serialization captures); `std::io::stdout()`/`stderr()` (optionally
+  `.lock()`, borrowed/parenthesized or held in a single-assignment local)
+  `write_all`/`write` payload `0`; `std::io::Write::write_all`/`write` when
+  argument `0` is a proven `stdout()`/`stderr()` receiver (optionally
+  `.lock()`); `std::fs::write` payload `1`; and `std::fs::File::create(...)`
+  (after unwrapping `Result` via `?`, zero-argument `.unwrap()` or
+  single-argument `.expect(...)`, including single-assignment local handles)
+  `write_all`/`write` payload `0`. Local `mod std` shadowing applies per
+  enclosing module while `::std::io::stdout()` always targets the external
+  standard library. Memory buffers (`&mut Vec::new()`), arbitrary `Write` calls
+  without receiver proof, `OpenOptions::new()...open(...)`, `tokio::fs::*`,
+  `write!`, `dbg!` and `format!` do not establish egress.
 - **Direct-flow limits**: an encoded value is exempt only when the value itself
-  reaches a recognized output or permitted third-party input directly (or through
-  a single-assignment `let`, `?`, `.await`, zero-argument `.unwrap()`,
+  reaches a recognized output or permitted third-party input directly (or
+  through a single-assignment `let`, `?`, `.await`, zero-argument `.unwrap()`,
   single-argument `.expect(...)`, borrows `&`/`&mut`, parentheses or `as`
-  conversions). Wrapping an encoding in a struct, tuple or array literal
-  (`Envelope { body: wrapped }`, or single-element tuples `(p,)` /
-  `msg = (p,)` and arrays `[p]` inside macro arguments such as
-  `println!("{:?}", (p,))` or `println!("{:?}", [p])`) does not prove container
-  forwarding, and derived
-  values (`text.len()`, `text.as_bytes()`, `to_string(&u).unwrap().len()`,
-  `.map_err(...)`, range expressions such as `text..`, slices and indexing such
-  as `&text[..1]` or `text[0]`) do not
-  exempt the carrier—use
+  conversions). Struct, tuple and array literals (including `(p,)` and `[p]`
+  inside macro arguments) do not prove container forwarding, and derived values
+  (`text.len()`, `text.as_bytes()`, `.map_err(...)`, range expressions `text..`,
+  slices and indexing `&text[..1]`/`text[0]`) do not exempt the carrier—use
   `serde_json::to_vec` with `stdout().write_all(&bytes)` rather than `to_string`
   with `write_all(text.as_bytes())`.
 - **Known limits**: declarations and references match by source spelling, so raw
-  identifiers such as `r#p` do not match `p` (for example,
-  `let p = serde_json::to_string(&1); println!("{}", msg = r#p.unwrap());`
-  reports `type.broad`, while
-  `let p = serde_json::to_string(&1).unwrap(); drop(&r#p); println!("{}", p);`
-  misses the internal use, even though raw-identifier format labels
-  `r#name = ...` are normalized to `name`); a `struct`, `enum`, `trait`, `union`
-  or `mod` declared directly inside a block still shadows an outer encoded
-  binding for format captures (so `{ struct p { _x: u8 } println!("{p}"); }`
-  reports `type.broad`); an inline format capture inside a closure is not
-  attributed to an outer encoded binding (so
-  `let p = serde_json::to_string(&1).unwrap(); let _ = || println!("{p}");`
-  reports `type.broad`); local `macro_rules!` redefinitions, macro path
-  imports (`use crate::custom as println;`) and local `mod std` shadowing of
-  `std::println!` are not modeled (format and print macros are matched solely by
-  final path segment); and value alias chains exceeding the 64-step
-  path-spelling budget (counting each syntax unwrap and each alias hop) yield
-  no resolved path spelling.
+  identifiers (`r#p`) do not match `p` (except format labels `r#name = ...`); a
+  block-local `struct`/`enum`/`trait`/`union`/`mod` still shadows an outer
+  encoded binding for format captures; inline format captures inside a closure
+  are not attributed to an outer encoded binding; format/print macros are
+  matched solely by final path segment without modeling local `macro_rules!`
+  shadowing, macro path imports or local `mod std` shadowing of `std::println!`;
+  and value alias chains exceeding the 64-step path-spelling budget yield no
+  resolved path spelling.
 
 ```rust
 use std::fs::File;
@@ -537,22 +420,18 @@ configuration validation even when `type.broad` is disabled.
 
 This configuration applies uniformly across Python, Go, Java, Rust, JavaScript,
 JSX, TypeScript and TSX. Exact qualified API names do not resolve arbitrary instance
-methods, computed members or dynamic imports without import evidence; Rust macro
-outputs are matched by their path with zero-based top-level comma-separated
-`arguments` (commas inside nested or commented turbofish generics such as
-`tag::<Vec<Vec<u8>>, u32>()` or `tag::/*c*/<A, B>()` do not split arguments),
-skipping a leading string literal when it is a format
+methods, computed members or dynamic imports without import evidence; Rust macro outputs are matched by their path with zero-based top-level
+comma-separated `arguments` (ignoring commas inside nested or commented
+turbofish generics), skipping a leading string literal when it is a format
 string (always for built-in print macros, and for other configured macros only
 when that leading string contains `{`—so `vendor::publish!("{}", payload)` places
-`payload` at `0`, `vendor::publish!("tag", payload)` places `"tag"` at `0` and
-`payload` at `1`, `vendor::publish!(tag::<Vec<Vec<u8>>, u32>(), payload)` and
-`vendor::publish!(tag::/*c*/<A, B>(), payload)` place
-`payload` at `1`, and `vendor::publish!(payload)` places `payload` at `0`), and
-the configured slot must receive the encoded value itself rather than a derived
-expression such as `payload.len()`, `&payload[..1]` or `payload[0]`. Decoder
-rejection always takes precedence over both `outputs` declarations and
-`third_party_modules` input exemptions, and encoding settings never exempt
-broad annotations (`Any`, `any`), casts or unconverted library return values.
+`payload` at `0` while `vendor::publish!("tag", payload)` places `payload` at
+`1`), provided the configured slot receives the encoded value directly rather
+than a derived expression such as `payload.len()`, `&payload[..1]` or
+`payload[0]`. Decoder rejection always takes precedence over both `outputs`
+declarations and `third_party_modules` input exemptions, and encoding settings
+never exempt broad annotations (`Any`, `any`), casts or unconverted library
+return values.
 
 ### Source-owned instance output callbacks
 

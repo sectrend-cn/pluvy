@@ -114,6 +114,53 @@ module-level functions; its page records the per-language candidate rules.
 | [`architecture.dispatch`](checkers/architecture.dispatch.md) | Language and rule identity comparison or match/switch dispatch | All |
 | [`architecture.object_model`](checkers/architecture.object_model.md) | Non-underscore module-level functions in configured extension paths | Python, Go, JavaScript, TypeScript, TSX, Rust; not Java |
 
+## Shared Rust analysis limits
+
+The following Rust constraints apply across multiple checkers (each checker page
+records only the behavior specific to that rule):
+
+- **Single-file scope and external submodules**: Each `.rs` file is analyzed
+  independently; out-of-line modules (`mod child;`, `#[path = "..."] mod name;`),
+  cross-file `crate::` paths, `pub use` re-exports, glob imports and leading
+  `::` absolute paths are not followed across files. Files declaring an external
+  submodule (`mod child;`) exempt private functions/methods declared at file
+  level or inside inline `mod`/`impl`/`trait` bodies and all `struct`/`union`
+  fields (including `pub`), while nested functions and named closures inside
+  function bodies remain candidates.
+- **Conditional compilation**: `#[cfg(...)]` and `#[cfg_attr(...)]` predicates
+  (including `#[cfg(any())]`, `#[cfg(test)]` and features) are not evaluated—gated
+  items and reads count as enabled, same-named items in one container bind to
+  the first declaration in source order, and nested
+  `#[cfg_attr(..., cfg_attr(...))]` attributes are not expanded recursively
+  (single-level `cfg_attr` only).
+- **Macros**: Macro bodies are not expanded. `macro_rules!` definition bodies
+  are skipped completely by read collection (fields or functions referenced only
+  inside a macro definition can still be reported), whereas `.name` and `::name`
+  tokens inside macro invocation arguments record unresolved member reads inside
+  the `"rust"` interop group only. Macro names—bare (`work!()`) or qualified at
+  any depth (`crate::m::work!()`, `facade::log::println!()`)—stay in the macro
+  namespace at every path segment and never count as calls, value reads or
+  unresolved member reads. Format/print macros (`println!`, `print!`,
+  `eprintln!`, `eprint!`, `format!`, `format_args!`) and assertion macros are
+  matched solely by final path segment without modeling local `macro_rules!`
+  shadowing.
+- **Spelling, namespaces and alias depth**: Declarations and references match by
+  source spelling, so raw identifiers (`r#p`) do not match `p` (except format
+  named-argument labels `r#name = ...`). Within one scope, a function shares one
+  symbol slot with a same-named `mod`, type, `extern crate` or type-only `use`
+  (later overwrites earlier), and block-local type items or associated `const`
+  items still participate in bare lookup. Value alias chains exceeding the
+  64-step path-spelling budget (counting each syntax unwrap and alias hop) yield
+  no resolved path spelling.
+- **Changed-mode scope (`--base` / `--staged`)**: Every direct item declared
+  inside an `impl`, `trait` or inline `mod` body (excluding comments and outer
+  attributes—including functions, methods, associated `const`/`type`, `static`,
+  multi-line `use` and `struct` declarations) is an independent incremental
+  unit; editing a block header (through its opening `{` line and trailing
+  comment) selects the whole block; editing only an outer attribute line (such
+  as `#[test]`) or standalone doc-comment line above an item does not select the
+  item (use `--all` or edit the item itself).
+
 New checker pages start from [the checker page template](checkers/TEMPLATE.md),
 which encodes the unified language format and the checklist for adding a checker.
 `TEMPLATE.md` is the only non-checker file in that directory.

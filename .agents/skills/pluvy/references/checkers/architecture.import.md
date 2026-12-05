@@ -24,23 +24,15 @@ aliases still need language-aware review.
 `use` declarations expand to canonical `::`-separated paths: `use vendor::api::Client;`
 yields `vendor::api::Client`, `use vendor::{a, b};` yields `vendor::a` and
 `vendor::b`, bare `use {a::B, c};` lists expand to `a::B` and `c`, nested brace
-forms such as `use vendor::{{Client}};` normalize to `vendor::Client`,
-`use vendor::*;` and `use vendor::{*};` both yield `vendor::*`,
-`use x as y;` keeps the path `x`, nested lists and `self` keep their full path,
-and `extern crate name;` yields `name`. Leading `::` prefixes (`use ::vendor::Client`),
-whitespace around `::` (`use vendor :: Client`) and comments inside use lists are
-normalized to the same canonical identity. Paths written without a `use` declaration
-(`vendor::Client::new()`) and `mod` declarations are not imports. Conditional
-compilation (`#[cfg(...)]` and `#[cfg_attr(...)]`) is not evaluated, so gated
-`use` and `extern crate` declarations are still checked. Each expanded path is
-anchored at its `use` or `extern crate` keyword. In changed modes (`--base` /
-`--staged`), editing any line of a `use` or `extern crate` declaration inside an
-inline `mod` (including any continuation line of a multi-line `use`) selects
-that whole item and preserves its anchored diagnostics, editing the `mod` header
-(through the opening `{` line and any trailing comment on that line) selects the
-whole module, and adding or editing only an outer attribute line or standalone
-doc-comment line above an item does not select the item (use `--all` or edit the
-item itself).
+forms normalize, `use vendor::*;` and `use vendor::{*};` yield `vendor::*`,
+`use x as y;` keeps `x`, nested lists and `self` keep their full path, and
+`extern crate name;` yields `name`. Leading `::` prefixes, whitespace around
+`::` and comments inside use lists normalize to the same canonical identity.
+Paths written without a `use` declaration (`vendor::Client::new()`) and `mod`
+declarations are not imports, and each expanded path is anchored at its `use`
+or `extern crate` keyword. Conditional compilation (`#[cfg]`) and changed-mode
+selection follow
+[Shared Rust analysis limits](../checkers.md#shared-rust-analysis-limits).
 
 ## Configuration
 

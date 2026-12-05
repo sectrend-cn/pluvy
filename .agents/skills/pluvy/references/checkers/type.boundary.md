@@ -34,90 +34,53 @@ bindings.
 
 #### Rust
 
-A `serde_json::Value` path (fully qualified or explicitly imported, including
-aliases such as `use serde_json::Value as Json`, `use serde_json as sj; sj::Value`,
-leading `::serde_json::Value` or commented `serde_json /*a*/ :: Value`) receives
-the dictionary-carrier exception when every read supplies an argument to a
-configured library, whereas a `Value` or `Json` returned from a configured
-library (for example `Client::fetch::<Json>()`) still requires typed ingress
-conversion and reports both `type.boundary` and `type.broad` if left
-unconverted. For a callback parameter, a plain `use serde_json::Value;`
-annotation (`|value: Value|`, bare `Value`—not `&Value`, which reports
-`type.broad` only) reports both `type.boundary` and `type.broad` if
-left unconverted, whereas qualified paths (`serde_json::Value`,
-`::serde_json::Value`, `sj::Value`) and `use … as` renames (`Json`) carry no
-parameter type evidence under Rust's unconfirmed-annotation guard and therefore
-do not report `type.boundary` (although `type.broad` still reports every
-spelling). When a local
-`mod serde_json` shadows the external crate in the enclosing module, the local
-`serde_json::Value` (and its local alias `sj::Value`) is a concrete local type
-rather than a dictionary carrier, so using it in
-`Client::fetch::<serde_json::Value>()` does not report
-`type.boundary` (nor `type.broad`), whereas an external `sj::Value` (or
-`::serde_json::Value`) still reports both. In `third_party_modules`,
-configuring a crate root (`"vendor_api"`) binds per qualifying use site and
+A `serde_json::Value` path (qualified or explicitly imported, including `as`
+aliases and leading `::`) receives the dictionary-carrier exception when every
+read supplies an argument to a configured library, whereas a `Value` returned
+from a configured library still requires typed ingress conversion and reports
+both `type.boundary` and `type.broad` if unconverted. For a callback parameter,
+a plain `use serde_json::Value;` bare annotation (`|value: Value|`, not
+`&Value`) reports both `type.boundary` and `type.broad` if unconverted, whereas
+qualified paths (`serde_json::Value`, `sj::Value`) and `use … as` renames carry
+no parameter type evidence under Rust's unconfirmed-annotation guard and report
+only `type.broad`. A local `mod serde_json` shadows the external crate in the
+directly enclosing module (making local `serde_json::Value` a concrete local
+type), whereas `::serde_json::Value` always targets the external crate.
+
+In `third_party_modules`, configuring an external crate root (`"vendor_api"`)
 classifies direct crate-qualified paths anywhere in the file
-(`vendor_api::Client::fetch()` or `::vendor_api::Client::fetch()`, across any
-scope), crate-root aliases (`use vendor_api as v; v::Client::fetch()`) and
-sub-item imports from that external crate (including single items
-`use vendor_api::Client;`, grouped imports `use vendor_api::{Client};`, aliases
-`use vendor_api::Client as Api;`, deep paths `use vendor_api::a::b::Client;`,
-and `use ::vendor_api::Client;` even when a same-named local `mod` exists);
-multiple crate-root entries do not interfere with one another regardless of
-configuration order. Relative imports from a local `mod`, keyword roots
-(sub-item imports such as `use crate::m::Client;` or `use super::m::Client;`,
-and the whole-root alias `use crate as api;`, when `crate`, `self` or `super`
-is configured), sibling
-crates (`use vendor_api_ext::Client;`) and wildcard imports (`use vendor_api::*;`)
-are not classified; Python, Go, Java, JavaScript, TypeScript and TSX retain
-exact import matching (configuring a package root such as `vendor` does not
-classify `vendor.sub`). Configuring a full item path
-(`"vendor_api::Client"`) classifies only names imported through an explicit
-`use` declaration (including aliases and grouped `use` lists); direct crate
-paths and sibling items (`vendor_api::Other::fetch()`) are not classified.
-Listing an encoder crate itself (such as `"serde_json"`) in
-`third_party_modules` causes a consumed unemitted `serde_json::to_string(...)`
-result (for example returned directly, bound and read later, or passed through
-`.unwrap()`—even when that unwrapped result is then discarded as
-`let _ = serde_json::to_string(&1).unwrap();`) to report both `type.boundary`
-and `type.broad` regardless of entry order; by exception, directly discarding
-the raw call result without consuming it (`let _ = serde_json::to_string(&1);`,
-statement-position `serde_json::to_string(&1);`, or binding an unread local such
-as `let _s = serde_json::to_string(&1);`, including behind `?`) reports only
-`type.broad` (unknown external calls do not emit `unused.return`; see
-[`unused.return`](unused.return.md)). Local
-`mod` shadowing is checked in the module directly enclosing the `use`
-declaration or path (so a nested `mod inner { mod vendor_api { ... } }` shadows
-only inside `inner` and does not affect root-level paths), whereas a leading
-`::` path (`::vendor_api::Client::fetch()`) always targets the external crate
-and is never shadowed by a local `mod`. Known limit: a configured crate-root
-binding for a leading `::` path lives in that statement's sequential scope
-region, and visibility is tracked at statement-region granularity. Within one
-block under a same-named local `mod vendor_api`, a relative path in the same
-expression as a leading `::` path (such as
-`(vendor_api::Client::fetch(), ::vendor_api::Client::fetch())` or
-`sink(vendor_api::Client::fetch(), ::vendor_api::Client::fetch())`), in a later
-statement, or in an earlier ordinary expression statement in the same region
-(such as
-`drop(vendor_api::Client::fetch()); drop(::vendor_api::Client::fetch());`) is
-conservatively classified as the external crate (reporting two `type.boundary`
-findings); only a relative path evaluated in an earlier sequential region (such
-as the initializer of a preceding `let` statement,
-`let rel = vendor_api::Client::fetch(); drop(rel); drop(::vendor_api::Client::fetch());`,
-which reports one finding for the `::vendor_api` call when shadowed by a local
-`mod vendor_api`, whereas without a local `mod` both calls target the external
-crate and report two findings), cross-function usage and single-form usage remain
-exact.
-Typed ingress is recognized along
-single-assignment dataflow for turbofish `generic_function` calls
-(`decode::<User>(&input)`, `input.parse::<User>()`, including parenthesized
-receivers such as `(input).parse::<User>()` and `(input).to_string()`) and calls
-whose local target returns a concrete non-`dyn Any`/`Value` type; built-in
-converters include `to_string`, `to_owned`, `into`, `try_into`, `parse`,
-`String::from`, `String::from_utf8`, `str::from_utf8` and the primitive `::from`
-conversions. When a raw third-party result is bound by a `let` declaration
-without conversion, `type.boundary` is reported at the `let` binding declaration
-rather than at later uses of that local.
+(`vendor_api::Client::fetch()`, `::vendor_api::Client::fetch()`), crate-root
+aliases and explicit sub-item imports from that crate (single, grouped, nested
+or aliased; multiple crate roots do not interfere). Relative local `mod`
+imports, keyword roots (`crate`, `self`, `super`, including whole-root aliases
+such as `use crate as api;`), sibling crates (`vendor_api_ext`) and wildcard
+imports (`use vendor_api::*;`) are not classified; Python, Go, Java and the
+JavaScript family retain exact import matching. Configuring a full item path
+(`"vendor_api::Client"`) classifies only explicitly `use`-imported names, not
+direct paths or siblings. Listing an encoder crate itself (such as
+`"serde_json"`) in `third_party_modules` causes a consumed unemitted encoding
+result (returned, read later, or passed through `.unwrap()` even if discarded)
+to report both `type.boundary` and `type.broad`, whereas directly discarding the
+raw call result (`let _ = serde_json::to_string(&1);`, statement-position call
+or unread local, including behind `?`) reports only `type.broad` (unknown
+external calls do not emit `unused.return`; see
+[`unused.return`](unused.return.md)). Local `mod` shadowing applies per
+directly enclosing module while leading `::` paths always target external
+crates; as a known limit, a leading `::` crate-root binding shares
+statement-region visibility, so inside one block under a local `mod vendor_api`,
+a relative `vendor_api::...` path in the same sequential statement region as
+`::vendor_api::...` is conservatively classified as external (reporting both),
+whereas an earlier sequential region (such as a preceding `let` initializer) or
+another function stays exact.
+
+Typed ingress is recognized along single-assignment dataflow for turbofish
+`generic_function` calls (`decode::<User>(&input)`, `input.parse::<User>()`,
+including parenthesized receivers) and local calls returning a concrete
+non-`dyn Any`/`Value` type; built-in converters include `to_string`,
+`to_owned`, `into`, `try_into`, `parse`, `String::from`, `String::from_utf8`,
+`str::from_utf8` and primitive `::from` conversions. An unconverted raw
+third-party result bound by `let` reports `type.boundary` at the `let`
+declaration rather than at later uses.
 
 ## Configuration
 

@@ -227,49 +227,21 @@ diagnostic can only report for the analyzer that registered it:
 
 Key differences:
 
-- `type.annotation`, `type.signature` and `imports.wildcard` appear in Python
-  files only.
-- `type.assertion` covers Python, Java, TypeScript, TSX and Rust, but not Go or
-  JavaScript. Rust reports `as` casts to pointer types and `std::mem` / `core::mem`
-  `transmute` / `transmute_copy` call sites (referencing `transmute` without calling
-  it is not reported); primitive `as` conversions are not reported.
-- `type.nullable` and `type.union` appear in TypeScript and TSX files only.
-- `flow.swallow` covers Python, Java and the JavaScript family; `flow.fallback`
-  appears in JavaScript, JSX, TypeScript and TSX files only. Rust has no exception
-  handlers and registers neither diagnostic.
 - `unused.return` is always a warning, snapshot-only `test.vacuous` findings are
   warnings, and `test.deletion` reports a changed snapshot path as a warning;
   every other diagnostic reports errors. Warnings never change the exit code.
-- `architecture.object_model` is registered by every analyzer, but only
-  grammars with module-level functions can report. Go is included: a
-  package-level function whose name does not start with `_` is reported, so an
-  unexported `func check(...)` is a finding — the test is the leading underscore,
-  not export status. Go receiver methods, Rust functions inside inline `mod`, `impl`
-  or `trait` bodies, and Java files produce no findings; Rust reports any file
-  top-level `fn` declaration (including `fn main`) whose name lacks the leading `_`
-  regardless of `pub`.
-- `type.broad` markers differ per language: `typing.Any`,
-  `typing_extensions.Any` and `pydantic.JsonValue` references plus internal
-  `json.dumps` results and pydantic `dump_json`/`model_dump_json` results in
-  Python; `any`, empty interfaces and imported
-  `encoding/json` results in Go; `java.lang.Object`, unbounded wildcards and
-  recognized raw collections plus Gson/Jackson results in Java; `JSON.stringify`
-  results in JavaScript and JSX; `any`, `unknown`, `object` and empty object
-  types plus `JSON.stringify` results in TypeScript and TSX; `dyn Any`
-  (`std::any::Any`/`core::any::Any`/`alloc::any::Any`) and `serde_json::Value`
-  paths (including variant paths) plus recognized `serde_json`
-  `to_string`/`to_string_pretty`/`to_vec`/`to_value` results in Rust.
-- Rust `#[allow(...)]` and `#[expect(...)]` attributes, including `cfg_attr` forms
-  applying them, report `type.suppression` in every supported position (item, field,
-  module or crate root), as Java's `@SuppressWarnings` does.
-- Rust test candidates are `#[test]` functions, attributes ending in `::test`
-  (such as `#[tokio::test]`) and single-level `cfg_attr` attributes applying one
-  (such as `#[cfg_attr(test, tokio::test)]`) in files matching the test paths;
-  inline `#[cfg(test)]` modules under `src/` are only checked when `src/*` is
-  added to `test.integrity.paths`. `#[should_panic]` counts as the test's
-  assertion.
 - One Python annotation can report twice: `typing.Any` triggers both
   `type.annotation` and `type.broad`.
+- `architecture.object_model` is registered by every analyzer, but candidate
+  matching checks the leading `_` rather than export status: Go unexported
+  lowercase package-level functions and Rust file top-level `fn` declarations
+  (including `fn main`) are reported, whereas Go receiver methods, Rust inline
+  `mod`/`impl`/`trait` functions and Java files produce no findings.
+- Language-specific markers (`type.broad`), cast/assertion forms
+  (`type.assertion`), foreign lint attributes (`type.suppression`), test
+  candidates (`test.integrity`) and shared Rust limits are documented on each
+  checker page and in the
+  [checker index](references/checkers.md#shared-rust-analysis-limits).
 
 Full detail for every checker — role, language differences, options, defaults,
 types and correct/incorrect configuration — is on its own page linked from the
@@ -307,13 +279,11 @@ Rules that apply to every checker:
   key.
 - `include` and `exclude` are the only global file selectors and must stay at
   the top level.
-- `third_party_modules` is a top-level list of exact import specifiers; adapters
-  may extend a configured crate root to sub-items imported from that external
-  crate (Rust), while keyword roots (`crate`, `self`, `super`)—including
-  whole-root aliases such as `use crate as api;` or `use crate::{self as api};`
-  (Rust allows a whole-root alias only for `crate`)—stay
-  internal. It grants a directional library-input exception for erased
-  dictionaries, not a file or checker exemption.
+- `third_party_modules` is a top-level list of exact import specifiers; in Rust
+  a configured external crate root also covers sub-items imported from that
+  crate while keyword roots (`crate`, `self`, `super`) stay internal. It grants
+  a directional library-input exception for erased dictionaries, not a file or
+  checker exemption.
 - `type.broad.encoding` holds four lists, all empty by default: `encoders`,
   `decoders`, `outputs` and `instance_outputs`. They extend built-in
   serialization recognition; they never exempt broad annotations, casts or

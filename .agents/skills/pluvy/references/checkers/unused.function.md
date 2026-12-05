@@ -35,111 +35,49 @@ trait declarations, trait-default methods and every method of an `impl Trait for
 Type` block keep external-use contracts, as does a root-level `fn main` outside
 `lib.rs` (that exemption applies only to `unused.function`; `fn main` remains a
 candidate under `architecture.object_model`, as in Go). Functions, methods and
-named closures whose names start with `_` follow rustc's dead-code convention
-and are never candidates. Only an unannotated, non-`pub` free function, inherent
-`impl` method or named closure bound by a single `let` without a resolved
-reference is a candidate. Inherent `impl` blocks attach only their directly
-declared methods to the type; associated paths such as `Self::new()` and
-`Point::new()`, method calls (`point.read()`), free generic function turbofish
-calls (`decode::<User>(input)`), and bare `Self` or reference forms such as
-`&Self`, `&mut Self` and `&'a Self` (wrapped forms such as `Wrap<Self>` and
-`Option<&Self>` keep their outer type as written) annotations resolve through
-their declaring target.
+named closures starting with `_` follow rustc's convention and are never
+candidates. Only an unannotated, non-`pub` free function, inherent `impl` method
+or single-`let` named closure without a resolved reference is a candidate.
+Inherent `impl` blocks attach only their directly declared methods; associated
+paths (`Self::new()`, `Point::new()`), method calls, turbofish calls
+(`decode::<User>(input)`), and bare or reference `Self` annotations (`Self`,
+`&Self`, `&mut Self`, `&'a Self`; wrapped forms such as `Option<&Self>` keep
+their outer type) resolve through their declaring target.
 
-Each `.rs` file is analyzed independently: out-of-line modules (`mod child;`
-and `#[path = "..."] mod name;`) are not followed into their target file (so a
-private function declared in that target file—for example `fn work` in `api.rs`
-included via `#[path = "api.rs"] mod internal;` from another file—can still be
-reported as `unused.function` unless called within that file or exempted
-there), and non-keyword external crate imports (`use api as foreign;`,
-`extern crate api as foreign;`) never link to a sibling local `.rs` file of the
-same name. Within a file, `crate::`, `self::`
-and `super::` paths whose intermediate segments descend through inline `mod`
-declarations in that file—together with keyword-rooted `use` aliases such as
-`use super::h as alias` and `use crate::m::k as mk`—resolve by target
-declaration identity directly into call resolution, so same-named shadowing
-inside an inline module does not hijack `crate::h()`. When a keyword-rooted path
-cannot be confirmed through this file's inline `mod` declarations (including
-through `use` re-exports, globs such as `crate::n::work()` or `self::run_task()`,
-or `super::` stepping past the file root), its final segment name stays
-reachable across the file without producing `unused.return`. Explicitly absolute
-`::`-prefixed paths (such as `extern crate self as api; fn work() {} pub fn go() { ::api::work(); }`)
-do not receive that exemption, so an unreached local function called only
-through a leading `::` path still reports `unused.function` (a known
-false-positive limit). Bare calls imported through a glob do not enter
-`ModuleUses.unresolved`; the shared index resolves them lexically, innermost
-scope first. That usually binds correctly—for example when the glob-imported
-item carries visibility
-(`mod m { pub(crate) fn hidden() {} } use crate::m::*; pub fn go() { hidden(); }`)
-or when a submodule calls a parent module's private function via
-`use super::*;`—but when a module enclosing the call declares a same-named
-private function nearer than the glob's source (whether that source is the
-crate root or an inline module), the call binds to that nearer item, reporting
-the actually called function in the glob's source module as a false positive
-while leaving the unused nearer function unreported: in
-`fn h() {} mod k { fn h() {} pub mod j { use crate::*; pub fn go() { h(); } } } pub use k::j::go;`
-rustc calls the crate-root `h`, yet the crate-root `h` is reported as
-`unused.function` (false positive) while the unused `k::h` is not reported
-(false negative); an explicit `use crate::h;` resolves correctly (known
-under-reporting also applies when two inline modules both declare
-`pub fn hidden` and only one is glob-imported: the unused sibling is not
-reported).
+Within a single file, `crate::`, `self::` and `super::` paths whose intermediate
+segments descend through inline `mod` declarations—plus keyword-rooted `use`
+aliases—resolve by target declaration identity directly into call resolution,
+and non-keyword external crate imports never link to a sibling local `.rs` file.
+When a keyword-rooted path cannot be confirmed through this file's inline `mod`
+declarations (such as through `use` re-exports, globs or `super::` past the file
+root), its final segment stays reachable across the file without emitting
+`unused.return`. Explicitly absolute `::`-prefixed paths (for example
+`::api::work()` under `extern crate self as api;`) do not receive that
+exemption and can still report `unused.function`. Bare calls imported through a
+glob resolve lexically innermost-scope-first rather than entering unresolved
+names: when an enclosing module declares a same-named private function nearer
+than the glob's source, the call binds to the nearer item (reporting the
+actually called function in the glob's source as a false positive while leaving
+the unused nearer function unreported; an explicit `use` import resolves
+correctly, and when two inline modules declare `pub fn hidden` with only one
+glob-imported, the unused sibling is not reported).
 
 Value bindings and `use` aliases compete innermost scope first and stop at the
 innermost `mod` boundary (non-alias bare calls still resolve across `mod`
-through the shared index): `let` bindings visible at the call site outrank
-same-scope hoisted items (`fn`, `const`, `static`, tuple/unit `struct`
-constructors) and `use` aliases regardless of source order; `extern crate`
-declarations do not bind values (`binds_value=False`), braced `struct`
-declarations alongside `type`, `enum`, `trait`, `union` and `mod` stay in the
-type namespace, type-only `use` aliases (including `use path::{self}` and
-`use path::{self as k}`) do not participate in value resolution, and associated
-functions and types inside `impl` or `trait` bodies are reachable only through
-`Self::`/`Type::` rather than by bare name. Guarded conditions (`if let`,
-`while let`, `let` chains) and `match` arms with `let` guards scope their
-bindings in evaluation order (visible to later guard operands and the guarded
-branch or arm body, not to `else` branches or plain blocks within a guard).
-
-Macro names—both bare (`work!()`) and qualified, whether keyword-rooted,
-absolute or relative at any depth (`crate::work!()`, `crate::m::work!()`,
-`self::m::work!()`, `facade::log::println!()`)—stay in the macro namespace at
-every path level of the macro-name field (including intermediate prefixes such
-as `crate::m` in `crate::m::work!()` and `facade::log` in
-`facade::log::println!()`): they match macros only, never count as calls, value
-reads or unresolved member reads of a same-named function or method, and never
-enter the file-level unknown-path exemption (`work!()`, `crate::work!()`,
-`crate::m::work!()` and `facade::log::println!()` all leave a same-named
-private `fn work()`, `fn m()` or `fn log()` unused), while reads inside macro
-invocation arguments remain unaffected. Unresolved
-member reads inside macro invocation arguments or on unknown receivers defer
-same-named Rust methods only and never affect other languages. Files declaring
-an external submodule (`mod child;`) exempt private functions and methods
-declared directly at file level or inside inline `mod`/`impl`/`trait` bodies,
-while nested functions and named closures inside function bodies remain
-candidates.
-
-Known limits: `macro_rules!` definition bodies are skipped completely by read
-collection, so functions or methods called only inside a macro definition body
-are still reported as `unused.function`; `#[cfg(...)]` and `#[cfg_attr(...)]`
-predicates (including `#[cfg(any())]`, `#[cfg(test)]` and features) are not
-evaluated, so calls inside gated items still count as reads, and when
-`cfg`-gated same-named items coexist in the same container, keyword-rooted paths
-bind to the first declaration in source order (for example,
-`mod m { #[cfg(any())] fn h() {} fn h() {} pub fn run() { self::h(); } }`
-binds to the first `h` and reports the second `h` as `unused.function`); within
-one scope, a function shares a single symbol slot with a same-named `mod`, type,
-`extern crate` or type-only `use` (the later declaration overwrites the earlier
-one); raw identifiers such as `r#p` do not match `p`; block-local type items
-(`enum`, `trait`, braced `struct`, `union`, `mod`) and associated `const` items
-still participate in bare value lookup; and in changed modes (`--base` /
-`--staged`), editing any line of a direct item declared inside an `impl`,
-`trait` or inline `mod` body (excluding comments and outer attributes—including
-methods, functions, associated `const`/`type` items, `static` items, multi-line
-`use` declarations and `struct` declarations with their fields) selects only
-that item, editing the block header (through the opening `{` line and any
-trailing comment on that line) selects the whole block, and adding or editing
-only an outer attribute line or standalone doc-comment line above an item does
-not select the item (use `--all` or edit the item itself).
+through the shared index): visible `let` bindings outrank same-scope hoisted
+items (`fn`, `const`, `static`, tuple/unit `struct` constructors) and `use`
+aliases regardless of source order; `extern crate`, braced `struct`, `type`,
+`enum`, `trait`, `union`, `mod`, and type-only `use` aliases (including
+`use path::{self}` and `use path::{self as k}`) stay out of value resolution;
+and associated items inside `impl`/`trait` bodies are reachable only via
+`Self::`/`Type::`. Guarded conditions (`if let`, `while let`, `let` chains) and
+`match` arms with `let` guards scope bindings in evaluation order (visible to
+later guard operands and the guarded branch/arm, not `else` branches or plain
+blocks inside a guard). Unresolved member reads inside macro invocation
+arguments or on unknown receivers defer same-named Rust methods only and never
+affect other languages. For single-file/external-submodule (`mod child;`),
+`#[cfg]`, `macro_rules!`, macro-name namespace, raw-identifier and changed-mode
+limits, see [Shared Rust analysis limits](../checkers.md#shared-rust-analysis-limits).
 
 ## Configuration
 

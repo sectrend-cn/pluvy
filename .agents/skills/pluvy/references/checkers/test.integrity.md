@@ -64,42 +64,26 @@ rather than the diagnostic IDs.
 
 Test declarations are functions carrying a `#[test]` attribute, an attribute
 path ending in `::test` (such as `#[tokio::test]`) or a single-level `cfg_attr`
-applying one (such as `#[cfg_attr(test, tokio::test)]`; nested `cfg_attr`
-attributes are not expanded recursively), and `#[should_panic]` counts as the
-test's assertion. The `assert!`, `assert_eq!`, `assert_ne!`, `debug_assert!`,
-`debug_assert_eq!` and `debug_assert_ne!` macros are recognized assertions,
-matched by final path segment (so `std::` and `core::` prefixes such as
-`std::assert_eq!(1, 1)` match the same as bare names; locally redefined macros
-with those names are not distinguished). The print family (`println!`, `print!`,
-`eprintln!`, `eprint!`, `dbg!`) is likewise matched by final path segment (so
-`std::eprintln!` counts as a print call rather than an unrecognized helper).
-Tautology detection covers `assert!(true)`, `debug_assert!(true)`, mirrored
-operands of `assert_eq!` and `debug_assert_eq!`, and `assert!` / `debug_assert!`
-when the first argument (after stripping outer parentheses) has `==` as its
-outermost operator with identical operand token spans
-(`assert!((a < b) == (a < b))` and `assert!(a & b == a & b)` are reported
-because `&`, `|` and `^` bind tighter than `==` in Rust, whereas
-`assert!(a && b == a && b)` is not); `assert_ne!` and
-`debug_assert_ne!` are recognized assertions but are never reported as
-tautologies. Operands are compared by full token span (including unary operators
-such as `!` and `-`), so `assert!(!true)` and `assert_eq!(-1, 1)` are not
-tautologies. Arguments are grouped by top-level commas so commas inside string
-literals, nested or commented turbofish angle brackets
-(`tag::<Vec<Vec<u8>>, u32>()` or `tag::/*c*/<A, B>()`) or nested delimiters do
-not split arguments or operands; string operands participate in comparison, and
-optional format messages are skipped only after the assertion expressions.
-Control-flow and abort statements for the conservative missing-assertion check
-are `if`, `while`, `loop`, `for`, `match`, `return`, `break`, `continue` and the
-`?` operator. Because the default `paths` match `tests/*` and `*/tests/*` rather
-than `src/*`, inline `#[cfg(test)] mod tests` modules in source files are not
-checked unless `paths` is configured to include them. In changed modes
-(`--base` / `--staged`), editing any line of a test or other direct item
-declared inside an inline `mod` (excluding comments and outer attributes)
-selects only that item, editing the `mod` header (through the opening `{` line
-and any trailing comment on that line) selects the whole module, and adding or
-editing only an outer attribute line (such as `#[test]`) or standalone
-doc-comment line above an existing function does not select that function (use
-`--all` or edit the function itself).
+applying one (such as `#[cfg_attr(test, tokio::test)]`), and `#[should_panic]`
+counts as the test's assertion. The `assert!`, `assert_eq!`, `assert_ne!`,
+`debug_assert!`, `debug_assert_eq!` and `debug_assert_ne!` macros and the print
+family (`println!`, `print!`, `eprintln!`, `eprint!`, `dbg!`) are recognized by
+final path segment (so `std::`/`core::` prefixes match identically). Tautology
+detection covers `assert!(true)`, `debug_assert!(true)`, mirrored operands of
+`assert_eq!`/`debug_assert_eq!`, and `assert!`/`debug_assert!` whose first
+argument (after stripping outer parentheses) has `==` as its outermost operator
+with identical operand token spans (respecting Rust precedence, including unary
+operators such as `!` and `-` and grouping arguments by top-level commas while
+ignoring commas inside string literals, turbofish generics or nested
+delimiters; optional format messages follow the assertion operands).
+`assert_ne!` and `debug_assert_ne!` are recognized assertions and never report
+tautologies. Control-flow and abort statements for the conservative
+missing-assertion check are `if`, `while`, `loop`, `for`, `match`, `return`,
+`break`, `continue` and `?`. Because the default `paths` match `tests/*` and
+`*/tests/*` rather than `src/*`, inline `#[cfg(test)] mod tests` modules in
+source files are not checked unless `paths` is configured to include them. For
+nested `cfg_attr`, macro-name shadowing and changed-mode selection limits, see
+[Shared Rust analysis limits](../checkers.md#shared-rust-analysis-limits).
 
 ## Configuration
 
