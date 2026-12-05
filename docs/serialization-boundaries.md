@@ -390,7 +390,10 @@ consume(body); // reported by type.broad
   `println!("{:.*}", 2, msg = p)` uses `msg` at position `1`), whereas width
   accepts only a count (integer, `N$` or `name$`, never a bare `*`, so `*`
   outside `.*` is only a fill character and `println!("{:*<5}", 2, msg = p)`
-  leaves `msg` unused) and `{name}` captures do not advance the counter (so
+  leaves `msg` unused; named width/precision parameters such as `{v:width$}` or
+  `{v:.decimals$}` and `}` fill characters such as `{v:}>5` are interpreted
+  only on the usage-read side and are not treated as output payload captures on
+  the serialization side) and `{name}` captures do not advance the counter (so
   `println!("{x} {}", msg = p.unwrap())` uses `msg` at position `0`, and direct
   payload `println!("{}", msg = p)` behaves identically to positional
   `println!("{}", p)`), whereas further derived access

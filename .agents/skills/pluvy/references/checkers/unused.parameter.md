@@ -72,10 +72,14 @@ where earlier chain bindings are visible and its own binding is not yet visible,
 and `if let Some(x) = d && let Some(y) = e { y } else { x }`). Trait implementations do not share
 parameter-read evidence across `impl` blocks: each `impl` is checked
 independently, matching rustc's `unused_variables` behavior. Explicit argument
-reads inside macro invocation arguments (`println!("{}", value)`) and inline
-format captures (`{value}`) inside string literals of any macro invocation
+reads inside macro invocation arguments (`println!("{}", value)`), inline
+format captures (`{value}`) and named format width or precision parameters
+(`{value:width$}`, `{value:.decimals$}`, requiring the `$` marker so plain
+format type letters such as `{value:x}` are not reads, and skipping a `}` fill
+character written before an alignment such as `{value:}>width$}`) inside string
+literals of any macro invocation
 (`println!("{value}")`, `write!`, `panic!`, `todo!`, `log::info!`, custom
-macros) count as reads of the visible value binding `value` at the call site.
+macros) count as reads of the visible value binding at the call site.
 Even when the same call also passes an explicit `name = …` named argument,
 `{name}` still counts as a read, so an actually unused `p` in
 `println!("{p}", p = 7)` is not reported (under-reporting). Format macros

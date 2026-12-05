@@ -61,9 +61,12 @@ resolution limits follow the shared per-checker coverage in
 
 Rust follows the same composition under `languages/rust/`. Its semantic adapter
 analyzes each `.rs` file independently (`package()` returns the file path,
-`module_names` uses the extension-stripped file path, and `interop_group()`
-returns `"rust"`, isolating Rust from other languages' unresolved member reads,
-module names and same-package lookups). Within a single file, it attaches only
+`module_names` uses the extension-stripped file path, `import_target()` links
+only keyword-rooted imports to file-level declarations in the same file rather
+than linking non-keyword external crate imports to a sibling local `.rs` file,
+and `interop_group()` returns `"rust"`, isolating Rust from other languages'
+unresolved member reads, module names, same-package lookups and
+parameter-property auxiliary indexing). Within a single file, it attaches only
 directly declared inherent methods to an `impl` type, resolves `self` receivers
 and associated functions (including `Self::new()`) against that `impl` type, and
 replaces `Self` only when an annotation spells bare `Self` or a reference form
@@ -147,9 +150,14 @@ inside a macro definition body still report `unused.field` or
 `unused.function`), whereas `.name` and `::name` member tokens inside macro
 invocation arguments record unresolved member reads inside the `"rust"` interop
 group; encoder calls and broad markers written inside macro invocations are not
-inspected. For any macro invocation, inline format captures `{name}` in string
-literals count as reads of the visible value binding `name` at the call site
-(without subtracting explicit `name = …` arguments). Format and print macros
+inspected. For any macro invocation, inline format captures `{name}` as well as named
+format width and precision parameters (`{v:width$}`, `{v:.decimals$}`, requiring
+the `$` marker so plain format type letters such as `{v:x}` are not reads, and
+skipping a `}` fill character written before an alignment such as
+`{v:}>width$}`) in string literals count as reads of the visible value binding
+at the call site (without subtracting explicit `name = …` arguments); on the
+serialization output side, named width/precision parameters and `}` fill
+characters are not interpreted as output payload captures. Format and print macros
 (`println!`, `print!`, `eprintln!`, `eprint!`, `format!`, `format_args!`) are
 recognized solely by final path segment without modeling `macro_rules!`
 shadowing; macro names—both bare (`work!()`) and qualified, whether
@@ -222,8 +230,11 @@ active `AnalysisSession`, cached by composed adapter instance identity;
 cross-snapshot namespace so Python, Go, Java, JavaScript, TypeScript and TSX
 retain unchanged behavior, keeping JS, TS and TSX interoperable across relative
 imports and member reads in one group), while Rust returns `"rust"` so
-`ProjectUsage.modules` (keyed by `(group, name)`), same-package peer lookups and
-`UsageEvidence.unresolved` (`evidence.uncertain(group)`) never cross between
+`ProjectUsage.modules` (keyed by `(group, name)`), same-package peer lookups,
+`UsageEvidence.unresolved` (`evidence.uncertain(group)`) and parameter-property
+auxiliary indexing (constructed per `interop_group()` only for groups that
+have a `parameter_property_syntax()` provider, namely the default `""` group
+covering JS/TS/TSX while skipping `"rust"`) never cross between
 Rust and any other language (`tests/test_interop_groups.py` guards this
 isolation); and `BindingSyntax.result_type(node, declared)` separates a
 function's declared result from its type evidence.
@@ -259,10 +270,18 @@ Twelve known Rust name-resolution, macro and changed-scope limits apply
 (user-visible entries are also documented on the affected checker pages):
 
 1. **Single-file analysis and keyword-rooted paths.** Each `.rs` file is
-   analyzed independently: out-of-line modules (`mod child;`), cross-file
+   analyzed independently: out-of-line modules (`mod child;` and
+   `#[path = "..."] mod name;`), cross-file
    `crate::…` paths, `pub use` re-exports, glob imports (`use m::*;`),
    `extern crate self as name;` and explicitly absolute `::name::…` paths are
-   not followed. Only keyword-rooted paths (`crate::`, `self::`, `super::`)
+   not followed. Because out-of-line modules are not followed into their target
+   file, private functions declared in that target file (for example `fn work`
+   in `api.rs` included via `#[path = "api.rs"] mod internal;` from another
+   file) can still be reported as `unused.function` when that file itself does
+   not call them or declare an out-of-line submodule; non-keyword external
+   crate imports (`use api as foreign;`, `extern crate api as foreign;`) never
+   link to a sibling local `.rs` file of the same name. Only keyword-rooted
+   paths (`crate::`, `self::`, `super::`)
    whose intermediate segments descend through inline `mod` declarations in the
    same file resolve to their target declaration. When a keyword-rooted path
    cannot be confirmed through this file's inline `mod` items (for example
@@ -274,7 +293,7 @@ Twelve known Rust name-resolution, macro and changed-scope limits apply
    Explicitly absolute `::`-prefixed paths do not receive that final-segment
    exemption, so an unreached local function called only through a leading `::`
    path (such as `extern crate self as api; fn work() {} pub fn go() { ::api::work(); }`)
-   still reports `unused.function` (a pre-existing false-positive limit).
+   still reports `unused.function` (a known false-positive limit).
    Bare calls imported through a glob do not enter `ModuleUses.unresolved`; the
    shared index resolves them lexically, innermost scope first. That usually
    binds correctly—for example when the glob-imported item carries visibility
@@ -345,9 +364,13 @@ Twelve known Rust name-resolution, macro and changed-scope limits apply
    `macro_rules! peek { ($s:expr) => { $s.secret }; }`. Only `.name` and
    `::name` tokens inside macro **invocation arguments** contribute unresolved
    member reads under limit 5 (so `println!("{}", s.secret)` does not report
-   `secret`). For any macro invocation, inline `{name}` captures
-   inside string literals count as reads of the visible value binding `name` at
-   the call site; even when the same call passes an explicit `name = …` named
+   `secret`). For any macro invocation, inline `{name}` captures and named
+   format width or precision parameters (`{v:width$}`, `{v:.decimals$}`,
+   requiring `$` and skipping a `}` fill character before an alignment such as
+   `{v:}>width$}`) inside string literals count as reads of the visible value
+   binding at the call site (on the usage-read side only; named width/precision
+   parameters and `}` fill characters are not interpreted as serialization
+   output payloads); even when the same call passes an explicit `name = …` named
    argument, `{name}` still counts as a read, so an actually unused `p` in
    `println!("{p}", p = 7)` is **not reported** (under-reporting). Format and
    print macros are recognized solely by final path segment without
@@ -421,17 +444,27 @@ grammars without invoking `rustc`, `cargo` or external crate registries. Real
 third-party crate corpora are obtained externally outside the repository and
 analyzed offline against static source snapshots, and regression fixtures that
 reference external crates or unstable syntax cannot be compiled standalone
-without those dependencies. In the converged Rust test-suite audit snapshot
-(not a permanent fixture count), collecting unique `Source(..., Language.RUST)`
-snapshots across the repository's test suite yielded 976 snapshots; compiling
-them offline with `rustc 1.91.1 --edition 2024 --test --emit=metadata` (so
-`#[test]` bodies are type-checked rather than skipped) compiled 574 cleanly and
-classified the remaining 402 as 334 external-crate/import inputs (251 E0433,
-75 E0432 unresolved-import cases, 5 E0405 and 3 E0463), 48 unstable
-`if let` match guards (E0658 on stable rustc 1.91.1) and 20 intentionally
-invalid, single-file modeling (including out-of-line `mod` fixtures such as
-cross-file `mod jobs;` compiled standalone) or syntax-recovery fixtures. That
-audit does not claim that all 976 snapshots compile standalone.
+without those dependencies. In the offline audit snapshot (not a permanent
+fixture count), collecting unique `Source(..., Language.RUST)` snapshots across
+the repository's test suite yielded 1,027 snapshots; compiling them offline
+with `rustc 1.91.1 --edition 2024 --test --emit=metadata` (so `#[test]` bodies
+are type-checked rather than skipped) compiled 624 cleanly (including 45/45
+snapshots containing a literal `#[test]` attribute) and classified the
+remaining 403 failures as 310 external-environment-only observable diagnostics
+(meaning only missing external crate or import diagnostics were observed
+offline, without promising that those snapshots would compile once real
+dependencies are supplied), 0 positive-fixture errors, and 93 intentionally
+invalid, unstable-syntax (`if let` match guards on stable rustc 1.91.1),
+single-file modeling (such as standalone out-of-line `mod` fixtures) or
+syntax-recovery fixtures. A supplementary stub-backed check (840 passing / 187
+failing, with 91 remaining independent stub diagnostics classified as 53
+stub-signature mismatches, 37 deliberate fixtures, 1 stub-shape boundary and 0
+positive-fixture errors) is bounded to those synthetic stubs rather than real
+dependency compilation: the `serde_json` stub omits `Serialize`/`Deserialize`
+trait bounds (so bare `struct User;` fixtures are not type-checked against real
+derives), and `vendor_api` is a fictional crate whose fixtures assume
+conflicting return signatures. That offline audit does not claim that all 1,027
+snapshots compile standalone or under full real dependencies.
 
 ## Shared alias and output analysis
 
@@ -489,9 +522,13 @@ invocation nodes and functional-interface fields; Go supplies the proven first
 payload binding of a byte/error result; Rust spells qualified paths through
 `RustPathNames` and treats `println!`/`print!`/`eprintln!`/`eprint!`
 arguments (matched by final path segment, including inline format captures and
-explicit named arguments), receiver-proven `std::io::stdout()`/`stderr()` and `std::fs::File::create`
-writers (including single-assignment locals, `(&mut io::stdout()).write_all`,
-and `std::io::Write::write_all`/`write` with a proven receiver argument), and
+explicit named arguments), receiver-proven `std::io::stdout()`/`stderr()`
+(including single-assignment locals, `(&mut io::stdout()).write_all`, and
+`std::io::Write::write_all`/`write` when argument `0` is a proven
+`stdout()`/`stderr()` receiver, optionally `.lock()`) and direct
+`std::fs::File::create(...).write_all`/`.write` writers (including
+single-assignment local handles, but not as `std::io::Write::write_all`/`write`
+trait receivers), and
 `std::fs::write` payload slots as terminal outputs, following a carrier directly
 through `?`, `.await`, zero-argument `.unwrap()`, single-argument `.expect(...)`
 (calls with other argument counts such as `.unwrap(1)`, `.expect()` or
@@ -526,10 +563,12 @@ changed snapshots, including deletion anchors. Built-in analyzers receive a `Sco
 `TypedAnalyzer.scopes` (Rust registers `RustScopes` in `languages/rust/change_scopes.py`,
 overriding `definition` and `header_end` so every direct item inside an
 `impl_item`, `trait_item` or inline `mod_item`—excluding comments and outer
-attributes—as well as `const`/`static` items forms an independent incremental
-unit, block-header edits through the opening `{` line and any trailing comment
-select the whole block, and standalone outer-attribute or doc-comment edits do
-not select the following item; see [Rust name-resolution known limits](#rust-name-resolution-known-limits)
+attributes—forms an independent incremental unit, `header_end` ends on the line
+containing the opening `{` so block-header edits through that line and any
+trailing comment select the whole block while blank lines or comments on later
+lines inside the body do not, and standalone outer-attribute or doc-comment
+edits do not select the following item; see
+[Rust name-resolution known limits](#rust-name-resolution-known-limits)
 limit 12). The shared `AffectedScopes`
 consumer expands edits using grammar-owned definition extents and class headers,
 then filters emitted diagnostics. It never truncates the parsed snapshot or

@@ -46,7 +46,14 @@ calls (`decode::<User>(input)`), and bare `Self` or reference forms such as
 `Option<&Self>` keep their outer type as written) annotations resolve through
 their declaring target.
 
-Each `.rs` file is analyzed independently. Within a file, `crate::`, `self::`
+Each `.rs` file is analyzed independently: out-of-line modules (`mod child;`
+and `#[path = "..."] mod name;`) are not followed into their target file (so a
+private function declared in that target file—for example `fn work` in `api.rs`
+included via `#[path = "api.rs"] mod internal;` from another file—can still be
+reported as `unused.function` unless called within that file or exempted
+there), and non-keyword external crate imports (`use api as foreign;`,
+`extern crate api as foreign;`) never link to a sibling local `.rs` file of the
+same name. Within a file, `crate::`, `self::`
 and `super::` paths whose intermediate segments descend through inline `mod`
 declarations in that file—together with keyword-rooted `use` aliases such as
 `use super::h as alias` and `use crate::m::k as mk`—resolve by target
@@ -58,7 +65,7 @@ or `super::` stepping past the file root), its final segment name stays
 reachable across the file without producing `unused.return`. Explicitly absolute
 `::`-prefixed paths (such as `extern crate self as api; fn work() {} pub fn go() { ::api::work(); }`)
 do not receive that exemption, so an unreached local function called only
-through a leading `::` path still reports `unused.function` (a pre-existing
+through a leading `::` path still reports `unused.function` (a known
 false-positive limit). Bare calls imported through a glob do not enter
 `ModuleUses.unresolved`; the shared index resolves them lexically, innermost
 scope first. That usually binds correctly—for example when the glob-imported
