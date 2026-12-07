@@ -2,6 +2,7 @@
 
 from tree_sitter import Node
 
+from pluvy.architecture.options import DispatchSelector
 from pluvy.languages.design_syntax import GrammarDesignSyntax
 from pluvy.languages.import_syntax import TreeImports
 from pluvy.languages.metric_syntax import GrammarMetrics
@@ -83,15 +84,17 @@ class JavaImports(TreeImports):
 class JavaDesignSyntax(GrammarDesignSyntax):
     """Interpret Java switches, enum constants and string identity comparisons."""
 
-    def dispatch(self, node: Node, source: Source) -> bool:
+    def dispatch(self, node: Node, source: Source, selectors: tuple[DispatchSelector, ...]) -> bool:
         if node.type == "method_invocation":
-            return self._equals_dispatch(node, source)
+            return self._equals_dispatch(node, source, selectors)
         if node.type == "switch_expression":
             subject = field(node, "condition")
-            return subject is not None and self._selector(subject, source)
-        return super().dispatch(node, source)
+            return subject is not None and self._selector(subject, source, selectors)
+        return super().dispatch(node, source, selectors)
 
-    def _equals_dispatch(self, node: Node, source: Source) -> bool:
+    def _equals_dispatch(
+        self, node: Node, source: Source, selectors: tuple[DispatchSelector, ...]
+    ) -> bool:
         name = field(node, "name")
         receiver = field(node, "object")
         arguments = field(node, "arguments")
@@ -100,9 +103,7 @@ class JavaDesignSyntax(GrammarDesignSyntax):
         if spelling(name, source) != "equals" or len(arguments.named_children) != 1:
             return False
         operands = (receiver, arguments.named_children[0])
-        return any(self._selector(n, source) for n in operands) and any(
-            self._identity(n, source) for n in operands
-        )
+        return self._comparison_dispatch(operands, source, selectors)
 
     def _identity(self, node: Node, source: Source) -> bool:
         if node.type == "string_literal":

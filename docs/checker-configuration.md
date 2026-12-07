@@ -4,10 +4,16 @@
 not modify application behavior or rewrite source. Error findings return exit code 1; warning-only results return 0;
 invalid configuration and analysis failures return exit code 2.
 
-Each repository commits its own policy at this default path. Start with
-[the example](../examples/.pluvy/pluvy.json) and adapt it to the
-repository's architecture. All selection and checker paths are relative to the
-repository root, not `.pluvy/`.
+Each repository commits its own policy at this default path. Start from
+[the domain-oriented policy sample](../.agents/skills/pluvy/references/policy-sample.md),
+a complete example organized by business domain and core object, or follow
+[establishing a repository policy](getting-started.md#establishing-a-repository-policy)
+to derive owners, dependency directions, object-model paths and placements from
+the repository's business domains and core objects. The shorter
+[`examples/.pluvy/pluvy.json`](../examples/.pluvy/pluvy.json) is a minimal syntax
+illustration only: its owners follow technical layers, which is not the
+recommended responsibility split. All selection and checker paths are relative to
+the repository root, not `.pluvy/`.
 
 Per-checker configuration examples are also bundled in the agent skill under
 [the checker index](../.agents/skills/pluvy/references/checkers.md).
@@ -27,18 +33,59 @@ The policy separates global file selection from checker options:
   "include": ["src/*", "tests/*"],
   "exclude": [],
   "checkers": {
-    "function_size": {"lines": 50},
-    "architecture.object_model": {
-      "enabled": false,
-      "paths": ["src/plugins/*"]
-    }
+    "architecture.owner": {
+      "owners": [
+        {"name": "order aggregate", "paths": ["src/ordering/order.py", "src/ordering/order_state.py"]},
+        {"name": "order pricing policy", "paths": ["src/ordering/pricing/*"]},
+        {"name": "invoice settlement", "paths": ["src/billing/invoice.py", "src/billing/settlement.py"]},
+        {"name": "verification", "paths": ["tests/*"]}
+      ]
+    },
+    "architecture.import": {
+      "boundaries": [
+        {
+          "name": "ordering does not depend on billing",
+          "sources": ["src/ordering/*"],
+          "forbidden_imports": [
+            "billing",
+            "billing.*",
+            "src.billing",
+            "src.billing.*",
+            "src/billing/*"
+          ]
+        }
+      ]
+    },
+    "architecture.object_model": {"paths": ["src/ordering/*", "src/billing/*"]},
+    "architecture.dispatch": {"selectors": ["provider"]},
+    "architecture.structure": {
+      "placements": [
+        {
+          "name": "domain rule modules must live in one of the ordering or billing domain packages",
+          "paths": ["src/*_rules.py", "src/*/rules.py"],
+          "allowed_paths": ["src/ordering/*", "src/billing/*"]
+        }
+      ]
+    },
+    "function_size": {"lines": 40}
   }
 }
 ```
 
-This example checks supported source files under `src/` and `tests/`, enforces a
-50-line function limit, and disables non-underscore module-function checking. Other
-checkers retain their defaults, including language/rule dispatch checking.
+This example checks supported source files under `src/` and `tests/`, gives each
+core object its own owner instead of one owner per top-level directory, forbids the
+`ordering` domain from importing `billing`, applies the object-model rule to the
+configured domain packages, requires domain rule modules to live in one of those
+domain packages, and checks dispatch on the configured `provider` field instead
+of the default `language` and `rule_id` names. Other checkers retain their
+defaults.
+
+The object-model checker is enabled by default but its `paths` list defaults to an
+empty list, which provides no facts to enforce: without configured paths the
+check silently passes. Configure the core domain, service and extension
+implementation paths rather than relying on the default, and use `exclude` to
+narrow that same check. `owners`, `boundaries` and `placements` likewise enforce
+nothing until configured.
 
 ## Options by checker
 
@@ -76,14 +123,15 @@ only default options.
 | `architecture.owner` | `owners: []` | Exactly one responsibility owner when owners are configured |
 | `architecture.structure` | `placements: []` | Selected source paths must match their configured owning locations |
 | `architecture.import` | `boundaries: []` | Forbidden source-to-import dependencies |
-| `architecture.dispatch` | None | Recognized language/rule identity dispatch |
-| `architecture.object_model` | `paths: []` | Non-underscore module-level functions in matching extension files |
+| `architecture.dispatch` | `selectors: ["language", "rule_id"]` | Dispatch on the configured selector field names |
+| `architecture.object_model` | `paths: []`, `exclude: []` | Non-underscore module-level functions in files matching `paths` and not matching `exclude` |
 
 Metric maxima must be positive integers and are inclusive. Owners contain `name`
 and `paths`. Boundaries contain `name`, `sources`, and `forbidden_imports`.
 Ownership does not infer dependency permissions. All matching boundaries apply.
-An empty owner list, boundary list, or object-model path list provides no
-project-specific facts for that check to enforce.
+An empty owner list or boundary list provides no project-specific facts for that
+check to enforce. `architecture.dispatch.selectors` must be non-empty, and
+`architecture.object_model.paths` may be empty but then checks nothing.
 
 The three `type.contract` maxima are also positive integers and inclusive: a
 count equal to its limit passes, and only a greater count is reported.
@@ -101,10 +149,43 @@ literals, and a mixed chain stays silent.
 `>`: an assertion count fall equal to the limit passes, and only a larger fall is
 reported. Whole-file deletion is not subject to this threshold.
 
-`include` and `exclude` are global and cannot be placed inside a checker. They use
-case-sensitive shell matching of root-relative paths, with `*` spanning `/`.
-Architecture-specific paths select where that one architecture check applies;
-they do not remove files from other checkers.
+`architecture.dispatch.selectors` names the field names that identify dispatch.
+It defaults to `["language", "rule_id"]`; a configured array replaces that
+default as a whole instead of appending to it, must be non-empty, and every entry
+must match `^[A-Za-z_$][A-Za-z0-9_$]*$`. Matching compares the text after the
+last dot of the compared operand or `match`/`switch` subject and is
+case-sensitive. To keep Pluvy's own defaults and add a business field, write
+`["language", "rule_id", "provider"]`. See
+[its checker page](../.agents/skills/pluvy/references/checkers/architecture.dispatch.md).
+
+`architecture.object_model` checks files that match `paths` and do not match
+`exclude`. Both lists are repository-root-relative, default to empty and reuse
+the same case-sensitive shell matching as the global selectors. An empty `paths`
+list checks nothing, so an enabled checker without configured paths passes
+silently; an empty `exclude` list narrows nothing. A Go repository can cover its
+domain packages while skipping test files and the root entry point:
+
+```json
+{
+  "checkers": {
+    "architecture.object_model": {
+      "paths": ["internal/*"],
+      "exclude": ["*_test.go", "main.go"]
+    }
+  }
+}
+```
+
+`*_test.go` matches at any depth, `main.go` matches only the repository-root
+file, and `*main.go` would also match `domain.go`. See
+[its checker page](../.agents/skills/pluvy/references/checkers/architecture.object_model.md).
+
+Top-level `include` and `exclude` are the only global file selectors and stay
+outside `checkers`. They use case-sensitive shell matching of root-relative
+paths, with `*` spanning `/`. Architecture-specific paths, including
+`architecture.object_model.exclude`, select where that one check applies; they
+do not remove files from other checkers, and `object_model.exclude` is not a
+global selector.
 
 `test.integrity.paths` selects which files the test-integrity checker analyzes.
 `test.deletion.paths` shares the same default and dialect for changed test files.
@@ -129,13 +210,15 @@ Seven built-in analyzers cover six languages (including JSX and TSX syntax): Pyt
 TypeScript (`.ts`, `.mts`, `.cts`), TSX (`.tsx`) and Rust (`.rs`). Every checker is enabled by
 default for each selected file. `enabled: false` disables that checker for every
 selected file: there is no `enabled` option scoped to one language or one file,
-and `include` / `exclude` drop files from all checkers at once, except that
-changed snapshot paths reported by the run-level `test.deletion` gate follow the
-changed set instead (see [Run-level deletion gate](#run-level-deletion-gate)).
-Architecture `placements`, `boundaries` and `paths` select where that one
-architecture check applies rather than enabling or disabling it. `owners` is not a scope selector:
-when it is configured and the checker is enabled, every selected file must match
-exactly one owner. Both are described in [Options by checker](#options-by-checker).
+and the top-level `include` / `exclude` lists drop files from all checkers at
+once, except that changed snapshot paths reported by the run-level
+`test.deletion` gate follow the changed set instead (see [Run-level deletion
+gate](#run-level-deletion-gate)).
+Architecture `placements`, `boundaries` and object-model `paths`/`exclude` select
+where that one architecture check applies rather than enabling or disabling it.
+`owners` is not a scope selector: when it is configured and the checker is
+enabled, every selected file must match exactly one owner. These scope rules are
+described in [Options by checker](#options-by-checker).
 Coverage differences therefore come only from the diagnostics an analyzer registers.
 
 Java analysis uses the locked `tree-sitter-java` grammar and needs no JDK or build

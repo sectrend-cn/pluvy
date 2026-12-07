@@ -1,1 +1,1 @@
-{"version": 2, "include": ["src/*"], "checkers": {"architecture.object_model": {"paths": ["src/*"]}}}
+{"version": 2, "include": ["src/*"], "checkers": {"architecture.object_model": {"paths": ["src/*"], "exclude": ["src/main.py"]}}}

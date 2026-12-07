@@ -108,41 +108,167 @@ modes). Pluvy has no subcommand that generates or initializes a policy; write an
 directly. The CLI defines only `--all`, `--staged`, `--base`, `--root`, `--config` and `--format`,
 plus `-h, --help`.
 
-You can start either by copying the [sample policy](../examples/.pluvy/pluvy.json) to
-`.pluvy/pluvy.json` and adapting its paths, or by writing a minimal policy where an empty (or
-omitted) `checkers` object leaves all 22 checkers enabled with their defaults:
+Derive the policy from the repository's business domains and the objects that own their state and
+behavior, not from top-level technical directories. An empty (or omitted) `checkers` object leaves
+all 22 checkers enabled with their defaults, which is only a starting point: `owners`, `boundaries`,
+`placements` and the object-model `paths` list add no project-specific facts until you fill them in,
+while checks such as the default `architecture.dispatch` selectors still run. The example below
+gives each core object its own owner, declares single-direction dependencies, and points the
+object-model and placement checks at the domain packages:
 
 ```json
-{"version": 2, "include": ["src/*", "tests/*"], "exclude": [], "checkers": {}}
+{
+  "version": 2,
+  "include": ["src/*", "tests/*"],
+  "exclude": [],
+  "checkers": {
+    "architecture.owner": {
+      "owners": [
+        {"name": "order aggregate", "paths": ["src/ordering/order.py", "src/ordering/order_state.py"]},
+        {"name": "order pricing policy", "paths": ["src/ordering/pricing/*"]},
+        {"name": "invoice settlement", "paths": ["src/billing/invoice.py", "src/billing/settlement.py"]},
+        {"name": "payment provider adapters", "paths": ["src/billing/providers/*"]},
+        {"name": "checkout application service", "paths": ["src/checkout/checkout.py"]},
+        {"name": "checkout composition root", "paths": ["src/checkout/main.py"]},
+        {"name": "verification", "paths": ["tests/*"]}
+      ]
+    },
+    "architecture.import": {
+      "boundaries": [
+        {
+          "name": "ordering does not depend on billing or checkout",
+          "sources": ["src/ordering/*"],
+          "forbidden_imports": [
+            "billing",
+            "billing.*",
+            "src.billing",
+            "src.billing.*",
+            "src/billing/*",
+            "checkout",
+            "checkout.*",
+            "src.checkout",
+            "src.checkout.*",
+            "src/checkout/*"
+          ]
+        },
+        {
+          "name": "domain and application code do not import provider adapters",
+          "sources": ["src/ordering/*", "src/checkout/checkout.py", "src/billing/invoice.py", "src/billing/settlement.py"],
+          "forbidden_imports": [
+            "billing.providers",
+            "billing.providers.*",
+            "providers",
+            "providers.*",
+            "src.billing.providers",
+            "src.billing.providers.*",
+            "src/billing/providers/*"
+          ]
+        },
+        {
+          "name": "billing core does not depend on checkout",
+          "sources": ["src/billing/invoice.py", "src/billing/settlement.py"],
+          "forbidden_imports": [
+            "checkout",
+            "checkout.*",
+            "src.checkout",
+            "src.checkout.*",
+            "src/checkout/*"
+          ]
+        }
+      ]
+    },
+    "architecture.object_model": {
+      "paths": ["src/ordering/*", "src/billing/*", "src/checkout/*"],
+      "exclude": ["src/checkout/main.py"]
+    },
+    "architecture.structure": {
+      "placements": [
+        {
+          "name": "domain rule modules must live in one of the ordering or billing domain packages",
+          "paths": ["src/*_rules.py", "src/*/rules.py"],
+          "allowed_paths": ["src/ordering/*", "src/billing/*"]
+        },
+        {
+          "name": "payment modules stay in the provider package",
+          "paths": ["src/*_payment*.py"],
+          "allowed_paths": ["src/billing/providers/*"]
+        }
+      ]
+    },
+    "function_size": {"lines": 40}
+  }
+}
 ```
 
-Common settings to layer in as needed:
+What each decision does:
 
 - `include` / `exclude`: select which files participate in all checks (case-sensitive, `*` spans
   `/`, paths relative to the repository root).
-- `owners` under `architecture.owner`: assign a single accountable owner to every selected file.
-- `boundaries` under `architecture.import`: forbid specific cross-layer dependency directions.
-- `function_size`: set maxima for function lines, statements, complexity, nesting and parameters.
+- `owners` under `architecture.owner`: a selected file must match exactly one owner. Split owners
+  by business domain and core object, so the owner list reads as the repository's object model. A
+  repository-wide `src/*` owner, or one owner per top-level technical directory, hides the
+  boundaries this check exists to expose; tests may stay one `verification` owner.
+- `boundaries` under `architecture.import`: each entry forbids one dependency direction between
+  named source paths and named imports. Keep domain objects independent of application services
+  and of external adapter packages, and let composition own the one allowed direction: the checkout
+  composition root (`src/checkout/main.py`) is the one place that may import provider adapters,
+  while the billing core must not reach back into checkout.
+- `architecture.object_model`: top-level functions whose name does not start with `_`, in files
+  matching `paths`, are reported and must move their behavior onto objects. List the core domain,
+  service and extension implementation paths where behavior must belong to an object. `exclude`
+  narrows the same check inside those paths, for example to leave the checkout composition root
+  procedural; it does not affect any other checker. Methods, nested functions and underscore
+  helpers are not reported.
+- `architecture.structure.placements`: a file matching `paths` must also match one of
+  `allowed_paths`, so a module type with a fixed owning location is enforced even when code drifts.
+  The check only confirms the location; it cannot infer which domain a module belongs to, so this
+  placement says domain rule modules must live in one of the ordering or billing domain packages,
+  not that a given rule module belongs to `billing`.
+- `function_size` / `type.broad.encoding`: tune the readability maxima and declare project
+  serializers where justified; both are independent of the architecture decisions above.
 
-When building up from a minimal policy, apply one step at a time and inspect the output before
-moving on:
+The object-model checker is enabled by default, but its `paths` list defaults to an empty list, and
+an empty list provides no facts: leaving it unset silently skips the object-model check. Do not rely
+on the checker's default enabled state; configure the paths. The same holds for `owners`,
+`boundaries` and `placements`: they enforce nothing until configured.
+
+Build up the policy in this order, inspecting the `pluvy --all` output after each step:
 
 1. Set `include` and `exclude` to match the repository's source and test directories.
 2. Run `pluvy --all` to establish a baseline. Existing repositories usually exit `1` (see
    [First full audit of an existing repository](#first-full-audit-of-an-existing-repository)); if no
    supported source files match, `--all` exits `2` so you can fix `include` first.
-3. Declare `owners` under `architecture.owner` for all selected files.
-4. Add `boundaries` under `architecture.import`.
-5. Tune `function_size` limits or declare project serializers under `type.broad.encoding` where
+3. Declare `owners` for every selected file, split by domain and core object.
+4. Declare single-direction `boundaries` between those owners: domain objects must not import
+   application services or adapter implementations.
+5. Set `architecture.object_model.paths` to the core domain, service and extension implementation
+   paths, so recognized top-level functions there whose name does not start with `_` are reported,
+   and list `exclude` globs for files that stay deliberately procedural. An empty `paths` list
+   checks nothing.
+6. Declare `architecture.structure.placements` for module types whose owning location is fixed, such
+   as domain rule modules or external adapters.
+7. Tune `function_size` limits or declare project serializers under `type.broad.encoding` where
    justified.
 
-Threshold, exclusion, owner and boundary edits are policy changes: review each one with a full
-`--all` audit as described next rather than using it to silence findings.
+Name directories after the business domain or capability they hold, and modules after the concept,
+contract or core object they own, so the directory tree alone shows where behavior belongs. Avoid
+technical catch-all buckets and vague role names (`utils`, `helpers`, `common`, `misc`, `manager`,
+`handler`, `processor`, `service`, `base`, `core`, `types`, `models`), and keep task, group, phase
+and version identifiers out of lasting directory and file names. Test modules follow the module or
+behavior they verify.
+
+The [agent policy sample](../.agents/skills/pluvy/references/policy-sample.md) is the preferred
+complete starting point and carries the domain-oriented form shown above. The shorter
+[sample policy](../examples/.pluvy/pluvy.json) is a minimal syntax illustration only: its
+layer-oriented owners are not the recommended way to split responsibilities.
+
+Threshold, exclusion, owner, boundary, placement and object-model path edits are policy changes:
+review each one with a full `--all` audit as described next rather than using it to silence findings.
 
 ### Discipline for changing the policy
 
-Changing thresholds, exclusions, owners, boundaries or checker `enabled` flags is an architecture
-decision, not a way to clear findings. Both the initial policy and every later revision require a
+Changing thresholds, exclusions, owners, boundaries, placements, object-model paths or checker
+`enabled` flags is an architecture decision, not a way to clear findings. Both the initial policy and every later revision require a
 full `--all` audit and human review before commit. While `.pluvy/pluvy.json` has staged changes in
 the Git index, `--staged` exits `2` rather than checking staged code against an unreviewed policy.
 Once committed, the revised policy takes effect immediately. If a pre-commit hook runs

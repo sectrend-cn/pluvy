@@ -11,6 +11,7 @@ from pluvy.plugins.builtins import builtin_registry
 from pluvy.policy.models import (
     Boundary,
     Checkers,
+    DispatchOptions,
     FunctionSizeOptions,
     ImportOptions,
     Policy,
@@ -211,6 +212,65 @@ def test_java_imports_enforce_architecture_boundaries(target: str) -> None:
 def test_java_identity_dispatch(expression: str) -> None:
     content = "class E { boolean select(String language) { return " + expression + "; } }"
     assert any(f.rule == "architecture.dispatch" for f in _check(content))
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "kind == Kind.JAVA",
+        'kind.equals("java")',
+        '"java".equals(kind)',
+        "switch(kind) { default -> false; }",
+    ],
+)
+def test_java_configured_selector_dispatch(expression: str) -> None:
+    content = "class E { boolean select(String kind) { return " + expression + "; } }"
+    policy = Policy(checkers=Checkers(architecture_dispatch=DispatchOptions(selectors=("kind",))))
+    assert [f.rule for f in _check(content, policy)] == ["architecture.dispatch"]
+
+
+def test_java_configured_selectors_replace_the_default_identities() -> None:
+    content = 'class E { boolean select(String language) { return language.equals("java"); } }'
+    policy = Policy(checkers=Checkers(architecture_dispatch=DispatchOptions(selectors=("kind",))))
+    assert _check(content, policy) == ()
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "this.PROVIDER == selected",
+        "this.PROVIDER.equals(selected)",
+        "selected.equals(this.PROVIDER)",
+    ],
+)
+def test_java_uppercase_selector_comparisons_with_runtime_values_pass(expression: str) -> None:
+    content = "class E { boolean select(String selected) { return " + expression + "; } }"
+    policy = Policy(
+        checkers=Checkers(architecture_dispatch=DispatchOptions(selectors=("PROVIDER",)))
+    )
+    assert _check(content, policy) == ()
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "this.PROVIDER == Kind.GITHUB",
+        "this.PROVIDER.equals(Kind.GITHUB)",
+        "Kind.GITHUB.equals(this.PROVIDER)",
+    ],
+)
+def test_java_uppercase_selector_detects_a_constant_on_the_other_operand(
+    expression: str,
+) -> None:
+    content = (
+        "class E { boolean select(String selected) { return ("
+        + expression
+        + ") && selected.isEmpty(); } }"
+    )
+    policy = Policy(
+        checkers=Checkers(architecture_dispatch=DispatchOptions(selectors=("PROVIDER",)))
+    )
+    assert [f.rule for f in _check(content, policy)] == ["architecture.dispatch"]
 
 
 def test_java_extends_and_implements_share_resolved_parameter_reads() -> None:

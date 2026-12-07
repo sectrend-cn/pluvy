@@ -4,6 +4,7 @@ from tree_sitter import Node
 
 from pluvy.analysis.context import TreeContext
 from pluvy.architecture.models import Import
+from pluvy.architecture.options import DispatchSelector
 from pluvy.languages.design_syntax import GrammarDesignSyntax
 from pluvy.languages.import_syntax import TreeImports
 from pluvy.languages.metric_syntax import GrammarMetrics
@@ -324,15 +325,17 @@ class RustImports(TreeImports):
 class RustDesignSyntax(GrammarDesignSyntax):
     """Interpret Rust match subjects and identity comparisons with enum variants."""
 
-    def dispatch(self, node: Node, source: Source) -> bool:
+    def dispatch(self, node: Node, source: Source, selectors: tuple[DispatchSelector, ...]) -> bool:
         if node.type == "match_expression":
             subject = field(node, "value")
-            return subject is not None and self._selector(subject, source)
-        return super().dispatch(node, source)
+            return subject is not None and self._selector(subject, source, selectors)
+        return super().dispatch(node, source, selectors)
 
-    def _selector(self, node: Node, source: Source) -> bool:
+    def _selector(
+        self, node: Node, source: Source, selectors: tuple[DispatchSelector, ...]
+    ) -> bool:
         text = spelling(node, source)
-        return text.rsplit("::", 1)[-1].rsplit(".", 1)[-1] in {"language", "rule_id"}
+        return text.rsplit("::", 1)[-1].rsplit(".", 1)[-1] in selectors
 
     def _identity(self, node: Node, source: Source) -> bool:
         if node.type in {"string_literal", "raw_string_literal"}:

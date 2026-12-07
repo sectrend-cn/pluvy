@@ -4,6 +4,7 @@ from pydantic import Field
 
 from pluvy.architecture.options import ArchitectureCheckers
 from pluvy.architecture.options import Boundary as Boundary
+from pluvy.architecture.options import DispatchOptions as DispatchOptions
 from pluvy.architecture.options import ImportOptions as ImportOptions
 from pluvy.architecture.options import ObjectModelOptions as ObjectModelOptions
 from pluvy.architecture.options import Owner as Owner
