@@ -45,7 +45,12 @@ export const docPages: readonly DocPageSpec[] = [
   {
     slug: 'plugin-architecture',
     filename: 'plugin-architecture.md',
-    summary: 'Decoupled tree-sitter language adapters, rule bundles, changed-scope filtering, and checker-owned registration.',
+    summary: 'Decoupled tree-sitter language adapters, rule bundles, compatibility behavior, and checker-owned registration.',
+  },
+  {
+    slug: 'analysis-capabilities',
+    filename: 'analysis-capabilities.md',
+    summary: 'Shared alias and output flow, guarded projections, changed-scope filtering, the run-level deletion gate, and Rust name-resolution limits.',
   },
   {
     slug: 'go-consumed-fields',
