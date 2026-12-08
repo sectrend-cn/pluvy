@@ -21,8 +21,11 @@ From the repository root in a development checkout (where `benchmarks/corpus/`
 is present):
 
 ```sh
-uv run --no-sync python -m pluvy.benchmark
+mise exec -- uv run --no-sync python -m pluvy.benchmark
 ```
+
+The repository `mise.toml` pins the Python and uv versions used by CI. Change
+cases additionally require `git` on `PATH`.
 
 In a Python environment where `pluvy` is installed from a wheel or sdist, pass
 an external `--corpus` directory—distribution packages do not include
@@ -83,7 +86,10 @@ Each case runs in a real subprocess without a shell and with the configured
 
 ```text
 <sys.executable> -P -m pluvy --root <absolute-case-root> --all --format json
+<sys.executable> -P -m pluvy --root <temporary-repository> --base HEAD --format json
 ```
+
+The first form runs full-audit cases; the second runs [change cases](benchmark-corpus.md#change-cases).
 
 The runner does not switch the subprocess working directory (`cwd`) to the case
 directory; the case root is passed only as data via an absolute `--root` path.

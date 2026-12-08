@@ -11,13 +11,15 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 
 from pluvy.diagnostics import GateError
 from pluvy.engine import registry
-from pluvy.plugins.builtins import builtin_analyzers
+from pluvy.plugins.builtins import builtin_analyzers, builtin_deletion_gate
 from pluvy.plugins.registry import AnalyzerRegistry
 from pluvy.policy.models import Policy
 from pluvy.snapshots import read_disk, selected
 
 MANIFEST_NAME = "case.json"
 POLICY_PATH = Path(".pluvy") / "pluvy.json"
+BASELINE_TREE = "before"
+CURRENT_TREE = "after"
 
 
 class CorpusError(Exception):
@@ -29,6 +31,13 @@ class CaseKind(StrEnum):
 
     GOOD = "good"
     BAD = "bad"
+
+
+class CaseMode(StrEnum):
+    """Which Pluvy audit a case replays: a full audit or a change against a baseline."""
+
+    ALL = "all"
+    BASE = "base"
 
 
 class ExpectedFinding(BaseModel):
@@ -56,6 +65,7 @@ class CaseManifest(BaseModel):
 
     version: int = Field(ge=1, le=1)
     kind: CaseKind
+    mode: CaseMode = CaseMode.ALL
     pair: str
     expected: tuple[ExpectedFinding, ...]
 
@@ -80,19 +90,35 @@ class CaseManifest(BaseModel):
 
 @dataclass(frozen=True)
 class BenchmarkCase:
-    """One loaded case rooted at its manifest directory."""
+    """One loaded case whose ``root`` is the audited project tree.
+
+    A full-audit case audits its manifest directory. A change case audits its
+    ``after`` tree against the ``before`` tree held in ``baseline``.
+    """
 
     case_id: str
     root: Path
     kind: CaseKind
     pair: str
     expected: tuple[ExpectedFinding, ...]
+    baseline: Path | None = None
 
 
 @lru_cache(maxsize=1)
 def registered_rules() -> frozenset[str]:
     """Read diagnostic identities from the real analyzer registration."""
     return frozenset(rule for analyzer in builtin_analyzers() for rule in analyzer.rule_ids)
+
+
+@lru_cache(maxsize=1)
+def run_level_rules() -> frozenset[str]:
+    """Read diagnostic identities that only changed audits report, outside analyzers."""
+    return frozenset(builtin_deletion_gate().rule_ids)
+
+
+def evaluable_rules() -> frozenset[str]:
+    """Every diagnostic identity a corpus case can label in some audit mode."""
+    return registered_rules() | run_level_rules()
 
 
 @dataclass(frozen=True)
@@ -103,9 +129,19 @@ class CaseSources:
     root: Path
     policy: Policy
     analyzers: AnalyzerRegistry
+    baseline: Path | None = None
 
     def validate(self, expected: ExpectedFinding) -> ExpectedFinding:
-        """Require one label to address a selected UTF-8 source line in this case."""
+        """Require one label to address a selected UTF-8 source line in this case.
+
+        A change case may also label run-level findings. Those follow the gate's own
+        path globs instead of file selection, and a deleted file exists only in the
+        baseline tree, so its line is bounded by that baseline source.
+        """
+        if self.baseline is not None and expected.rule in run_level_rules():
+            tree = _label_tree(self.case_id, (self.root, self.baseline), expected.path)
+            _validate_line(self.case_id, tree, expected)
+            return expected
         if expected.rule not in registered_rules():
             raise CorpusError(f"{self.case_id}: unknown diagnostic id {expected.rule!r}")
         _validate_path(self.case_id, self.root, expected.path)
@@ -115,9 +151,9 @@ class CaseSources:
         return expected
 
 
-def case_sources(case_id: str, case_root: Path) -> CaseSources:
+def case_sources(case_id: str, case_root: Path, baseline: Path | None = None) -> CaseSources:
     """Read the case policy with the CLI reader and compose the same analyzer registry."""
-    return CaseSources(case_id, case_root, _policy(case_id, case_root), registry())
+    return CaseSources(case_id, case_root, _policy(case_id, case_root), registry(), baseline)
 
 
 def corpus_cases(root: Path) -> tuple[BenchmarkCase, ...]:
@@ -146,17 +182,32 @@ def _load_case(corpus_root: Path, manifest_path: Path) -> BenchmarkCase:
     case_root = manifest_path.parent
     case_id = case_root.relative_to(corpus_root).as_posix()
     manifest = _manifest(case_id, manifest_path)
-    if not (case_root / POLICY_PATH).is_file():
-        raise CorpusError(f"{case_id}: missing {POLICY_PATH.as_posix()}")
-    sources = case_sources(case_id, case_root)
+    current, baseline = _trees(case_id, case_root, manifest.mode)
+    if not (current / POLICY_PATH).is_file():
+        policy = (current / POLICY_PATH).relative_to(case_root).as_posix()
+        raise CorpusError(f"{case_id}: missing {policy}")
+    sources = case_sources(case_id, current, baseline)
     expected = tuple(sources.validate(item) for item in manifest.expected)
     return BenchmarkCase(
         case_id=case_id,
-        root=case_root,
+        root=current,
         kind=manifest.kind,
         pair=manifest.pair,
         expected=expected,
+        baseline=baseline,
     )
+
+
+def _trees(case_id: str, case_root: Path, mode: CaseMode) -> tuple[Path, Path | None]:
+    """Return the audited tree and, for a change case, its committed baseline tree."""
+    if mode is not CaseMode.BASE:
+        return case_root, None
+    current = case_root / CURRENT_TREE
+    baseline = case_root / BASELINE_TREE
+    for tree in (baseline, current):
+        if not tree.is_dir():
+            raise CorpusError(f"{case_id}: change cases require a {tree.name}/ directory")
+    return current, baseline
 
 
 def _manifest(case_id: str, manifest_path: Path) -> CaseManifest:
@@ -182,6 +233,21 @@ def _policy(case_id: str, case_root: Path) -> Policy:
 
 
 def _validate_path(case_id: str, case_root: Path, value: str) -> None:
+    _validate_syntax(case_id, value)
+    if not (case_root / value).is_file():
+        raise CorpusError(f"{case_id}: expected path does not exist: {value!r}")
+
+
+def _label_tree(case_id: str, trees: tuple[Path, Path], value: str) -> Path:
+    """Return the first tree, current before baseline, that holds the labelled file."""
+    _validate_syntax(case_id, value)
+    for tree in trees:
+        if (tree / value).is_file():
+            return tree
+    raise CorpusError(f"{case_id}: expected path does not exist in either tree: {value!r}")
+
+
+def _validate_syntax(case_id: str, value: str) -> None:
     path = PurePosixPath(value)
     normalized = path.as_posix() == value and "\\" not in value
     parts = path.parts
@@ -189,8 +255,6 @@ def _validate_path(case_id: str, case_root: Path, value: str) -> None:
         raise CorpusError(
             f"{case_id}: expected path must be a normalized relative POSIX path: {value!r}"
         )
-    if not (case_root / path).is_file():
-        raise CorpusError(f"{case_id}: expected path does not exist: {value!r}")
 
 
 def _validate_line(case_id: str, case_root: Path, expected: ExpectedFinding) -> None:

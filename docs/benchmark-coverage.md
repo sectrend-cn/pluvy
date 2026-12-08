@@ -6,14 +6,17 @@ Current corpus coverage and scope limitations of the benchmark described in
 
 ## Current coverage and limitations
 
-`benchmarks/corpus/` currently covers all **28** diagnostic IDs registered on
-Pluvy's built-in analyzers (`pluvy.benchmark.corpus.registered_rules()`), with
-**28** `good` / `bad` pairs (**56** cases total): **25** Python pairs and **3**
-TypeScript pairs (`flow.fallback`, `type.nullable`, `type.union`).
+`benchmarks/corpus/` currently covers all **29** evaluable diagnostic IDs
+(`pluvy.benchmark.corpus.evaluable_rules()`): the **28** IDs registered on
+Pluvy's built-in analyzers (`registered_rules()`) plus the run-level
+`test.deletion` (`run_level_rules()`). It holds **29** `good` / `bad` pairs
+(**58** cases total): **26** Python pairs and **3** TypeScript pairs
+(`flow.fallback`, `type.nullable`, `type.union`). The `test.deletion` pair is a
+change case; all others are full-audit cases.
 
 Each registered diagnostic currently has **one minimal single-language variant**
 (one `bad` case and one `good` case). This establishes end-to-end coverage of
-every `--all`-evaluable diagnostic ID, but it is **not** a full
+every evaluable diagnostic ID, but it is **not** a full
 diagnostic × language matrix across all six analyzers: Go, Java,
 JavaScript/JSX and TSX have no corpus cases yet, and language-specific variants
 beyond the selected language are not yet represented. Rule semantics, per-language
@@ -24,7 +27,7 @@ availability and options remain owned by the linked checker reference pages.
 Pair paths (`bad` / `good`) below are relative to `benchmarks/corpus/`; source
 file paths are relative to each case directory. Each `bad` case declares a
 single closed-world expectation for its diagnostic (`severity: "warning"` for
-`unused.return`, and `severity: "error"` for the remaining 27 diagnostics,
+`unused.return`, and `severity: "error"` for the remaining 28 diagnostics,
 matching their checker specifications); each `good` case declares
 `"expected": []`.
 
@@ -45,6 +48,7 @@ matching their checker specifications); each `good` case declares
 | `size.statements` | Python | `size.statements/bad`, `size.statements/good` | `src/module.py` | [`function_size`](../.agents/skills/pluvy/references/checkers/function_size.md) |
 | `structure.guarded_projection` | Python | `structure.guarded_projection/bad`, `structure.guarded_projection/good` | `src/module.py` | [`structure.guarded_projection`](../.agents/skills/pluvy/references/checkers/structure.guarded_projection.md) |
 | `test.tautology` | Python | `test.tautology/bad`, `test.tautology/good` | `tests/test_sample.py` | [`test.integrity`](../.agents/skills/pluvy/references/checkers/test.integrity.md) |
+| `test.deletion` | Python | `test.deletion/bad`, `test.deletion/good` (change cases) | `tests/test_sample.py` | [`test.deletion`](../.agents/skills/pluvy/references/checkers/test.deletion.md) |
 | `test.vacuous` | Python | `test.vacuous/bad`, `test.vacuous/good` | `tests/test_sample.py` | [`test.integrity`](../.agents/skills/pluvy/references/checkers/test.integrity.md) |
 | `type.annotation` | Python | `type.annotation/bad`, `type.annotation/good` | `src/module.py` | [`type.annotation`](../.agents/skills/pluvy/references/checkers/type.annotation.md) |
 | `type.assertion` | Python | `type.assertion/bad`, `type.assertion/good` | `src/module.py` | [`type.assertion`](../.agents/skills/pluvy/references/checkers/type.assertion.md) |
@@ -61,19 +65,20 @@ matching their checker specifications); each `good` case declares
 
 ### Scope limitations
 
-- **Single minimal variant per diagnostic**: Each of the 28 registered
+- **Single minimal variant per diagnostic**: Each of the 29 evaluable
   diagnostics currently has one Python or TypeScript pair rather than full
   diagnostic × language coverage across Python, Go, Java, JavaScript/JSX,
   TypeScript and TSX.
-- **`test.deletion` is not covered**:
+- **`test.deletion` covers file deletion only**: the
   [`test.deletion`](../.agents/skills/pluvy/references/checkers/test.deletion.md)
-  is a run-level gate active only in changed-audit modes (`--base` and
-  `--staged`) against Git history; it is outside analyzer registration
-  (`builtin_analyzers()` / `registered_rules()`) and cannot be evaluated by the
-  `--all` single-project harness (naming `test.deletion` in `case.json` fails
-  manifest validation).
-- **No `--base`, `--staged` or Git-history modes**: The runner always executes
-  `pluvy --all` against standalone case directories.
+  pair covers a deleted test file; assertion erosion, renamed declarations and
+  snapshot-path warnings have no cases yet.
+- **One baseline commit, no `--staged`**: change cases replay a single
+  committed baseline with `--base HEAD`. Multi-commit histories, index-only
+  `--staged` audits, renames detected across commits and real repository
+  histories are not represented.
+- **Changed-scope analyzer behavior is not yet labelled**: no change case
+  asserts that existing debt outside the changed definitions stays unreported.
 - **No baseline storage or regression diffing**: Each invocation reports the
   current run's findings and metrics without persisting or comparing historical
   baselines.

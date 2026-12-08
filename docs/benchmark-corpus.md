@@ -61,6 +61,7 @@ implicit string-to-integer coercion).
 | --- | --- | --- |
 | `version` | `int` | Must equal `1`. |
 | `kind` | `"good" \| "bad"` | Declares whether the case is a clean negative (`good`) or a defect-bearing positive (`bad`). |
+| `mode` | `"all" \| "base"` | Optional; defaults to `"all"`. `"all"` audits the case directory with `--all`. `"base"` declares a [change case](#change-cases) audited with `--base HEAD`. |
 | `pair` | `str` | Non-empty, non-whitespace-only identifier grouping related positive and negative cases (for example `"imports.wildcard"`). Preserved in reports; the loader allows running a single case or subset without requiring both halves of a pair to be present. |
 | `expected` | `list[ExpectedFinding]` | Required array. Must be empty (`[]`) when `kind` is `"good"`, and must contain at least one entry when `kind` is `"bad"`. Duplicate `(path, line, rule, severity)` match keys within `expected` are rejected. |
 
@@ -70,8 +71,45 @@ Each `ExpectedFinding` element in `expected` accepts only:
 | --- | --- | --- |
 | `path` | `str` | Normalized relative POSIX path to an existing file inside the case directory that is selected by the case's `.pluvy/pluvy.json` and the CLI analyzer registry (`pluvy.engine.registry()` + `pluvy.snapshots.selected()`). Absolute paths, backslashes (`\`), `.` or `..` segments, redundant slashes (`//`), trailing slashes, missing files and unselected files (such as `case.json` or excluded/unsupported files) are rejected as corpus errors. |
 | `line` | `int` | One-based line number (`>= 1`) within the UTF-8 source file's LF (`\n`) line bounds (canonically read via `pluvy.snapshots.read_disk()`), matching diagnostic coordinates: empty files have `0` lines, non-empty content without a trailing LF counts as the last line, a trailing LF does not create an extra blank line, and separators such as `U+2028`, `U+2029` or `U+0085` do not increase the diagnostic line count. Unreadable or non-UTF-8 source files and `expected` lines beyond the LF line bounds fail before execution with `CorpusError`. |
-| `rule` | `str` | Non-empty diagnostic ID registered on Pluvy's built-in analyzers (`builtin_analyzers()`). Unknown IDs, checker group keys that are not diagnostic IDs (such as `function_size`) and the run-level `test.deletion` diagnostic are rejected. |
+| `rule` | `str` | Non-empty diagnostic ID registered on Pluvy's built-in analyzers (`builtin_analyzers()`), or, in change cases only, a run-level diagnostic of the deletion gate (`run_level_rules()`, currently `test.deletion`). Unknown IDs, checker group keys that are not diagnostic IDs (such as `function_size`) and `test.deletion` in an `"all"` case are rejected. |
 | `severity` | `"error" \| "warning"` | Optional; defaults to `"error"`. |
+
+### Change cases
+
+A case with `"mode": "base"` replays one change instead of auditing a single
+snapshot. Its directory holds two complete minimal projects:
+
+```text
+benchmarks/corpus/test.deletion/bad/
+  case.json
+  before/            committed baseline
+    .pluvy/pluvy.json
+    tests/test_kept.py
+    tests/test_sample.py
+  after/             working tree audited against the baseline
+    .pluvy/pluvy.json
+    tests/test_kept.py
+```
+
+- Both `before/` and `after/` are required, and `after/.pluvy/pluvy.json` is the
+  audited policy. A missing tree or policy fails loading with `CorpusError`.
+- The case `root` reported by `corpus_cases()` is `after/`; `baseline` is
+  `before/`. Full-audit cases keep `baseline` as `null`.
+- Analyzer labels address selected files in `after/`, exactly as in full-audit
+  cases. Run-level labels (`test.deletion`) follow the gate's own path globs
+  rather than file selection, so their `path` may exist only in `before/` (a
+  deleted file). The label line is bounded by the tree that holds the file,
+  `after/` first.
+- At run time, `before/` is copied into a temporary directory, committed in a
+  fresh Git repository, and the working tree is replaced by `after/`. Pluvy then
+  runs with `--base HEAD` against that repository, and the directory is removed.
+  The corpus is never modified.
+- Every Git command and the Pluvy child process run with inherited `GIT_*`
+  variables removed, `GIT_CONFIG_GLOBAL` set to the null device,
+  `GIT_CONFIG_NOSYSTEM=1` and a fixed author, committer and date, so user hooks,
+  signing, rename settings or a hook-provided `GIT_DIR` cannot change results.
+- A Git failure or timeout while replaying the baseline is an execution error
+  for that case (`complete: false`), never a clean pass.
 
 ### `good` and `bad` pairing semantics
 
@@ -114,8 +152,9 @@ Example `good` manifest (`benchmarks/corpus/imports.wildcard/good/case.json`):
 ## Contributing corpus cases
 
 - **Single source of truth for coverage**: The evaluable diagnostic set is
-  derived directly from analyzer registration via
-  `pluvy.benchmark.corpus.registered_rules()` (`builtin_analyzers()`). Do not
+  derived directly from analyzer and deletion-gate registration via
+  `pluvy.benchmark.corpus.evaluable_rules()` (`builtin_analyzers()` and
+  `builtin_deletion_gate()`). Do not
   maintain a third, hard-coded diagnostic list in tests or scripts; update
   `benchmarks/corpus/` whenever a registered diagnostic is added or removed.
 - **Repository pair convention vs. generic runner schema**: The runner's generic
@@ -123,7 +162,7 @@ Example `good` manifest (`benchmarks/corpus/imports.wildcard/good/case.json`):
   partial-pair subsets, multiple variants per diagnostic and any non-empty,
   non-whitespace-only `pair` value. Separately, the current repository corpus
   test suite (`tests/test_benchmark_corpus.py`) enforces **exactly one**
-  `<diagnostic>/bad` and `<diagnostic>/good` pair per registered diagnostic,
+  `<diagnostic>/bad` and `<diagnostic>/good` pair per evaluable diagnostic,
   with `pair` equal to the diagnostic ID and `case_id` equal to
   `<diagnostic>/<kind>`, and each case containing `case.json`,
   `.pluvy/pluvy.json` and minimal selected source files. Adding multiple
@@ -142,7 +181,8 @@ Example `good` manifest (`benchmarks/corpus/imports.wildcard/good/case.json`):
   `good` case must declare `"expected": []`. Keep source snippets minimal so
   unrelated rules do not obscure the target behavior.
 - **Structural corpus tests only**: `tests/test_benchmark_corpus.py` checks
-  coverage against `registered_rules()`, exact `<diagnostic>/bad` and
+  coverage against `evaluable_rules()`, that run-level diagnostics use change
+  cases with `before/` and `after/` trees, exact `<diagnostic>/bad` and
   `<diagnostic>/good` pair layout, `case_id`/`pair` alignment with diagnostic
   IDs, strict `case.json` validation, target rule declaration on `bad` cases,
   empty `expected` on `good` cases, and reuses the production

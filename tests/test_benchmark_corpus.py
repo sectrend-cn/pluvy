@@ -14,6 +14,7 @@ from pluvy.benchmark.corpus import (
     ExpectedFinding,
     case_sources,
     corpus_cases,
+    evaluable_rules,
     registered_rules,
 )
 
@@ -28,7 +29,7 @@ def _cases() -> tuple[BenchmarkCase, ...]:
 
 @cache
 def _sources(case: BenchmarkCase) -> CaseSources:
-    return case_sources(case.case_id, case.root)
+    return case_sources(case.case_id, case.root, case.baseline)
 
 
 def _pair_kinds() -> dict[str, set[CaseKind]]:
@@ -46,22 +47,42 @@ def _kind_cases(kind: CaseKind) -> tuple[BenchmarkCase, ...]:
     return tuple(case for case in _cases() if case.kind is kind)
 
 
+def _analyzer_bad_cases() -> tuple[BenchmarkCase, ...]:
+    return tuple(
+        case for case in _kind_cases(CaseKind.BAD) if case.expected[0].rule in registered_rules()
+    )
+
+
+def _case_directory(case: BenchmarkCase) -> Path:
+    return _CORPUS / case.pair / case.kind.value
+
+
 def _require_expected(case: BenchmarkCase, expected: ExpectedFinding) -> None:
     """Require one label to pass the production validation seam unchanged."""
     assert _sources(case).validate(expected) == expected
 
 
-def test_every_registered_diagnostic_has_one_complete_bad_and_good_case() -> None:
+def test_every_evaluable_diagnostic_has_one_complete_bad_and_good_case() -> None:
     covered = sorted(
         pair for pair, kinds in _pair_kinds().items() if kinds == {CaseKind.BAD, CaseKind.GOOD}
     )
-    assert covered == sorted(registered_rules())
+    assert covered == sorted(evaluable_rules())
+
+
+def test_run_level_diagnostics_are_evaluated_as_change_cases() -> None:
+    for case in _cases():
+        if case.pair in registered_rules():
+            assert case.baseline is None, case.case_id
+            assert case.root == _case_directory(case)
+        else:
+            assert case.baseline == _case_directory(case) / "before", case.case_id
+            assert case.root == _case_directory(case) / "after"
 
 
 def test_case_ids_follow_the_pair_and_kind_directories() -> None:
     for case in _cases():
         assert case.case_id == f"{case.pair}/{case.kind.value}"
-        assert case.root == _CORPUS / case.pair / case.kind.value
+        assert case.root.is_relative_to(_case_directory(case))
         assert case.root.is_dir()
 
 
@@ -92,7 +113,7 @@ def test_expected_findings_point_inside_the_selected_source(case: BenchmarkCase)
         _require_expected(case, expected)
 
 
-@pytest.mark.parametrize("case", _kind_cases(CaseKind.BAD), ids=_case_id)
+@pytest.mark.parametrize("case", _analyzer_bad_cases(), ids=_case_id)
 def test_unselected_expected_paths_are_rejected(case: BenchmarkCase) -> None:
     declared = case.expected[0]
     unselected = ExpectedFinding(
@@ -106,7 +127,7 @@ def test_unselected_expected_paths_are_rejected(case: BenchmarkCase) -> None:
 
 @pytest.mark.parametrize("case", _cases(), ids=_case_id)
 def test_manifests_restate_the_loaded_case_strictly(case: BenchmarkCase) -> None:
-    text = (case.root / _MANIFEST_NAME).read_text(encoding="utf-8")
+    text = (_case_directory(case) / _MANIFEST_NAME).read_text(encoding="utf-8")
     manifest = CaseManifest.model_validate_json(text)
     assert manifest.version == 1
     assert manifest.kind is case.kind
