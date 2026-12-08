@@ -24,6 +24,8 @@ class SemanticIndex:
         self.peer_symbols: dict[str, Symbol] = {}
         self.unresolved_reads: set[str] = set()
         self.attached_members: dict[int, Symbol] = {}
+        self._roots: dict[int, Node] = {}
+        self._annotated: dict[int, bool] = {}
         ScopeDeclarations(self).declare(context.root, 0)
         self._imports()
         self._receivers()
@@ -269,10 +271,24 @@ class SemanticIndex:
         return self._root(node) == self.context.root
 
     def _root(self, node: Node) -> Node:
-        """Walk to the root of the syntax tree that owns a node."""
-        root = node
-        while root.parent is not None:
-            root = root.parent
+        """Walk to the root of the syntax tree that owns a node.
+
+        Tree-sitter exposes no tree handle on a node and computes each parent from the
+        root, so every visited ancestor records its root. Later walks stop at the first
+        recorded ancestor. Node identities stay valid because the analysis session keeps
+        every snapshot tree alive for this index's lifetime.
+        """
+        visited: list[int] = []
+        current = node
+        while (root := self._roots.get(current.id)) is None:
+            visited.append(current.id)
+            parent = current.parent
+            if parent is None:
+                root = current
+                break
+            current = parent
+        for identity in visited:
+            self._roots[identity] = root
         return root
 
     def _assignment_symbol(self, target: Node) -> Symbol | None:
@@ -469,16 +485,15 @@ class SemanticIndex:
     def _reads(self) -> None:
         self.unresolved_reads.clear()
         for node in walk(self.context.root):
-            if node.id in self.declarations or self.in_annotation(node):
-                continue
             if not self.syntax.identifier(node) and not self.syntax.member_expression(node):
+                continue
+            if node.id in self.declarations or self.in_annotation(node):
                 continue
             symbol = self.resolve(node)
             if not self.syntax.read(node):
                 continue
             if symbol is not None:
-                if node not in symbol.reads:
-                    symbol.reads.append(node)
+                symbol.record_read(node)
             if self.syntax.member_expression(node):
                 self._unresolved_member(node, symbol)
 
@@ -492,4 +507,8 @@ class SemanticIndex:
             self.unresolved_reads.add(self.text(name))
 
     def in_annotation(self, node: Node) -> bool:
-        return self.syntax.in_annotation(node)
+        """Report whether a node sits in a type annotation, answering each node once."""
+        known = self._annotated.get(node.id)
+        if known is None:
+            known = self._annotated[node.id] = self.syntax.in_annotation(node)
+        return known
