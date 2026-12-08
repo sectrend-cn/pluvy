@@ -132,8 +132,8 @@ blobs, collects deleted-file baselines, then merges the returned findings with
 analyzer findings under the same sort key. `--all` never activates the gate.
 Deleted files are not analyzed inputs, so report `files` counts current selected
 sources only; deletion findings are file-scoped and anchored at line 1, column 1.
-Infrastructure failures such as an unmerged staged index or a non-UTF-8 baseline
-blob fail closed through the existing CLI error path.
+Infrastructure failures such as an unmerged staged index or a baseline blob its
+language cannot read as source text fail closed through the existing CLI error path.
 
 ## Rust name-resolution known limits
 

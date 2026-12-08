@@ -46,6 +46,10 @@ class AnalyzerRegistry:
         """Discover sources using the same registrations that execute checks."""
         return self._languages.language_for(path)
 
+    def to_utf8(self, language: Language, path: str, content: bytes) -> bytes:
+        """Convert stored source bytes to snapshot UTF-8 with the language's own encoding."""
+        return self._languages.to_utf8(language, path, content)
+
     def analyze(
         self, source: Source, policy: Policy, session: AnalysisSession | None = None
     ) -> tuple[Finding, ...]:

@@ -9,7 +9,7 @@ compatibility behavior.
 
 | Boundary | Owner and contract |
 | --- | --- |
-| Language identity | `LanguageDefinition` declares an open identity and suffixes; required rules belong to an application profile |
+| Language identity | `LanguageDefinition` declares an open identity, suffixes and the `SourceEncoding` that turns stored bytes into snapshot UTF-8; required rules belong to an application profile |
 | Parsing | `ContextParser` produces `TreeContext` backed by a concrete tree-sitter `Tree`; `.root` exposes its root `Node` |
 | Grammar interpretation | Language adapters implement the consuming domain's narrow syntax protocols |
 | Rule behavior | `RuleBundle` consumes `TreeContext` and declares identity, API version, diagnostic IDs and `RuleRequirements` |
@@ -272,6 +272,17 @@ custom parser that raises `SyntaxFailure` supplies `tuple[ParseWarning, ...]` an
 must explain in its warnings which dependent checks are unavailable. Recovery
 differences must remain tested and documented. Source selection stays
 snapshot-based and gate execution stays read-only.
+
+Every `Source` carries UTF-8 content. Snapshot reading converts each current,
+unchanged-evidence, baseline and deleted blob through its language's
+`SourceEncoding`; `Utf8Encoding`, the default, accepts only valid UTF-8 unchanged.
+Python registers `PythonSourceEncoding`, which follows PEP 263 through
+`tokenize.detect_encoding`: UTF-8 sources, with or without a byte order mark, are
+unchanged, and a source with a `coding` declaration on its first or second line is
+decoded strictly and re-encoded as UTF-8 with the same line breaks, so diagnostic
+lines match the stored file. Columns count bytes of the UTF-8 content. Bytes that
+the language cannot read, including undeclared non-UTF-8 content and unknown or
+contradicted declarations, fail the run with exit code 2 and name the path.
 
 ## Checker-owned registration
 

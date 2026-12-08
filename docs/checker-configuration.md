@@ -220,8 +220,9 @@ directive and produces `type.suppression`. Disable the checker with
 Deleted files are not analyzed inputs: `files` in a text or JSON report counts
 only the current selected sources, while deletion findings are added from
 baseline evidence. Every `test.deletion` finding is anchored at line 1, column 1
-with `scope: "file"`. An unmerged `--staged` index and a baseline blob that is not
-valid UTF-8 fail closed with exit code 2.
+with `scope: "file"`. An unmerged `--staged` index and a baseline blob its
+language cannot read as source text (non-UTF-8 content, except a Python source
+with a PEP 263 `coding` declaration) fail closed with exit code 2.
 
 ## Disabling and shared execution
 
