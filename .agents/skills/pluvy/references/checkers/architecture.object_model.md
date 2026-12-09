@@ -2,9 +2,10 @@
 
 [Back to the checker index](../checkers.md)
 
-Reports non-underscore module-level functions in the configured core domain,
-service and extension implementation paths, where behavior must belong to
-objects.
+Reports public module-level functions (exported uppercase-initial package-level
+functions in Go, and non-underscore module-level functions in other supported
+languages) in the configured core domain, service and extension implementation
+paths, where behavior must belong to objects.
 
 **Severity**: error.
 
@@ -15,18 +16,17 @@ module-level functions can produce findings. Candidates differ by language:
 | --- | --- |
 | Python, JavaScript, TypeScript and TSX | module-level function declarations, and JavaScript/TypeScript/TSX function-valued declarations, whose name does not start with `_`. A lowercase name such as `check` is reported exactly like `Check`; no export keyword is required. |
 | Java | no findings. Java has no module-level functions; its methods belong to classes, which are the object seam this check asks for. |
-| Rust | file top-level `fn` declarations (in any `.rs` file) whose name does not start with `_`, with or without `pub`, including `fn main` (whose `unused.function` exemption does not apply here, as in Go). Functions inside inline `mod`, `impl` or `trait` bodies are not file top-level and produce no findings. |
+| Rust | file top-level `fn` declarations (in any `.rs` file) whose name does not start with `_`, with or without `pub`, including `fn main` (whose `unused.function` exemption does not apply here). Functions inside inline `mod`, `impl` or `trait` bodies are not file top-level and produce no findings. |
 
-The candidate test is the leading underscore of the declared name, not export
-status or capitalization.
+Go checks export status (uppercase initial letter), while Python, JavaScript,
+TypeScript, TSX and Rust check the leading underscore.
 
 #### Go
 
-package-level functions whose name does not start with `_`. An unexported
-lowercase function such as `func check` is reported too: the test is the leading
-underscore, not export status, so this is not an "exported functions only" rule.
-Receiver methods such as `func (r Rule) Check` are methods, not module-level
-functions, and are not reported.
+Exported package-level functions whose name begins with an uppercase letter
+(such as `func Check` or Unicode uppercase `func Écrire`). Unexported lowercase
+package-level functions (such as `func check` or `func main`) and receiver
+methods (such as `func (r Rule) Check`) are not reported.
 
 ## Configuration
 

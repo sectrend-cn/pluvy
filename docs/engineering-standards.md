@@ -146,12 +146,14 @@ TypeScript `as const` and checked `satisfies` preserve useful contracts and are
 allowed. Go capability interfaces must declare the operations their consumers
 need. JavaScript public contracts need concrete JSDoc or a typed boundary with
 type-aware checking. Other exceptions require explicit case-specific user approval,
-an exact path/symbol, rationale, validation and removal conditions. The gate
-supports explicit per-checker `enabled` flags in project policy; these
-are reviewable policy decisions and do not authorize type erasure or create a
-blanket boundary exemption. Source suppression directives remain prohibited except
-for explicitly approved next-line diagnostic exceptions available in every supported
-language, described in [comment suppressions](comment-suppressions.md).
+an exact path/symbol, rationale, validation and removal conditions. The gate supports explicit policy `preset`, per-checker `enabled` flags and
+scoped `overrides` in project policy; these are reviewable policy decisions and
+do not authorize type erasure or create a blanket boundary exemption. Source
+suppression directives remain prohibited by default except for explicitly
+approved next-line diagnostic exceptions available in every supported language
+and any shared external-tool directives explicitly allowlisted in
+`checkers["type.suppression"].external_directives`, described in
+[comment suppressions](comment-suppressions.md).
 
 Required facts must not default to guessed values, success, an arbitrary first
 entry or an empty payload. Model absence, rejection and unresolved evidence
@@ -246,9 +248,9 @@ Approvals granted in other projects do not transfer here.
 | `size.complexity` / `size.nesting` | Decisions and nested control nodes |
 | `size.parameters` | Explicit parameter count including grouped Go names; Rust `self` receivers are excluded |
 | `structure.guarded_projection` | Distinct guarded field projections in consecutive local statement/literal regions across all supported languages |
-| `type.annotation` | Recognized broad/bare Python annotations and forward annotations |
+| `type.annotation` | Recognized broad/bare Python annotations and forward annotations (broad markers in interpreted type positions are reported here rather than duplicated as `type.broad`) |
 | `type.signature` | Missing Python parameter/return annotations |
-| `type.broad` | Recognized Python typing markers and internal `json.dumps`/pydantic `dump_json`/`model_dump_json` erasure, JS/TS `JSON.stringify` erasure, recognized Go/Java/`serde_json` serializer erasure, TS broad/empty types, Go empty interfaces/`any`, Java `Object`, unbounded wildcards and recognized raw collections, Rust `dyn Any` and `serde_json::Value` paths |
+| `type.broad` | Recognized Python typing markers outside type positions reported by `type.annotation` (retaining `Annotated` runtime metadata, `Literal` arguments and non-annotation references) and internal `json.dumps`/pydantic `dump_json`/`model_dump_json` erasure, JS/TS `JSON.stringify` erasure, recognized Go/Java/`serde_json` serializer erasure, TS broad/empty types, Go empty interfaces/`any`, Java `Object`, unbounded wildcards and recognized raw collections, Rust `dyn Any` and `serde_json::Value` paths |
 | `type.nullable` | Aggregated optional or nullable properties per TypeScript/TSX type declaration and bare nullish fallbacks per innermost function body |
 | `type.union` | Non-nullish members per TypeScript/TSX union expression after removing `null` and `undefined` |
 | `type.boundary` | Recognized third-party outputs used without typed ingress conversion |
@@ -262,13 +264,13 @@ Approvals granted in other projects do not transfer here.
 | `flow.swallow` | Wide catch/except handler or `.catch` callback whose subtree contains no re-throw |
 | `flow.fallback` | `??` chain whose operator count exceeds `max_chain` while every direct default is a bare non-nullish literal |
 | `type.assertion` | Python typing casts, TS assertions except `as const`, TS non-null assertions, Java reference casts, Rust pointer `as` casts and `std::mem`/`core::mem` `transmute`/`transmute_copy` call sites |
-| `type.suppression` | Recognized suppression comments, Python no-type-check markers and Rust `#[allow]`/`#[expect]` attributes (including `cfg_attr` forms) |
+| `type.suppression` | Recognized shared external suppression comments (unless allowlisted in `external_directives`), language-owned markers (Java comment/annotation markers, Python `no_type_check` markers, Rust `#[allow]`/`#[expect]` attributes including `cfg_attr` forms) and malformed or unused `pluvy:` next-line directives |
 | `imports.wildcard` | Python wildcard imports |
 | `architecture.owner` | Missing or overlapping configured file owners |
 | `architecture.structure` | Selected source modules outside their configured owning locations |
 | `architecture.import` | Literal/normalized dependencies forbidden by project policy |
 | `architecture.dispatch` | Identity comparisons and match/switch dispatch on the configured selectors |
-| `architecture.object_model` | Non-underscore module functions in configured core domain, service and extension implementation paths (`architecture.object_model.paths`) outside `exclude` |
+| `architecture.object_model` | Exported (uppercase-initial) package-level functions in Go, and non-underscore module functions in other supported languages, in configured core domain, service and extension implementation paths (`architecture.object_model.paths`) outside `exclude` |
 
 Complexity starts at one and increments for recognized branches, loops, catches,
 non-default cases, conditional expressions, comprehension decisions and short
@@ -293,8 +295,16 @@ The parser-backed gate is read-only. Checker options are grouped by responsibili
 and `type.union`. The run-level `test.deletion` owns its single diagnostic
 outside analyzer registration. Every other checker key matches its diagnostic ID. Only
 `include` and `exclude` control global file selection.
-Every checker defaults to enabled; omit default-only entries and `enabled: true`.
-Reports disclose disabled checker names while findings retain their diagnostic IDs.
+Every checker defaults to enabled under `preset: "all"` (the default);
+`preset: "minimal"` enables only `architecture.import`, `architecture.owner`,
+`architecture.structure`, `architecture.object_model` and `imports.wildcard`.
+Explicit `enabled` flags and ordered `overrides` (`enable`/`disable` with
+optional `languages`/`paths`) refine the preset; omit default-only entries and
+implicit `enabled: true`. `test.deletion.severity` defaults to `"error"` and may
+be set to `"warning"` for deleted test files and assertion erosion. Reports
+disclose disabled checker names only for checkers disabled everywhere, disabled
+on every audited source, and without any finding in that report, while findings
+retain their diagnostic IDs.
 Malformed configuration and tool failures fail closed. Syntax rejection emits a
 warning on stderr and permits best-effort checks on the recovered tree. Results
 may be inaccurate; analyses requiring complete syntax must disclose or qualify

@@ -56,11 +56,18 @@ pluvy --staged
 pluvy --base <commit>
 pluvy --root /path/to/project --all
 pluvy --all --format json
+pluvy --all --timings
+pluvy --all --config /path/to/policy.json
 ```
 
 `--root` defaults to the current directory (Git modes require the repository
 root); `--config` defaults to `.pluvy/pluvy.json`, resolved relative to the
-root.
+root. In `--all` mode only, `--config` also accepts an absolute read-only path
+outside `--root` (reported as `Policy: <path> (read-only input).` in text and
+`"external_policy"` in JSON); `--staged`, `--base` and any path containing `..`
+fail closed with exit code 2. Pass `--timings` to print per-stage durations
+(`prepare [project]` and `bundle.<name> [<language>]`) to `stderr` in text mode
+and add `timings` in JSON mode; default output is unchanged when omitted.
 
 ## Exit codes
 
@@ -105,10 +112,10 @@ of gate applicability.
    lists, `type.suppression` itself and a missing reason are invalid and
    report `type.suppression`. Syntax and validation rules:
    [approved next-line diagnostic exceptions](references/comment-suppressions.md).
-3. Policy changes (thresholds, excludes, owners, boundaries, placements,
-   object-model paths, enable flags) are architecture decisions: they require a
-   separate `--all` full audit and review. Never weaken the policy to force a
-   green report (policy item 3).
+3. Policy changes (`preset`, `overrides`, thresholds, excludes, owners,
+   boundaries, placements, object-model paths, enable flags) are architecture
+   decisions: they require a separate `--all` full audit and review. Never
+   weaken the policy to force a green report (policy item 3).
 
 ## Capability boundaries and language support
 
@@ -152,9 +159,27 @@ Seven analyzers cover six languages (including JSX and TSX syntax):
 
 Selection and enablement:
 
-- Every checker is enabled by default for every selected file; `enabled: false`
-  turns one checker off for all selected files, and there is no `enabled` flag
-  scoped to one language or one file.
+- Switch resolution layers from lowest to highest precedence: top-level
+  `preset` (`"all"` default, enabling every built-in checker; or `"minimal"`,
+  enabling only `architecture.import`, `architecture.owner`,
+  `architecture.structure`, `architecture.object_model` and `imports.wildcard`)
+  → explicit `enabled` under `checkers` (writing options without `enabled` does
+  not enable a checker) → top-level `overrides` applied in written order (later
+  blocks win).
+- Each override block accepts `enable` and `disable` (checker ID lists) plus
+  optional `languages` (registered language identifiers satisfying
+  `str.isidentifier()`) and `paths` (root-relative globs, `*` spans `/`).
+  Overrides flip switches only (never thresholds) and can re-enable a globally
+  disabled checker for matching paths or languages. Empty entries, blocks with
+  no switch, same-block `enable`/`disable` conflicts, unknown checker IDs and
+  unknown languages all fail closed with exit code 2.
+- Reports disclose a checker in `disabled_checkers` only when it is disabled
+  everywhere, disabled on every audited source, and emitted no finding in that
+  run. When writing a `Policy` programmatically while preserving `preset`, use
+  `policy.model_dump_json(by_alias=True)` (no `exclude_unset=True` required)
+  and read JSON back with `Policy.model_validate_json()`; re-validating a
+  Python-mode `model_dump()` dictionary turns defaults into explicit switches
+  and loses `minimal`.
 - The top-level `include` and `exclude` lists are the only global file
   selectors; they drop files from every checker at once, except that changed
   snapshot paths reported by the run-level `test.deletion` gate follow the
@@ -185,7 +210,7 @@ registration, and every other checker name matches its diagnostic ID.
 | [`structure.guarded_projection`](references/checkers/structure.guarded_projection.md) | Repeated guarded field copies in one local region (three distinct destination fields by default) | All |
 | [`function_size`](references/checkers/function_size.md) | Function lines, statements, complexity, nesting and parameters; one switch for five diagnostics | All |
 | [`test.integrity`](references/checkers/test.integrity.md) | Tautological assertions and tests without a meaningful assertion; one switch for two diagnostics | All |
-| [`test.deletion`](references/checkers/test.deletion.md) | Removed test files, assertion erosion and changed snapshot paths in changed audits; one run-level diagnostic with error and warning forms | All; run-level |
+| [`test.deletion`](references/checkers/test.deletion.md) | Removed test files, assertion erosion (`severity`: `error` default or `warning`) and changed snapshot paths (always `warning`) in changed audits; one run-level diagnostic | All; run-level |
 | [`flow.handling`](references/checkers/flow.handling.md) | Swallowed exception handlers and long `??` chains whose defaults are all bare literals; one switch for two diagnostics | Python, Java, JavaScript, JSX, TypeScript, TSX |
 | [`type.contract`](references/checkers/type.contract.md) | Aggregated nullable declarations, bare nullish fallbacks and oversized unions; one switch for two diagnostics | TypeScript, TSX |
 | [`type.annotation`](references/checkers/type.annotation.md) | Broad or bare Python annotations and invalid forward annotations | Python |
@@ -197,13 +222,13 @@ registration, and every other checker name matches its diagnostic ID.
 | [`unused.field`](references/checkers/unused.field.md) | Fields without reads; initialization and writes alone do not count | All |
 | [`unused.return`](references/checkers/unused.return.md) | Known non-void results discarded at a call site; always a warning | All |
 | [`type.assertion`](references/checkers/type.assertion.md) | Unchecked casts and assertions | Python, Java, TypeScript, TSX, Rust |
-| [`type.suppression`](references/checkers/type.suppression.md) | Foreign suppression directives and malformed or unused next-line exceptions | All |
+| [`type.suppression`](references/checkers/type.suppression.md) | Foreign suppression directives (with optional `external_directives` allowlist for shared external directives), language-owned suppression markers, and malformed or unused next-line exceptions | All |
 | [`imports.wildcard`](references/checkers/imports.wildcard.md) | Python wildcard imports | Python |
 | [`architecture.owner`](references/checkers/architecture.owner.md) | Missing or overlapping responsibility owners | All |
 | [`architecture.structure`](references/checkers/architecture.structure.md) | Selected modules outside their configured owning locations | All |
 | [`architecture.import`](references/checkers/architecture.import.md) | Dependencies forbidden by configured boundaries | All |
 | [`architecture.dispatch`](references/checkers/architecture.dispatch.md) | Dispatch on the configured selector field names (default `language` and `rule_id`) | All |
-| [`architecture.object_model`](references/checkers/architecture.object_model.md) | Non-underscore module-level functions in files matching `paths` and not `exclude`; Go reports unexported lowercase package-level functions too, receiver methods, trait methods and Java are not reported | Python, Go, JavaScript, TypeScript, TSX, Rust |
+| [`architecture.object_model`](references/checkers/architecture.object_model.md) | Exported (uppercase-initial) package-level functions in Go, and non-underscore module-level functions in Python, JavaScript, TypeScript, TSX and Rust, in files matching `paths` and not `exclude`; Go unexported lowercase functions, receiver methods, trait methods and Java are not reported | Python, Go, JavaScript, TypeScript, TSX, Rust |
 
 Every analyzer registers the same base set of 19 diagnostic IDs:
 `unused.parameter`, `unused.function`, `unused.field`, `unused.return`,
@@ -230,15 +255,23 @@ diagnostic can only report for the analyzer that registered it:
 Key differences:
 
 - `unused.return` is always a warning, snapshot-only `test.vacuous` findings are
-  warnings, and `test.deletion` reports a changed snapshot path as a warning;
-  every other diagnostic reports errors. Warnings never change the exit code.
-- One Python annotation can report twice: `typing.Any` triggers both
-  `type.annotation` and `type.broad`.
+  warnings, `test.deletion` always reports changed snapshot paths as warnings
+  (and reports deleted test files or assertion erosion as warnings when
+  `test.deletion.severity` is `"warning"`, default `"error"`); every other
+  diagnostic reports errors. Warnings never change the exit code.
+- Python broad markers in type positions interpreted by `type.annotation`
+  (parameter/return/variable annotations, `Annotated[T, ...]` payload `T`,
+  `Optional[Any]`, `dict[str, Any]`, subscripted broad bases such as `Any[int]`)
+  report only `type.annotation` and are not duplicated as `type.broad`.
+  `Annotated` runtime metadata, `Literal[...]` arguments and references outside
+  annotations (such as type-alias assignments, `cast` arguments, `return` or
+  defaults) still report `type.broad`; `type.assertion` is unchanged.
 - `architecture.object_model` is registered by every analyzer, but candidate
-  matching checks the leading `_` rather than export status: Go unexported
-  lowercase package-level functions and Rust file top-level `fn` declarations
-  (including `fn main`) are reported, whereas Go receiver methods, Rust inline
-  `mod`/`impl`/`trait` functions and Java files produce no findings.
+  matching differs for Go: Go reports only exported (uppercase-initial)
+  package-level functions (excluding unexported lowercase functions such as
+  `main` and receiver methods), whereas Python, JavaScript, TypeScript, TSX and
+  Rust check the leading `_` (including Rust file top-level `fn main`, excluding
+  inline `mod`/`impl`/`trait` functions); Java files produce no findings.
 - Language-specific markers (`type.broad`), cast/assertion forms
   (`type.assertion`), foreign lint attributes (`type.suppression`), test
   candidates (`test.integrity`) and shared Rust limits are documented on each
@@ -345,9 +378,16 @@ same steps with a full example.
 
 Rules that apply to every checker:
 
-- `enabled` is a strict boolean, defaulting to `true`. JSON `true` or `false`
-  only: `"false"`, `0` and `null` are errors. Omit `enabled: true` and entries
-  that only repeat defaults.
+- `preset` (`"all"` default, or `"minimal"`), explicit `enabled` (strict
+  boolean: JSON `true` or `false` only; `"false"`, `0` and `null` are errors)
+  and ordered `overrides` (`enable`/`disable`, optional `languages`/`paths`)
+  control which checkers run. Omit implicit `enabled: true` and entries that
+  only repeat defaults under `preset: "all"`.
+- `test.deletion.severity` accepts `"error"` (default) or `"warning"` for
+  deleted test files and assertion erosion; `type.suppression.external_directives`
+  defaults to `[]` and optionally allowlists exact, case-sensitive,
+  whitespace-normalized shared external directives without exempting `pluvy:` or
+  language-owned markers.
 - Unknown checker IDs and unknown options are errors, including when the
   checker is disabled. The same rejection applies inside nested option objects.
 - `function_size` is one checker with one switch owning the five `size.*`
@@ -399,9 +439,9 @@ The string flag fails the strict boolean, `maximum` is not a `type.broad`
 option, and `syntax.invalid` is not a checker. Malformed configuration fails
 closed with exit code 2.
 
-Thresholds, excludes, owners, boundaries, placements, object-model paths and
-enable flags are architecture decisions: changing any of them requires a
-separate full audit and review before the change is committed. `--staged`
+`preset`, `overrides`, thresholds, excludes, owners, boundaries, placements,
+object-model paths and enable flags are architecture decisions: changing any of
+them requires a separate full audit and review before the change is committed. `--staged`
 refuses with exit code 2 while a policy change is staged, but the gate does not
 record whether the audit ran, so the audit and review are the committer's
 obligation. Disabling a checker or raising a limit is never remediation. The

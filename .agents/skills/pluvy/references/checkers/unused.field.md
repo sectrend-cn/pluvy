@@ -22,6 +22,7 @@ are unused.
 
 | Language | Field rules |
 | --- | --- |
+| Go | Exported struct fields (names beginning with an uppercase letter) are exempt; unexported unread fields remain candidates. |
 | Java | Java implicit record fields and accessors are not synthesized into semantic declarations. |
 
 #### Rust
@@ -36,8 +37,9 @@ is not a bare `_` (omitted `..` fields do not count) is treated as read.
 resolve to the `impl` type only when written as bare `Self` or a reference form
 (`&Self`, `&mut Self`, `&'a Self`; wrapped forms such as `Option<&Self>` keep
 their outer type as written, and bare `Self` in a trait is not resolved). `pub`
-fields never read in the selected snapshots remain candidates, as in Go and
-Java.
+fields never read in the selected snapshots remain candidates, as in Java
+(unlike Go, where exported struct fields are exempt while unexported unread
+fields remain candidates).
 
 Parameter and return annotations written with a local `type` alias, a
 `use … as` rename, or a qualified path not confirmed to a directly declared

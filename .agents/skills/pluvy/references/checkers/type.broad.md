@@ -11,7 +11,7 @@ outside a proven output or a permitted library input.
 
 | Language | Markers |
 | --- | --- |
-| Python | `typing.Any`, `typing_extensions.Any` and `pydantic.JsonValue` references, plus internal `json.dumps`, `dump_json` and `model_dump_json` results |
+| Python | `typing.Any`, `typing_extensions.Any` and `pydantic.JsonValue` references outside type positions already reported by `type.annotation` (retaining `Annotated` runtime metadata, `Literal[...]` arguments, type-alias assignments, `cast` arguments, `return` values and defaults; `type.assertion` is unchanged), plus internal `json.dumps`, `dump_json` and `model_dump_json` results |
 | Go | `any` and empty interfaces, plus imported `encoding/json` `Marshal`/`MarshalIndent` results |
 | Java | `java.lang.Object`, unbounded wildcards and recognized raw collections, plus recognized Gson/Jackson results |
 | JavaScript and JSX | `JSON.stringify` results only; JavaScript has no type annotations to check |

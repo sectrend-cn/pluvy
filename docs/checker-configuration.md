@@ -18,10 +18,15 @@ the repository root, not `.pluvy/`.
 Per-checker configuration examples are also bundled in the agent skill under
 [the checker index](../.agents/skills/pluvy/references/checkers.md).
 
-`--config` selects the policy path; it stays relative to `--root` in every mode and
-must name a path inside the root. There is no automatic fallback to a root-level
-policy file. Staged checks read that exact path from the index and reject staged
-policy changes pending a full audit and review.
+`--config` selects the policy path; by default it is `.pluvy/pluvy.json`
+resolved relative to `--root`. In `--all` mode only, `--config` also accepts an
+absolute path to a read-only policy file outside `--root` (still rejecting `..`
+path segments), disclosed as `Policy: <path> (read-only input).` in text output
+and `"external_policy": "<path>"` in JSON output. `--staged` and `--base`
+require a reviewed path inside `--root` and reject absolute paths and `..`.
+There is no automatic fallback to a root-level policy file. Staged checks read
+that exact path from the index and reject staged policy changes pending a full
+audit and review.
 
 Checker settings belong under `checkers`; top-level checker settings are rejected.
 
@@ -89,24 +94,58 @@ nothing until configured.
 
 ## Options by checker
 
-Every checker supports a strict boolean `enabled`, defaulting to `true`. Omission
-of a checker or an option preserves its default. Flags such as `"false"` or `0`
-are errors. Unknown checker IDs and options are errors, including when a checker
-is disabled. Each entry configures one logical checker. Some checker keys group
-related diagnostics: `function_size` owns the five `size.*` IDs,
-`test.integrity` owns `test.tautology` and `test.vacuous`, `flow.handling` owns
-`flow.swallow` and `flow.fallback`, and `type.contract`
-owns `type.nullable` and `type.union`. The run-level `test.deletion` owns its
-single diagnostic outside analyzer registration. Every other checker name matches
-its diagnostic ID. There is no need to write `enabled: true` or entries that contain
-only default options.
+Switch resolution follows three ordered layers from lowest to highest precedence:
+
+1. **Top-level `preset`**: `"all"` (default, preserves each registered checker's
+   default—`true` for every built-in checker) or `"minimal"` (enables only
+   `architecture.import`, `architecture.owner`, `architecture.structure`,
+   `architecture.object_model` and `imports.wildcard`). Writing options for a
+   checker without an explicit `enabled` field does not enable it.
+2. **Explicit `enabled` under `checkers`**: every checker supports a strict
+   boolean `enabled` (`true` or `false`). Omitting `enabled` leaves the preset
+   baseline in place; flags such as `"false"` or `0` are errors.
+3. **Top-level `overrides`**: an ordered list of switch blocks applied in
+   written order (later blocks win). Each block accepts `enable` (list of
+   checker IDs), `disable` (list of checker IDs), optional `languages` (list of
+   registered language identifiers), and optional `paths` (list of root-relative
+   globs matching with `fnmatchcase`, where `*` spans `/`). An override only
+   flips switches (never thresholds) and can re-enable a globally disabled
+   checker for specific paths or languages. Omitting `languages` or `paths`
+   matches all languages or all paths respectively.
+
+Validation fails closed (exit code 2) on empty entries, an override block with
+neither `enable` nor `disable`, a checker listed in both `enable` and `disable`
+in the same block, unknown checker IDs (including when disabled or inside
+`overrides`), invalid language identifiers (each must satisfy
+`str.isidentifier()`), and language filters not matching a registered analyzer
+(checked before reading sources and on public analyzer entry points).
+
+When writing a `Policy` programmatically while preserving `preset` semantics,
+use `policy.model_dump_json(by_alias=True)` (or `model_dump(mode="json",
+by_alias=True)`) without requiring `exclude_unset=True`: JSON-mode
+serialization omits implicit `enabled` switches while preserving explicit
+`true`/`false`, and JSON-mode output should be read back with
+`Policy.model_validate_json()`. Python-mode `model_dump()` does not omit
+implicit `enabled`, so re-validating that full dictionary as a `Policy` (via
+`model_validate()` or manual `json.dumps` to disk) turns defaults into explicit
+switches and does not preserve `preset: "minimal"`.
+
+Unknown options are errors, including when a checker is disabled. Each entry
+configures one logical checker. Some checker keys group related diagnostics:
+`function_size` owns the five `size.*` IDs, `test.integrity` owns
+`test.tautology` and `test.vacuous`, `flow.handling` owns `flow.swallow` and
+`flow.fallback`, and `type.contract` owns `type.nullable` and `type.union`. The
+run-level `test.deletion` owns its single diagnostic outside analyzer
+registration. Every other checker name matches its diagnostic ID. Under the
+default `all` preset there is no need to write `enabled: true` or entries that
+contain only default options.
 
 | Checker ID | Additional options and defaults | What it checks |
 | --- | --- | --- |
 | `structure.guarded_projection` | `min_fields: 3` (integer, at least 2) | Repeated guarded field copies in every supported language |
 | `function_size` | `lines: 50`, `statements: 50`, `complexity: 10`, `nesting: 3`, `parameters: 5` | All five function metrics |
 | `test.integrity` | `paths`: 20 default test-file globs | Tautological assertions and tests without a meaningful assertion |
-| `test.deletion` | `paths`: 20 default test-file globs, `snapshot_paths: ["*.snap", "__snapshots__/*", "*/__snapshots__/*"]`, `removed_assertions: 3` (integer, at least 0) | Removed test files, assertion erosion and changed snapshot paths in changed audits |
+| `test.deletion` | `paths`: 20 default test-file globs, `snapshot_paths: ["*.snap", "__snapshots__/*", "*/__snapshots__/*"]`, `removed_assertions: 3` (integer, at least 0), `severity: "error"` (`"error"` or `"warning"`) | Removed test files, assertion erosion and changed snapshot paths in changed audits |
 | `flow.handling` | `max_chain: 3` (positive integer) | Swallowed exception handlers and long `??` chains whose defaults are all bare literals |
 | `type.contract` | `max_members: 4`, `optional_fields: 3`, `null_defaults: 3` (positive integers) | Aggregated nullable declarations, bare nullish fallbacks and oversized unions in TypeScript and TSX |
 | `type.annotation` | None | Broad or bare Python annotations |
@@ -115,16 +154,16 @@ only default options.
 | `type.boundary` | None | Unconverted recognized third-party results and callback inputs |
 | `unused.parameter` | None | Parameters without read usage |
 | `unused.function` | None | Non-exported functions and methods without references |
-| `unused.field` | None | Fields without reads, including write-only fields |
+| `unused.field` | None | Fields without reads, including write-only fields (Go exported struct fields are exempt) |
 | `unused.return` | None | Non-failing warnings for discarded known return values |
 | `type.assertion` | None | Unchecked type assertions and casts |
-| `type.suppression` | None | Shared foreign suppression directives in every supported language, `NOSONAR`/`CHECKSTYLE:OFF`/`noinspection` only in Java, `#[allow]`/`#[expect]` (and `cfg_attr` applying them) only in Rust, plus malformed or unused [next-line exceptions](comment-suppressions.md) |
+| `type.suppression` | `external_directives: []` | Shared foreign suppression directives not allowlisted in `external_directives`, `NOSONAR`/`CHECKSTYLE:OFF`/`noinspection` only in Java, `#[allow]`/`#[expect]` (and `cfg_attr` applying them) only in Rust, Python `no_type_check` markers, plus malformed or unused [next-line exceptions](comment-suppressions.md) |
 | `imports.wildcard` | None | Python wildcard imports |
 | `architecture.owner` | `owners: []` | Exactly one responsibility owner when owners are configured |
 | `architecture.structure` | `placements: []` | Selected source paths must match their configured owning locations |
 | `architecture.import` | `boundaries: []` | Forbidden source-to-import dependencies |
 | `architecture.dispatch` | `selectors: ["language", "rule_id"]` | Dispatch on the configured selector field names |
-| `architecture.object_model` | `paths: []`, `exclude: []` | Non-underscore module-level functions in files matching `paths` and not matching `exclude` |
+| `architecture.object_model` | `paths: []`, `exclude: []` | Exported (uppercase-initial) package-level functions in Go, and non-underscore module-level functions in other supported languages, in files matching `paths` and not matching `exclude` |
 
 Metric maxima must be positive integers and are inclusive. Owners contain `name`
 and `paths`. Boundaries contain `name`, `sources`, and `forbidden_imports`.
@@ -148,6 +187,28 @@ literals, and a mixed chain stays silent.
 `test.deletion.removed_assertions` is a non-negative integer using the same strict
 `>`: an assertion count fall equal to the limit passes, and only a larger fall is
 reported. Whole-file deletion is not subject to this threshold.
+`test.deletion.severity` selects `"error"` (default) or `"warning"` for deleted
+test files and assertion erosion; `"warning"` keeps the finding in reports
+without failing the gate, while changed snapshot paths are always `"warning"`.
+
+`type.suppression.external_directives` is an optional allowlist of shared
+external-tool suppression directives (default `[]`). Leaving it empty preserves
+the default behavior unchanged, reporting one finding at the start of any
+comment containing a recognized foreign directive. Entries are normalized by
+trimming and collapsing internal whitespace to a single space, matched
+case-sensitively and exactly against each recognized shared directive
+(`type: ignore`, `noqa`, `pyright: ignore`, `mypy: ignore`, `@ts-ignore`,
+`@ts-nocheck`, `@ts-expect-error`, `eslint-disable`,
+`eslint-disable-next-line`, `eslint-disable-line`, `nolint`, `lint:ignore`).
+Empty or whitespace-only entries fail configuration validation. When
+`external_directives` is non-empty, each disallowed directive in a comment is
+reported at its own start line and column (including across multi-line block
+comments), so a comment mixing allowed and disallowed directives still fails.
+`pluvy:` directives are unaffected (existing behavior: a `pluvy:` candidate
+comment skips external-directive scanning), and writing language-owned markers
+(Java `NOSONAR`/`CHECKSTYLE:OFF`/`noinspection`/`@SuppressWarnings`/`@SuppressFBWarnings`,
+Rust `#[allow]`/`#[expect]`, Python `no_type_check`) into `external_directives`
+is accepted if non-blank but has no exempting effect.
 
 `architecture.dispatch.selectors` names the field names that identify dispatch.
 It defaults to `["language", "rule_id"]`; a configured array replaces that
@@ -207,19 +268,23 @@ this JSON are rejected.
 
 Seven built-in analyzers cover six languages (including JSX and TSX syntax): Python (`.py`, `.pyi`), Go
 (`.go`), Java (`.java`), JavaScript and JSX (`.js`, `.jsx`, `.mjs`, `.cjs`),
-TypeScript (`.ts`, `.mts`, `.cts`), TSX (`.tsx`) and Rust (`.rs`). Every checker is enabled by
-default for each selected file. `enabled: false` disables that checker for every
-selected file: there is no `enabled` option scoped to one language or one file,
-and the top-level `include` / `exclude` lists drop files from all checkers at
-once, except that changed snapshot paths reported by the run-level
-`test.deletion` gate follow the changed set instead (see [Run-level deletion
-gate](#run-level-deletion-gate)).
+TypeScript (`.ts`, `.mts`, `.cts`), TSX (`.tsx`) and Rust (`.rs`). Under the
+default `all` preset every built-in checker is enabled for each selected file;
+`preset: "minimal"` starts with only `architecture.import`, `architecture.owner`,
+`architecture.structure`, `architecture.object_model` and `imports.wildcard`.
+`enabled: false` disables a checker globally unless a later `overrides` block
+re-enables it for matching `languages` or `paths`, and `overrides` can enable
+or disable any registered checker per language or path. Top-level `include` /
+`exclude` lists drop files from all checkers at once, except that changed
+snapshot paths reported by the run-level `test.deletion` gate follow the
+changed set instead (see [Run-level deletion gate](#run-level-deletion-gate)).
 Architecture `placements`, `boundaries` and object-model `paths`/`exclude` select
 where that one architecture check applies rather than enabling or disabling it.
 `owners` is not a scope selector: when it is configured and the checker is
 enabled, every selected file must match exactly one owner. These scope rules are
 described in [Options by checker](#options-by-checker).
-Coverage differences therefore come only from the diagnostics an analyzer registers.
+Beyond policy selection, coverage differences come from the diagnostics an
+analyzer registers.
 
 Java analysis uses the locked `tree-sitter-java` grammar and needs no JDK or build
 step; Rust analysis uses the locked `tree-sitter-rust` grammar and needs no cargo or
@@ -273,9 +338,15 @@ JSON encoding forms described in
 | TypeScript and TSX | `any`, `unknown`, `object` and empty object types, plus `JSON.stringify` results |
 | Rust | `dyn Any` (including `std::any::Any`/`core::any::Any`/`alloc::any::Any`) and `serde_json::Value` paths (including variant paths), plus recognized `serde_json` `to_string`/`to_string_pretty`/`to_vec`/`to_value` results |
 
-Python broad annotation markers such as `Any` or `object` are reported by
-`type.annotation`, and a `typing.Any` reference additionally triggers
-`type.broad`, so one annotation can produce a finding from each checker.
+Python broad markers in type positions interpreted by `type.annotation`
+(parameter, return and variable annotations, the payload type `T` of
+`Annotated[T, ...]`, `Optional[Any]`, `dict[str, Any]`, and subscripted broad
+bases such as `Any[int]`) are reported only by `type.annotation` and are not
+duplicated as `type.broad`. `Annotated` runtime metadata (arguments after the
+payload type) and `Literal[...]` arguments are not deduplicated merely for
+appearing inside an annotation subtree, and references outside annotations
+(such as type-alias assignments, `cast` arguments, `return` values or defaults)
+remain reported by `type.broad`; `type.assertion` is unchanged.
 Coverage of a diagnostic does not promise complete evidence for every construct:
 resolution limits are described in
 [Third-party boundaries and usage](serialization-boundaries.md#third-party-boundaries-and-usage) and
@@ -285,11 +356,13 @@ resolution limits are described in
 
 `test.deletion` is a run-level gate, not an analyzer registration. It activates
 only for `--base` and `--staged`; `--all` does not run it. A deleted test file
-reports one error with its baseline declaration and assertion counts. A surviving
-changed test file is compared with its baseline: a missing declaration name in
-the multiset or an assertion count fall greater than `removed_assertions` reports
-one error per file. A changed path matching `snapshot_paths` reports one warning
-per path. Snapshot warnings are path signals over the changed set; global
+reports one finding (severity `"error"` by default, or `"warning"` when
+`severity: "warning"` is configured) with its baseline declaration and assertion
+counts. A surviving changed test file is compared with its baseline: a missing
+declaration name in the multiset or an assertion count fall greater than
+`removed_assertions` reports one finding per file at the configured `severity`.
+A changed path matching `snapshot_paths` always reports one warning per path.
+Snapshot warnings are path signals over the changed set; global
 `include`/`exclude` do not filter them, so tighten `snapshot_paths` or disable the
 checker instead. Exact 100% renames are excluded from both the deletion and
 changed-path sets, so a partial rename still appears as a deletion.
@@ -298,7 +371,12 @@ Next-line suppression is unavailable. A deleted file has no current snapshot, an
 an erosion finding has no corresponding current defect node, so
 `pluvy: ignore-next-line test.deletion` in a surviving file is an invalid
 directive and produces `type.suppression`. Disable the checker with
-`enabled: false` or tighten its globs when a reduction is intentional.
+`enabled: false` (or an override) or tighten its globs when a reduction is
+intentional. When `test.deletion` is disabled across every possible scope (no
+override can enable it), the CLI skips Git diff and baseline reads; a path- or
+language-filtered disable does not guarantee avoiding baseline reads, so a
+deleted baseline blob its language cannot read as source text still fails
+closed with exit code 2.
 
 Deleted files are not analyzed inputs: `files` in a text or JSON report counts
 only the current selected sources, while deletion findings are added from
@@ -309,13 +387,20 @@ with a PEP 263 `coding` declaration) fail closed with exit code 2.
 
 ## Disabling and shared execution
 
-Set `enabled: false` to disable one checker across selected files. Text reports
-list disabled checker names, and JSON reports include a `disabled_checkers` array.
-For example, `"function_size": {"enabled": false}` disables all five function
-metrics and is reported as `function_size`. Findings still use `size.lines`,
-`size.statements`, `size.complexity`, `size.nesting`, and `size.parameters`.
-The same source may still violate a different enabled checker. For example,
-Python `typing.Any` can trigger both `type.annotation` and `type.broad`.
+Use `preset`, explicit `enabled: false`, or `overrides` to disable checkers
+globally or for specific languages and paths. Text reports list disabled
+checker names, and JSON reports include a `disabled_checkers` array. A checker
+is disclosed as disabled only when it is disabled everywhere, disabled on every
+audited source, and produced no finding in that run—so a report never lists a
+checker in `disabled_checkers` while also emitting one of its findings (for
+example, from a path- or language-scoped override or a run-level `test.deletion`
+finding). For example, `"function_size": {"enabled": false}` (with no enabling
+override) disables all five function metrics and is reported as `function_size`.
+Findings still use `size.lines`, `size.statements`, `size.complexity`,
+`size.nesting`, and `size.parameters`.
+The same source may still violate a different enabled checker—for example, a
+Python `cast(Any, raw)` call triggers `type.assertion` on the cast and
+`type.broad` on the non-annotation `Any` argument.
 
 Fully disabled rule bundles are skipped. A bundle with enabled diagnostics may
 still share traversal work across its checks; disabled diagnostics are filtered
@@ -338,9 +423,10 @@ skipped.
 Remove any `checkers["syntax.invalid"]` entry from existing policies; it is now
 rejected as an unknown checker. Parser warnings have no enable/disable option.
 
-Changing enable flags is a policy change subject to the same full-audit and review
-requirements as changing thresholds or boundaries. Staged-policy changes remain
-blocked by the staged gate; unstaged options do not alter index-based checks.
+Changing `preset`, `overrides` or `enabled` flags is a policy change subject to
+the same full-audit and review requirements as changing thresholds or boundaries.
+Staged-policy changes remain blocked by the staged gate; unstaged options do not
+alter index-based checks.
 
 ## Source structure
 

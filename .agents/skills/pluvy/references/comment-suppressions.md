@@ -35,21 +35,37 @@ fn erase(value: Box<dyn Any>) { consume(value); }
 Use this only for an explicitly approved exception. The nonblank reason records
 human approval; it is not proof of safety. Reviewers must reconsider the exception
 when the code changes purpose. Independently of this mechanism, a shared set of
-foreign directives stays prohibited: `noqa`, `type: ignore`, `pyright: ignore`,
-`mypy: ignore`, the `@ts-ignore` family, the `eslint-disable` family, `nolint`
-and `lint:ignore` are reported as `type.suppression` in every supported language.
+foreign directives is prohibited by default: `noqa`, `type: ignore`,
+`pyright: ignore`, `mypy: ignore`, the `@ts-ignore` family (`@ts-ignore`,
+`@ts-nocheck`, `@ts-expect-error`), the `eslint-disable` family
+(`eslint-disable`, `eslint-disable-next-line`, `eslint-disable-line`), `nolint`
+and `lint:ignore` are reported as `type.suppression` in every supported language
+unless explicitly allowlisted in `checkers["type.suppression"].external_directives`
+(default `[]`). Entries are whitespace-normalized (trimmed and internal runs
+collapsed to one space), case-sensitive and matched exactly per directive; blank
+entries fail configuration validation. A comment mixing allowed and disallowed
+directives still reports every disallowed directive. When `external_directives`
+is empty, a finding anchors at the comment start; when non-empty, each
+disallowed directive anchors at its own start line and column (including across
+multi-line block comments). `pluvy:` directives are unaffected (existing
+behavior: a `pluvy:` candidate comment skips external-directive scanning).
 `NOSONAR`, `CHECKSTYLE:OFF`, `noinspection` and the
 `@SuppressWarnings`/`@SuppressFBWarnings` annotations are Java-only detection,
 reported there by the Java comment and annotation policy path described below.
 Rust reports every `#[allow(...)]` and `#[expect(...)]` attribute, including
 `#![allow(...)]` crate-root and `#[cfg_attr(..., allow(...))]` /
 `#[cfg_attr(..., expect(...))]` forms, as
-`type.suppression` at the attribute, as foreign lint suppressions.
+`type.suppression` at the attribute, as foreign lint suppressions. Python
+`typing.no_type_check` and `typing.no_type_check_decorator` markers are likewise
+language-owned. Writing any Java-, Rust- or Python-owned marker into
+`external_directives` has no exempting effect; those markers remain reported.
 
 The selector must be one exact diagnostic ID registered for the source's analyzer,
 including metric IDs such as `size.lines` rather than the `function_size` checker
 configuration key. Unknown IDs, wildcards, lists and `type.suppression` itself are
-invalid. No configuration switch, approval-file loader or hash is involved.
+invalid. Next-line `pluvy:` directives require no approval-file loader or hash;
+policy configuration is limited to checker switches and the optional
+`external_directives` allowlist for shared external directives above.
 
 Only findings with the exact source path, immediately following physical line,
 and diagnostic ID are omitted from the normal findings collection. Every matching

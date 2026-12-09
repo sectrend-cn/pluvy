@@ -181,3 +181,56 @@ buckets and vague role names such as `utils`, `helpers`, `common`, `misc`,
 `models`, and keep task, group, phase and version identifiers out of lasting
 directory and file names. Test modules follow the module or behavior they
 verify.
+
+## Progressive adoption with `minimal` preset and `overrides`
+
+An existing multi-language repository adopting Pluvy incrementally can start
+with `"preset": "minimal"` (enabling only `architecture.import`,
+`architecture.owner`, `architecture.structure`, `architecture.object_model` and
+`imports.wildcard`) and turn additional checkers on per language or path with
+ordered `overrides`:
+
+```json
+{
+  "version": 2,
+  "preset": "minimal",
+  "include": ["src/*", "internal/*", "tests/*"],
+  "overrides": [
+    {
+      "enable": ["function_size", "type.annotation", "type.signature", "type.broad"],
+      "languages": ["python"],
+      "paths": ["src/ordering/*"]
+    },
+    {
+      "enable": ["test.deletion"],
+      "paths": ["tests/*"]
+    }
+  ],
+  "checkers": {
+    "test.deletion": {"severity": "warning"},
+    "type.suppression": {"external_directives": ["nolint"]},
+    "architecture.owner": {
+      "owners": [
+        {"name": "order aggregate", "paths": ["src/ordering/*"]},
+        {"name": "go workers", "paths": ["internal/*"]},
+        {"name": "verification", "paths": ["tests/*"]}
+      ]
+    },
+    "architecture.object_model": {
+      "paths": ["src/ordering/*", "internal/*"],
+      "exclude": ["*_test.go"]
+    }
+  }
+}
+```
+
+Precedence runs from lowest to highest: `preset` → explicit `enabled` under
+`checkers` → `overrides` in written order (later blocks win). Writing options
+such as `"test.deletion": {"severity": "warning"}` or
+`"type.suppression": {"external_directives": ["nolint"]}` does not implicitly
+enable those checkers under `"preset": "minimal"`; only an explicit `enabled:
+true` or a matching `overrides` block turns them on. Overrides flip switches
+only (never thresholds), and unknown checker names, unknown language names or
+same-block `enable`/`disable` conflicts fail closed with exit code 2. Changing
+`preset`, `overrides` or `enabled` flags requires the same full `--all` audit
+and review as any other policy revision.
