@@ -30,7 +30,20 @@ const next = older ? postLink(older) : undefined;
 const dateFormat = new Intl.DateTimeFormat('en', { dateStyle: 'long' });
 ---
 
-<BaseLayout title={`${post.data.title} — Pluvy`} description={post.data.description} floatingHeader>
+<BaseLayout
+  title={`${post.data.title} — Pluvy`}
+  description={post.data.description}
+  floatingHeader
+  ogImage={`blog/${post.id}`}
+  ogImageAlt={`${post.data.title} — Pluvy`}
+  ogType="article"
+  article={{
+    publishedTime: post.data.pubDate,
+    modifiedTime: post.data.updatedDate,
+    authors: post.data.authors,
+    tags: post.data.tags,
+  }}
+>
   <article class="shell article-layout">
     <header class="article-header" data-page-opening>
       <div class="article-header__meta">

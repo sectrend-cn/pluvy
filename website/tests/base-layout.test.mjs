@@ -9,14 +9,14 @@ import { fileURLToPath } from 'node:url';
 const website = fileURLToPath(new URL('../', import.meta.url));
 const astro = fileURLToPath(new URL('../node_modules/astro/bin/astro.mjs', import.meta.url));
 const cases = [
-  { name: 'root base', base: '/', favicon: '/favicon.svg' },
-  { name: 'default GitHub Pages base', base: undefined, favicon: '/pluvy/favicon.svg' },
-  { name: 'nested base', base: '/nested/site', favicon: '/nested/site/favicon.svg' },
-  { name: 'trailing-slash base', base: '/nested/site/', favicon: '/nested/site/favicon.svg' },
+  { name: 'root base', base: '/', favicon: '/favicon.svg', ogPrefix: 'https://sectrend-cn.github.io/og/' },
+  { name: 'default GitHub Pages base', base: undefined, favicon: '/pluvy/favicon.svg', ogPrefix: 'https://sectrend-cn.github.io/pluvy/og/' },
+  { name: 'nested base', base: '/nested/site', favicon: '/nested/site/favicon.svg', ogPrefix: 'https://sectrend-cn.github.io/nested/site/og/' },
+  { name: 'trailing-slash base', base: '/nested/site/', favicon: '/nested/site/favicon.svg', ogPrefix: 'https://sectrend-cn.github.io/nested/site/og/' },
 ];
 
-for (const { name, base, favicon } of cases) {
-  test(`${name} renders a favicon on the preview origin`, async () => {
+for (const { name, base, favicon, ogPrefix } of cases) {
+  test(`${name} renders a favicon and OG image on the configured base`, async () => {
     const output = await mkdtemp(path.join(os.tmpdir(), 'pluvy-favicon-'));
     try {
       const env = { PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin`, CI: 'true' };
@@ -27,12 +27,16 @@ for (const { name, base, favicon } of cases) {
         stdio: 'pipe',
       });
       await access(path.join(output, 'favicon.svg'));
+      await access(path.join(output, 'og/home-en.png'));
       for (const route of ['index.html', 'zh/index.html', 'blog/index.html', '404.html']) {
         const html = await readFile(path.join(output, route), 'utf8');
         const href = html.match(/<link\b[^>]*\brel="icon"[^>]*\bhref="([^"]+)"/)?.[1];
         assert.ok(href, `${route} must declare its favicon`);
         assert.equal(href, favicon, `${route} must respect its configured base`);
         assert.equal(new URL(href, 'https://preview.example').origin, 'https://preview.example');
+        const ogImage = html.match(/<meta\b[^>]*\bproperty="og:image"[^>]*\bcontent="([^"]+)"/)?.[1];
+        assert.ok(ogImage, `${route} must declare og:image`);
+        assert.ok(ogImage.startsWith(ogPrefix), `${route} og:image (${ogImage}) must start with ${ogPrefix}`);
       }
     } finally {
       await rm(output, { recursive: true, force: true });

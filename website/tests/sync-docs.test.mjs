@@ -24,6 +24,7 @@ for (const base of [undefined, '/', '/pluvy', '/nested/site/']) {
       const prefix = base === undefined ? '/pluvy' : base.replace(/\/+$/, '');
       assert.ok(english.includes(`](${prefix}/docs/checker-configuration/#options)`));
       assert.ok(english.includes('](https://github.com/sectrend-cn/pluvy/blob/main/README.md)'));
+      assert.ok(english.includes('description: "Config Repo"'));
       assert.doesNotMatch(english, /\]\(\/\/docs\//);
     } finally {
       await rm(root, { recursive: true, force: true });

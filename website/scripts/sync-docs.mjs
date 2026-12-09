@@ -19,10 +19,38 @@ const publishedDocs = new Set([
   'go-consumed-fields.md',
 ]);
 
+function escapeYaml(value) {
+  return value.replaceAll('\\', '\\\\').replaceAll('"', '\\"');
+}
+
+function extractDescription(source) {
+  const withoutHeading = source.replace(/^#\s+.+(?:\r?\n)+/, '');
+  const paragraphs = withoutHeading.split(/\r?\n\s*\r?\n/);
+  for (const raw of paragraphs) {
+    const trimmed = raw.trim();
+    if (!trimmed || /^(?:#|```|>|\||[-*]\s|\d+\.\s)/.test(trimmed)) continue;
+    const plain = trimmed
+      .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+      .replace(/`([^`]+)`/g, '$1')
+      .replace(/\*\*([^*]+)\*\*/g, '$1')
+      .replace(/\*([^*]+)\*/g, '$1')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!plain) continue;
+    if (plain.length <= 180) return plain;
+    const sliced = plain.slice(0, 179);
+    const cutoff = sliced.lastIndexOf(' ');
+    return `${(cutoff > 110 ? sliced.slice(0, cutoff) : sliced).replace(/[,:;.\-\s]+$/, '')}…`;
+  }
+  return '';
+}
+
 function frontmatter(source, filename) {
-  const heading = (source.match(/^#\s+(.+)$/m)?.[1] ?? filename).replaceAll('\\', '\\\\').replaceAll('"', '\\"');
+  const heading = escapeYaml(source.match(/^#\s+(.+)$/m)?.[1] ?? filename);
   const slug = `docs/${filename.replace(/\.md$/, '')}`;
-  return `---\ntitle: "${heading}"\nslug: ${slug}\n---\n\n`;
+  const description = extractDescription(source);
+  const descriptionLine = description ? `description: "${escapeYaml(description)}"\n` : '';
+  return `---\ntitle: "${heading}"\n${descriptionLine}slug: ${slug}\n---\n\n`;
 }
 
 function rewriteTarget(target) {
