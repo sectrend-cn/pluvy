@@ -269,3 +269,99 @@ def test_java_recovered_syntax_warns_and_keeps_type_findings(
     assert any(f.rule == "type.broad" for f in findings)
     assert "syntax" in caplog.text.lower()
     assert not any(f.rule.startswith("unused.") for f in findings)
+
+
+def test_java_cross_file_type_text_uses_declaration_source() -> None:
+    declaration = (
+        b"package dep;\nimport java.util.List;\npublic class Factory {\n"
+        b"    public List<String> items() { return null; }\n}\n"
+    )
+    offset = declaration.index(b"List<String>")
+    caller = (
+        b"package app;\nimport dep.Factory;\n//".ljust(offset + 2)
+        + "规\n".encode()
+        + b"class Use { boolean empty(Factory factory) { return factory.items().isEmpty(); } }"
+    )
+    sources = (
+        Source("dep/Factory.java", declaration, Language.JAVA),
+        Source("app/Use.java", caller, Language.JAVA),
+    )
+    assert builtin_registry().analyze_sources(sources, Policy()) == ()
+
+
+@pytest.mark.parametrize(
+    ("declaration_import", "caller_import", "expected"),
+    [
+        ("com.google.gson.Gson", "custom.Gson", 1),
+        ("custom.Gson", "com.google.gson.Gson", 0),
+    ],
+)
+@pytest.mark.parametrize("include_source", [False, True])
+def test_java_cross_file_serializer_uses_declaration_import(
+    declaration_import: str, caller_import: str, expected: int, include_source: bool
+) -> None:
+    declaration = (
+        f"package dep;\nimport {declaration_import};\n"
+        "public class Factory { public Gson codec() { return null; } }\n"
+    )
+    caller = (
+        f"package app;\nimport dep.Factory;\nimport {caller_import};\n"
+        "class Use { void run(Factory factory, Value value) {\n"
+        "String encoded = factory.codec().toJson(value); consume(encoded); } "
+        "void consume(String text) { System.out.println(text); } }\nclass Value {}\n"
+    )
+    sources = [
+        Source("dep/Factory.java", declaration.encode(), Language.JAVA),
+        Source("app/Use.java", caller.encode(), Language.JAVA),
+    ]
+    if include_source:
+        package = declaration_import.rsplit(".", 1)[0]
+        gson = (
+            f"package {package}; public class Gson {{ "
+            "public String toJson(Object v) { return v.toString(); } }"
+        )
+        sources.append(
+            Source(declaration_import.replace(".", "/") + ".java", gson.encode(), Language.JAVA)
+        )
+    findings = builtin_registry().analyze_sources(tuple(sources), Policy())
+    locations = [
+        (finding.line, finding.column)
+        for finding in findings
+        if finding.path == "app/Use.java"
+        and finding.rule == "type.broad"
+        and "com.google.gson.Gson.toJson" in finding.message
+    ]
+    assert locations == [(5, 18)] * expected
+
+
+@pytest.mark.parametrize("step", ["Chain step() { return this; }", ""])
+def test_java_deep_chain_completes_analysis(step: str) -> None:
+    content = (
+        f"class Chain {{ Object marker; {step} void run(Chain start) {{\n"
+        + "start"
+        + ".step()" * 512
+        + "; } }"
+    )
+    source = Source("Chain.java", content.encode(), Language.JAVA)
+    findings = builtin_registry().analyze_sources((source,), Policy())
+    assert any(f.rule == "type.broad" and f.line == 1 and "Object" in f.message for f in findings)
+
+
+def test_java_type_parameter_shadows_linked_serializer_import() -> None:
+    caller = (
+        b"import com.google.gson.Gson;\n"
+        b"interface Encoder { String toJson(Value v); } class Value {}\n"
+        b"class Use<Gson extends Encoder> { void run(Gson codec, Value v) {\n"
+        b"String encoded = codec.toJson(v); consume(encoded); }\n"
+        b"void consume(String text) { System.out.println(text); } }"
+    )
+    sources = (
+        Source("Use.java", caller, Language.JAVA),
+        Source(
+            "com/google/gson/Gson.java",
+            b"package com.google.gson; public class Gson {}",
+            Language.JAVA,
+        ),
+    )
+    findings = builtin_registry().analyze_sources(sources, Policy())
+    assert not any(f.path == "Use.java" and f.rule == "type.broad" for f in findings)

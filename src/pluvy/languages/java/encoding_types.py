@@ -4,6 +4,7 @@ from dataclasses import dataclass
 
 from tree_sitter import Node
 
+from pluvy.languages.java.type_syntax import JavaTypeChecks
 from pluvy.parsing.treesitter import field
 from pluvy.semantics.aliases import QualifiedNames
 
@@ -25,4 +26,17 @@ class JavaEncodingTypes:
             return ""
         if node.type == "generic_type":
             node = node.named_children[0]
-        return self.names.qualified(node)
+        owner = self.names.index.owner_index(node)
+        names = (
+            self.names if owner is self.names.index else QualifiedNames(owner, self.names.syntax)
+        )
+        if node.type == "type_identifier":
+            name = owner.text(node)
+            symbol = owner.lookup(name, owner.locations.get(node.id, 0))
+            if symbol is not None and symbol.kind == "import":
+                if JavaTypeChecks.type_parameter(node, name, owner.context.source):
+                    return ""
+                entry = names.imports.get(symbol.node.id)
+                if entry is not None:
+                    return names.syntax.imported(entry)
+        return names.qualified(node)

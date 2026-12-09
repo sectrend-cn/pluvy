@@ -1,8 +1,13 @@
 """Regression evidence for Java lexical ownership and conservative call resolution."""
 
 import pytest
+from tree_sitter import Node
 
+from pluvy.analysis.session import AnalysisSession, SemanticBinding
 from pluvy.engine import check
+from pluvy.languages.java.plugin import JavaLanguage
+from pluvy.languages.java.semantic_syntax import JavaSemanticSyntax
+from pluvy.parsing.treesitter import walk
 from pluvy.policy.models import Policy
 from pluvy.source import Language, Source
 
@@ -344,3 +349,49 @@ def test_java_element_write_keeps_third_party_ingress_reports(
         f.message == "Convert the third-party result into a typed object at ingress"
         for f in findings
     )
+
+
+@pytest.mark.parametrize(
+    ("declaration", "expected"),
+    [
+        pytest.param(
+            "Chain step() { return this; } int finish() { return 1; }",
+            "finish",
+            id="resolved",
+        ),
+        pytest.param("", None, id="unresolved"),
+    ],
+)
+def test_java_call_chain_reuses_resolved_receivers(
+    monkeypatch: pytest.MonkeyPatch, declaration: str, expected: str | None
+) -> None:
+    segments = 13
+    expression = "start" + ".step()" * (segments - 1) + ".finish()"
+    content = f"class Chain {{ {declaration} void run(Chain start) {{ {expression}; }} }}"
+    source = Source("Chain.java", content.encode(), Language.JAVA)
+    parser = JavaLanguage().parser
+    session = AnalysisSession(Policy())
+    session.prepare((source,), {Language.JAVA: SemanticBinding(parser, JavaSemanticSyntax())})
+    index = session.context(source, parser).require_index()
+    outer = next(
+        node
+        for node in walk(index.context.root)
+        if node.type == "method_invocation"
+        and node.parent is not None
+        and node.parent.type == "expression_statement"
+    )
+    original = JavaSemanticSyntax.member_parts
+    member_calls = 0
+
+    def counted(self: JavaSemanticSyntax, node: Node) -> tuple[Node | None, Node | None]:
+        nonlocal member_calls
+        member_calls += 1
+        return original(self, node)
+
+    monkeypatch.setattr(JavaSemanticSyntax, "member_parts", counted)
+    symbol = index.resolve(outer)
+    if expected is None:
+        assert symbol is None
+    else:
+        assert symbol is not None and symbol.name == expected
+    assert member_calls == segments

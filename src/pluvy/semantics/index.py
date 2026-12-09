@@ -26,6 +26,7 @@ class SemanticIndex:
         self.attached_members: dict[int, Symbol] = {}
         self._roots: dict[int, Node] = {}
         self._annotated: dict[int, bool] = {}
+        self._resolution_cache: dict[int, Symbol | None] | None = None
         ScopeDeclarations(self).declare(context.root, 0)
         self._imports()
         self._receivers()
@@ -70,16 +71,30 @@ class SemanticIndex:
         return self.peer_symbols.get(name)
 
     def resolve(self, node: Node) -> Symbol | None:
-        """Resolve a node in the index that owns its syntax tree."""
+        """Resolve a node in its owning index, reusing results within one top-level query."""
         owner = self.owner_index(node)
         if owner is not self:
             return owner.resolve(node)
-        if self.syntax.reference(node):
-            return self._resolved_reference(node)
-        if self.syntax.member_expression(node):
-            return self._member(node)
-        child = self.syntax.wrapped_value(node)
-        return self.resolve(child) if child is not None else None
+        cache = self._resolution_cache
+        top_level = cache is None
+        if cache is None:
+            cache = {}
+            self._resolution_cache = cache
+        try:
+            if node.id in cache:
+                return cache[node.id]
+            if self.syntax.reference(node):
+                symbol = self._resolved_reference(node)
+            elif self.syntax.member_expression(node):
+                symbol = self._member(node, cache)
+            else:
+                child = self.syntax.wrapped_value(node)
+                symbol = self.resolve(child) if child is not None else None
+            cache[node.id] = symbol
+            return symbol
+        finally:
+            if top_level:
+                self._resolution_cache = None
 
     def _resolved_reference(self, node: Node) -> Symbol | None:
         """Follow local declarations and import aliases inside one snapshot."""
@@ -350,14 +365,31 @@ class SemanticIndex:
         """Outrank spelling whenever the call target resolves to a declared symbol."""
         return self.resolve(callee) is not None or self._call_scope(callee) is not None
 
-    def _member(self, node: Node) -> Symbol | None:
-        receiver, name = self.syntax.member_parts(node)
-        if receiver is None or name is None:
-            return None
-        if self.syntax.base_receiver(receiver):
-            return self._base_member(receiver, self.text(name))
-        scope = self.value_scope(receiver)
+    def _member(self, node: Node, cache: dict[int, Symbol | None]) -> Symbol | None:
+        """Resolve consecutive receivers inside out, retaining each prefix for value_scope."""
+        pending: list[tuple[Node, Node, Node]] = []
+        current = node
+        while current.id not in cache:
+            receiver, name = self.syntax.member_parts(current)
+            if receiver is None or name is None:
+                cache[current.id] = None
+                break
+            if self.syntax.base_receiver(receiver):
+                cache[current.id] = self._base_member(receiver, self.text(name))
+                break
+            pending.append((current, receiver, name))
+            if self.syntax.reference(receiver) or not self.syntax.member_expression(receiver):
+                break
+            current = receiver
+        for current, receiver_node, member_name in reversed(pending):
+            cache[current.id] = self._receiver_member(receiver_node, member_name)
+        return cache[node.id]
+
+    def _receiver_member(self, receiver: Node, name: Node) -> Symbol | None:
         owner = self.resolve(receiver)
+        scope = owner.class_scope if owner is not None else None
+        if scope is None:
+            scope = self.value_scope(receiver)
         static = owner is not None and (
             owner.kind == "class" or self.syntax.static_member(owner.node)
         )
