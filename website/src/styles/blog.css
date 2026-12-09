@@ -324,3 +324,23 @@
     display: none;
   }
 }
+
+.article-body .ab-video {
+  margin: 0 0 2.5rem;
+}
+
+.ab-video video {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 16 / 9;
+  border-radius: 6px;
+  background: #1d211c;
+}
+
+.ab-video figcaption {
+  margin-top: 0.8rem;
+  color: var(--muted);
+  font-family: var(--sans);
+  font-size: 0.85rem;
+}

@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Codex with and without Pluvy</title>
+<link rel="stylesheet" href="scene.css">
+<link rel="stylesheet" href="overlay.css">
+</head>
+<body>
+<main id="stage" aria-label="Codex with and without Pluvy">
+  <canvas id="backdrop" width="1920" height="1080"></canvas>
+
+  <section class="scene" id="title">
+    <p class="kicker" data-scramble="PLUVY // CONTROLLED EXPERIMENT"></p>
+    <h1><span data-scramble="CODEX"></span><span class="x">×</span><span class="accent" data-scramble="PLUVY"></span></h1>
+    <p class="stats"><span data-scramble="40 TASKS"></span><i></i><span data-scramble="3 ARMS"></span><i></i><span data-scramble="120 RUNS"></span></p>
+  </section>
+
+  <section class="scene" id="arms">
+    <h2>Same tasks. Same agent. Three arms.</h2>
+    <div class="arm-grid">
+      <article class="arm" data-arm="a">
+        <p class="tag">ARM A</p>
+        <h3>Without Pluvy</h3>
+        <p>The first answer is final.</p>
+      </article>
+      <article class="arm" data-arm="b">
+        <p class="tag">ARM B</p>
+        <h3>Pluvy feedback</h3>
+        <p><code>pluvy --base HEAD</code> findings go back to the agent.</p>
+      </article>
+      <article class="arm" data-arm="c">
+        <p class="tag">ARM C</p>
+        <h3>Generic review</h3>
+        <p>Same extra rounds, only “review your change”.</p>
+      </article>
+    </div>
+  </section>
+
+  <section class="scene" id="terminal">
+    <div class="window">
+      <div class="window-bar"><span></span><span></span><span></span><p>arm B · task lcbhard_16 · real output</p></div>
+      <pre class="term" id="term"></pre>
+    </div>
+  </section>
+
+  <section class="scene" id="violations">
+    <h2>Final solutions failing the policy</h2>
+    <div class="bars">
+      <div class="bar-row" data-arm="a"><span class="name">Without Pluvy</span><span class="track"><span class="fill"></span></span><span class="value"></span></div>
+      <div class="bar-row" data-arm="c"><span class="name">Generic review</span><span class="track"><span class="fill"></span></span><span class="value"></span></div>
+      <div class="bar-row" data-arm="b"><span class="name">Pluvy feedback</span><span class="track"><span class="fill"></span><span class="beam"></span></span><span class="value"></span></div>
+    </div>
+    <p class="phase" id="b-phase"></p>
+    <p class="hero" id="hero"><span>21</span><b>→</b><span class="zero">0</span></p>
+  </section>
+
+  <section class="scene" id="correct">
+    <p class="big-check"><span class="num">38 / 40</span><span class="label">original tests passing in every arm</span></p>
+    <div class="checks">
+      <p data-arm="a">Without Pluvy <b>38</b></p>
+      <p data-arm="b">Pluvy feedback <b>38</b></p>
+      <p data-arm="c">Generic review <b>38</b></p>
+    </div>
+    <p class="callout">Zero passing test suites lost. Zero suppressions added.</p>
+  </section>
+
+  <section class="scene" id="code">
+    <h2>A real fix, not a suppression</h2>
+    <pre class="finding"><span class="path">func.py:1:29</span>  <span class="rule">unused.parameter</span>  Parameter 'n' has no resolved read usage</pre>
+    <pre class="code"><span class="ctx">def min_swaps_to_group_ones(n: int, s: str) -&gt; int:</span>
+<span class="del">-    for bit in s:</span>
+<span class="del">-        if bit == '1':</span>
+<span class="ins">+    for index in range(n):</span>
+<span class="ins">+        if s[index] == '1':</span></pre>
+  </section>
+
+  <section class="scene" id="end">
+    <p class="command"><span class="prompt">$</span> <span id="end-command"></span><span class="caret"></span></p>
+    <p class="lede">Put a gate after every agent task.</p>
+    <p class="url">sectrend-cn.github.io/pluvy/blog/codex-with-and-without-pluvy</p>
+  </section>
+
+  <div class="scanlines"></div>
+  <div class="wipe" id="wipe"></div>
+  <div class="hud">
+    <span class="corner tl"></span><span class="corner tr"></span><span class="corner bl"></span><span class="corner br"></span>
+    <p class="hud-left">PLUVY · CODEX A/B</p>
+    <p class="hud-right" id="timecode"></p>
+  </div>
+</main>
+<script src="fx.js"></script>
+<script src="scene.js"></script>
+</body>
+</html>
