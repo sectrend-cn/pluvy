@@ -1,5 +1,7 @@
 """Strict configuration owned by the test integrity and deletion checkers."""
 
+from typing import Literal
+
 from pydantic import Field
 
 from pluvy.policy.contracts import (
@@ -51,6 +53,7 @@ class TestDeletionOptions(CheckerOptions):
     paths: tuple[str, ...] = _DEFAULT_TEST_PATHS
     snapshot_paths: tuple[str, ...] = ("*.snap", "__snapshots__/*", "*/__snapshots__/*")
     removed_assertions: int = Field(default=3, ge=0)
+    severity: Literal["error", "warning"] = "error"
 
 
 class TestingCheckers(CheckerConfiguration):

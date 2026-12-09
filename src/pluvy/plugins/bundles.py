@@ -2,6 +2,7 @@
 
 from pluvy.analysis.context import TreeContext
 from pluvy.analysis.contracts import RuleBundle
+from pluvy.analysis.timings import RunTimings, measure
 from pluvy.diagnostics import AnalysisError, Finding
 
 
@@ -49,16 +50,21 @@ class BundleRegistry:
             raise AnalysisError(f"Conflicting rule ownership: {', '.join(sorted(conflicts))}")
 
     def run(
-        self, context: TreeContext, disabled: frozenset[str] = frozenset()
+        self,
+        context: TreeContext,
+        disabled: frozenset[str] = frozenset(),
+        timings: RunTimings | None = None,
     ) -> tuple[Finding, ...]:
         """Skip fully disabled bundles and retain enabled diagnostics from shared bundles."""
-        return tuple(
-            finding
-            for bundle in self._bundles.values()
-            if any(rule not in disabled for rule in bundle.rule_ids)
-            for finding in self._run_bundle(bundle, context)
-            if finding.rule not in disabled
-        )
+        language = str(context.source.language)
+        findings: list[Finding] = []
+        for bundle in self._bundles.values():
+            if all(rule in disabled for rule in bundle.rule_ids):
+                continue
+            with measure(timings, f"bundle.{bundle.name}", language):
+                produced = self._run_bundle(bundle, context)
+            findings.extend(finding for finding in produced if finding.rule not in disabled)
+        return tuple(findings)
 
     def _run_bundle(self, bundle: RuleBundle, context: TreeContext) -> tuple[Finding, ...]:
         try:

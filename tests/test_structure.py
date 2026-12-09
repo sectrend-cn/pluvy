@@ -143,3 +143,20 @@ def test_invalid_syntax_still_reports_misplaced_source(caplog: pytest.LogCapture
     findings = check(source, _POLICY)
     assert any(finding.rule == "architecture.structure" for finding in findings)
     assert "syntax warning" in caplog.text
+
+
+def test_language_override_disables_only_its_checker_inside_the_shared_bundle() -> None:
+    policy = Policy.model_validate_json(
+        '{"checkers":{"architecture.owner":{"owners":['
+        '{"name":"first","paths":["src/*"]},{"name":"second","paths":["src/*"]}]},'
+        '"architecture.structure":{"placements":[{"name":"owned modules",'
+        '"paths":["*"],"allowed_paths":["domain/*"]}]}},'
+        '"overrides":[{"disable":["architecture.structure"],"languages":["python"]}]}'
+    )
+    python = Source("src/feature_rules.py", b"value: int = 1\n", Language.PYTHON)
+    typescript = Source("src/feature_rules.ts", b"const value: number = 1;\n", Language.TYPESCRIPT)
+    assert [finding.rule for finding in check(python, policy)] == ["architecture.owner"]
+    assert {finding.rule for finding in check(typescript, policy)} == {
+        "architecture.owner",
+        "architecture.structure",
+    }

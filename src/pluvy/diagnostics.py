@@ -41,6 +41,24 @@ class Finding(BaseModel):
     scope: Literal["line", "file"] = "line"
 
 
+class StageTiming(BaseModel):
+    """Accumulated wall-clock seconds for one stage of one analysis scope."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    stage: str
+    language: str
+    seconds: float
+
+
+class TimingReport(BaseModel):
+    """Deterministically ordered stage durations for one gate execution."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    stages: tuple[StageTiming, ...]
+
+
 class Report(BaseModel):
     """Explicit audit scope and results."""
 
@@ -52,6 +70,8 @@ class Report(BaseModel):
     usage_files: int = 0
     findings: tuple[Finding, ...]
     disabled_checkers: tuple[str, ...] = ()
+    timings: TimingReport | None = None
+    external_policy: str | None = None
 
 
 class GateError(Exception):

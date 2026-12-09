@@ -10,6 +10,7 @@ from pluvy.diagnostics import Report
 from pluvy.engine import check
 from pluvy.plugins.builtins import builtin_analyzers
 from pluvy.policy.models import Policy
+from pluvy.policy.selection import CheckerSelection
 from pluvy.source import Language, Source
 
 
@@ -160,8 +161,8 @@ def test_partial_options_preserve_other_metric_defaults() -> None:
     assert options.function_size.nesting == 3
     assert options.function_size.parameters == 5
     assert options.function_size.enabled
-    assert options.disabled_rules() == frozenset()
-    assert Policy().checkers.disabled_rules() == frozenset()
+    assert CheckerSelection(policy).disabled_everywhere() == frozenset()
+    assert CheckerSelection(Policy()).disabled_everywhere() == frozenset()
 
 
 def test_syntax_is_not_a_configurable_checker() -> None:
@@ -244,7 +245,7 @@ def test_function_size_switch_disables_all_metrics_and_preserves_type_checks() -
     disabled = Policy.model_validate_json(
         policy_json.replace('"lines":1', '"enabled":false,"lines":1')
     )
-    assert disabled.checkers.disabled_rules() == metric_ids
+    assert CheckerSelection(disabled).disabled_everywhere() == metric_ids
     assert check(source, disabled) == tuple(f for f in findings if f.rule == "type.signature")
 
 

@@ -31,8 +31,6 @@ class ArchitectureRule:
         source = context.source
         findings = [*self._ownership(context), *self._structure(context)]
         imports = context.policy.checkers.architecture_import
-        if not imports.enabled:
-            return tuple(findings)
         for dependency in self.extractor.extract(context):
             for boundary in imports.boundaries:
                 if matches(source.path, boundary.sources) and self._forbidden(
@@ -53,8 +51,6 @@ class ArchitectureRule:
         """Require selected files to live within their configured owner's locations."""
         source = context.source
         options = context.policy.checkers.architecture_structure
-        if not options.enabled:
-            return ()
         return tuple(
             Finding(
                 path=source.path,
@@ -75,7 +71,7 @@ class ArchitectureRule:
     def _ownership(self, context: TreeContext) -> tuple[Finding, ...]:
         source = context.source
         options = context.policy.checkers.architecture_owner
-        if not options.enabled or not options.owners:
+        if not options.owners:
             return ()
         owners = [owner.name for owner in options.owners if matches(source.path, owner.paths)]
         if len(owners) == 1:

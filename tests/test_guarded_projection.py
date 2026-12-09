@@ -7,6 +7,7 @@ from pluvy.diagnostics import Finding
 from pluvy.engine import check
 from pluvy.plugins.builtins import builtin_analyzers
 from pluvy.policy.models import Checkers, Policy
+from pluvy.policy.selection import CheckerSelection
 from pluvy.semantics.projection.options import GuardedProjectionOptions
 from pluvy.source import Language, Source
 
@@ -287,7 +288,7 @@ def test_disabled_checker_and_all_language_registration() -> None:
         '{"checkers":{"structure.guarded_projection":{"enabled":false}}}'
     )
     assert _findings(_script(_assignments()), policy=policy) == ()
-    assert policy.checkers.disabled_checkers() == {"structure.guarded_projection"}
+    assert CheckerSelection(policy).disabled_checkers() == {"structure.guarded_projection"}
     assert all(
         "structure.guarded_projection" in analyzer.rule_ids for analyzer in builtin_analyzers()
     )
