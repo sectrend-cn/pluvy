@@ -92,6 +92,7 @@ class ScopeDeclarations:
             symbol = self.index.bind(name, "field", scope)
             symbol.annotation = self.syntax.annotation(node)
             symbol.value = self.syntax.value(node)
+            symbol.exported = self.syntax.field_exported(symbol.name)
 
     def _class(self, node: Node, scope: int) -> int:
         name = self.syntax.class_name(node)

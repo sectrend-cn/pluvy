@@ -5,25 +5,28 @@ from dataclasses import dataclass
 
 import pytest
 import tree_sitter_go
+import tree_sitter_java
 import tree_sitter_javascript
 import tree_sitter_python
 from tree_sitter import Language as Grammar
+from tree_sitter import Node
 
 from pluvy.analysis.context import TreeContext
 from pluvy.analysis.contracts import RuleBundle
 from pluvy.analysis.session import AnalysisSession, SemanticBinding
 from pluvy.diagnostics import AnalysisError, Finding
 from pluvy.languages.go.semantic_syntax import GoSemanticSyntax
+from pluvy.languages.java.semantic_syntax import JavaSemanticSyntax
 from pluvy.languages.javascript.semantic_syntax import JavaScriptSemanticSyntax
 from pluvy.languages.python.encoding import PythonEncodingSyntax
 from pluvy.languages.python.rules import PythonTypeRule
 from pluvy.languages.python.semantic_syntax import PythonSemanticSyntax
-from pluvy.parsing.treesitter import TreeParser
+from pluvy.parsing.treesitter import TreeParser, walk
 from pluvy.policy.models import Policy
 from pluvy.semantics.boundaries import BoundaryEvidence, BoundaryRule
 from pluvy.semantics.encoding import EncodingRule
 from pluvy.semantics.index import SemanticIndex
-from pluvy.semantics.model import Symbol
+from pluvy.semantics.model import Scope, SemanticSyntax, Symbol
 from pluvy.semantics.project import ProjectUsage
 from pluvy.semantics.usage import UsageRule
 from pluvy.source import Language, Source
@@ -609,3 +612,362 @@ def test_pointer_dereference_write_pins_the_registered_overwrite() -> None:
     assert [(finding.rule, finding.line) for finding in UsageRule().evaluate(index)] == [
         ("unused.function", 7)
     ]
+
+
+class _CountingJava(JavaSemanticSyntax):
+    """Count the member reads Java syntax interprets while resolving one query."""
+
+    def __init__(self) -> None:
+        self.reads: list[int] = []
+
+    def member_parts(self, node: Node) -> tuple[Node | None, Node | None]:
+        self.reads.append(node.id)
+        return super().member_parts(node)
+
+
+class _CountingGo(GoSemanticSyntax):
+    """Count the member reads Go syntax interprets while resolving one query."""
+
+    def __init__(self) -> None:
+        self.reads: list[int] = []
+
+    def member_parts(self, node: Node) -> tuple[Node | None, Node | None]:
+        self.reads.append(node.id)
+        return super().member_parts(node)
+
+
+class _CountingPython(PythonSemanticSyntax):
+    """Count the member reads Python syntax interprets while resolving one query."""
+
+    def __init__(self) -> None:
+        self.reads: list[int] = []
+
+    def member_parts(self, node: Node) -> tuple[Node | None, Node | None]:
+        self.reads.append(node.id)
+        return super().member_parts(node)
+
+
+def _index_with_syntax(
+    code: str, path: str, language: Language, grammar: Grammar, syntax: SemanticSyntax
+) -> SemanticIndex:
+    source = Source(path, code.encode(), language)
+    parser = TreeParser(grammar)
+    context = TreeContext(source, parser.tree(source), Policy())
+    return SemanticIndex(context, syntax)
+
+
+def _outermost(index: SemanticIndex, node_type: str) -> Node:
+    nodes = [node for node in walk(index.context.root) if node.type == node_type]
+    return max(nodes, key=lambda node: node.end_byte - node.start_byte)
+
+
+@dataclass
+class _ChainProbe:
+    """One chain snapshot with the member reads its syntax has recorded."""
+
+    index: SemanticIndex
+    reads: list[int]
+    outermost: Node
+
+
+_CHAIN_LENGTH = 13
+
+
+def _java_chain(length: int = _CHAIN_LENGTH) -> _ChainProbe:
+    methods = " ".join(f"Root m{position}() {{ return this; }}" for position in range(length))
+    chain = "".join(f".m{position}()" for position in range(length))
+    code = (
+        f"class Root {{ {methods} }}\n"
+        f"class Chain {{ void run() {{ Object value = new Root(){chain}; }} }}\n"
+    )
+    syntax = _CountingJava()
+    index = _index_with_syntax(
+        code, "Chain.java", Language.JAVA, Grammar(tree_sitter_java.language()), syntax
+    )
+    reads = syntax.reads
+    reads.clear()
+    return _ChainProbe(index, reads, _outermost(index, "method_invocation"))
+
+
+def _go_chain(length: int = _CHAIN_LENGTH) -> _ChainProbe:
+    fields = "".join(f".Field{position}" for position in range(length))
+    code = (
+        "package chain\n\n"
+        "type Root struct{}\n\n"
+        f"func Run() {{\n\troot := Root{{}}\n\t_ = root{fields}\n}}\n"
+    )
+    syntax = _CountingGo()
+    index = _index_with_syntax(
+        code, "chain.go", Language.GO, Grammar(tree_sitter_go.language()), syntax
+    )
+    reads = syntax.reads
+    reads.clear()
+    return _ChainProbe(index, reads, _outermost(index, "selector_expression"))
+
+
+def _python_chain(length: int = _CHAIN_LENGTH) -> _ChainProbe:
+    fields = "".join(f".field{position}" for position in range(length))
+    code = (
+        "class Root:\n    pass\n\n\n"
+        "def run() -> None:\n    root = Root()\n"
+        f"    print(root{fields})\n"
+    )
+    syntax = _CountingPython()
+    index = _index_with_syntax(
+        code, "chain.py", Language.PYTHON, Grammar(tree_sitter_python.language()), syntax
+    )
+    reads = syntax.reads
+    reads.clear()
+    return _ChainProbe(index, reads, _outermost(index, "attribute"))
+
+
+def _query_calls(
+    probe: _ChainProbe, query: Callable[[Node], Symbol | Scope | None]
+) -> tuple[int, ...]:
+    probe.reads.clear()
+    query(probe.outermost)
+    observed = tuple(probe.reads)
+    assert probe.index._resolution_query is None
+    return observed
+
+
+@pytest.mark.parametrize(
+    ("probe_builder", "node_type"),
+    [
+        pytest.param(_java_chain, "method_invocation", id="java"),
+        pytest.param(_go_chain, "selector_expression", id="go"),
+        pytest.param(_python_chain, "attribute", id="python"),
+    ],
+)
+def test_chain_queries_read_each_member_at_most_twice(
+    probe_builder: Callable[[], _ChainProbe], node_type: str
+) -> None:
+    """One outermost Java, Go or Python chain read stays linear in its segments."""
+    probe = probe_builder()
+    assert probe.outermost.type == node_type
+    for query in (probe.index.resolve, probe.index.value_scope):
+        observed = _query_calls(probe, query)
+        assert observed
+        assert len(observed) <= 2 * _CHAIN_LENGTH
+        assert len(set(observed)) == len(observed)
+
+
+def test_unresolved_chain_answers_are_reused_within_one_query() -> None:
+    """Absent resolution answers are reused inside one query and forgotten after it."""
+    probe = _python_chain()
+    assert probe.index.resolve(probe.outermost) is None
+    assert probe.index._resolution_query is None
+    observed = tuple(probe.reads)
+    assert len(observed) <= 2 * _CHAIN_LENGTH
+    assert len(set(observed)) == _CHAIN_LENGTH
+    probe.reads.clear()
+    assert probe.index.resolve(probe.outermost) is None
+    assert tuple(probe.reads) == observed
+
+
+_BASE_CHAIN_SNAPSHOT = """class Base:
+    def method(self) -> int:
+        return 1
+
+
+def base_run() -> None:
+    base_root = Base()
+    print(base_root.first.second)
+"""
+
+_CHILD_CHAIN_SNAPSHOT = """from base_chain import Base
+
+
+class Child(Base):
+    def marker(self) -> int:
+        return 1
+
+
+def child_run() -> None:
+    child_root = Child()
+    print(child_root.marker)
+"""
+
+
+class _SnapshotChainPython(PythonSemanticSyntax):
+    """Count member reads and run one nested callback at the first chain read."""
+
+    def __init__(self) -> None:
+        self.reads: list[int] = []
+        self.on_first_read: Callable[[], None] | None = None
+
+    def member_parts(self, node: Node) -> tuple[Node | None, Node | None]:
+        self.reads.append(node.id)
+        callback = self.on_first_read
+        self.on_first_read = None
+        if callback is not None:
+            callback()
+        return super().member_parts(node)
+
+
+@dataclass
+class _SnapshotObservation:
+    """Capture the shared query and the nested answers seen from the owner."""
+
+    shared: bool = False
+    symbols: dict[tuple[int, int], Symbol | None] | None = None
+    nested_first: Symbol | None = None
+    nested_second: Symbol | None = None
+
+
+def test_cross_snapshot_owner_queries_share_one_resolution_query() -> None:
+    """A nested query into another snapshot reuses the outermost query answers."""
+    base_syntax = _SnapshotChainPython()
+    child_syntax = _SnapshotChainPython()
+    grammar = Grammar(tree_sitter_python.language())
+    base = _index_with_syntax(
+        _BASE_CHAIN_SNAPSHOT, "base_chain.py", Language.PYTHON, grammar, base_syntax
+    )
+    child = _index_with_syntax(
+        _CHILD_CHAIN_SNAPSHOT, "child_chain.py", Language.PYTHON, grammar, child_syntax
+    )
+    ProjectUsage((base, child)).prepare()
+    base_outer = _outermost(base, "attribute")
+    child_outer = _outermost(child, "attribute")
+    observation = _SnapshotObservation()
+
+    def nested() -> None:
+        query = child._resolution_query
+        observation.shared = query is not None and base._resolution_query is query
+        if query is not None:
+            observation.symbols = query.symbols
+        observation.nested_first = child.resolve(child_outer)
+        observation.nested_second = child.resolve(child_outer)
+
+    base_syntax.on_first_read = nested
+    base_syntax.reads.clear()
+    child_syntax.reads.clear()
+    assert child.resolve(base_outer) is None
+    assert observation.shared
+    assert observation.nested_first is not None
+    assert observation.nested_first.name == "marker"
+    assert observation.nested_first is observation.nested_second
+    assert len(child_syntax.reads) == 1
+    assert observation.symbols is not None
+    assert observation.symbols[(child.context.root.id, child_outer.id)] is observation.nested_first
+    assert observation.symbols[(base.context.root.id, base_outer.id)] is None
+    roots = {root_id for root_id, _ in observation.symbols}
+    assert roots == {base.context.root.id, child.context.root.id}
+    base_attributes = {node.id for node in walk(base.context.root) if node.type == "attribute"}
+    assert set(base_syntax.reads) == base_attributes
+    assert len(base_syntax.reads) == len(base_attributes)
+    assert child._resolution_query is None
+    assert base._resolution_query is None
+
+
+class _FailingJava(JavaSemanticSyntax):
+    """Fail member reads on request to exercise the query cleanup path."""
+
+    def __init__(self) -> None:
+        self.failing = False
+
+    def member_parts(self, node: Node) -> tuple[Node | None, Node | None]:
+        if self.failing:
+            raise RuntimeError("member interpretation failed")
+        return super().member_parts(node)
+
+
+def test_failed_query_clears_resolution_state_and_stays_usable() -> None:
+    """A member read failure leaves no query state and the next query still resolves."""
+    syntax = _FailingJava()
+    index = _index_with_syntax(
+        (
+            "class Root { Root m0() { return this; } }\n"
+            "class Chain { void run() { Object value = new Root().m0(); } }\n"
+        ),
+        "Chain.java",
+        Language.JAVA,
+        Grammar(tree_sitter_java.language()),
+        syntax,
+    )
+    outermost = _outermost(index, "method_invocation")
+    syntax.failing = True
+    with pytest.raises(RuntimeError, match="member interpretation failed"):
+        index.resolve(outermost)
+    assert index._resolution_query is None
+    with pytest.raises(RuntimeError, match="member interpretation failed"):
+        index.value_scope(outermost)
+    assert index._resolution_query is None
+    syntax.failing = False
+    symbol = index.resolve(outermost)
+    assert symbol is not None
+    assert symbol.name == "m0"
+    scope = index.value_scope(outermost)
+    assert scope is not None
+    assert scope.owner == "Root"
+    assert index._resolution_query is None
+
+
+class _FailingSnapshotPython(PythonSemanticSyntax):
+    """Fail the owner's member reads to exercise cross-snapshot cleanup."""
+
+    def __init__(self) -> None:
+        self.failing = False
+
+    def member_parts(self, node: Node) -> tuple[Node | None, Node | None]:
+        if self.failing:
+            raise RuntimeError("snapshot member interpretation failed")
+        return super().member_parts(node)
+
+
+def test_failed_cross_snapshot_query_restores_each_owner_state() -> None:
+    """A failure inside the owning snapshot clears the query on both indexes."""
+    base_syntax = _FailingSnapshotPython()
+    child_syntax = _SnapshotChainPython()
+    grammar = Grammar(tree_sitter_python.language())
+    base = _index_with_syntax(
+        _BASE_CHAIN_SNAPSHOT, "base_chain.py", Language.PYTHON, grammar, base_syntax
+    )
+    child = _index_with_syntax(
+        _CHILD_CHAIN_SNAPSHOT, "child_chain.py", Language.PYTHON, grammar, child_syntax
+    )
+    ProjectUsage((base, child)).prepare()
+    base_outer = _outermost(base, "attribute")
+    base_syntax.failing = True
+    with pytest.raises(RuntimeError, match="snapshot member interpretation failed"):
+        child.resolve(base_outer)
+    assert child._resolution_query is None
+    assert base._resolution_query is None
+    base_syntax.failing = False
+    assert child.resolve(base_outer) is None
+    assert child._resolution_query is None
+    assert base._resolution_query is None
+
+
+def test_chain_resolution_keeps_usage_findings_across_refresh() -> None:
+    """A reused chain answer leaves rule evidence unchanged across refresh."""
+    index = _index(
+        "class Root:\n"
+        "    def __init__(self) -> None:\n"
+        "        self.leaf = 1\n"
+        "\n"
+        "    def unused(self) -> int:\n"
+        "        return 2\n"
+        "\n"
+        "\n"
+        "def run() -> None:\n"
+        "    root = Root()\n"
+        "    print(root.leaf)\n",
+        "chain.py",
+    )
+    findings = tuple((finding.rule, finding.line) for finding in UsageRule().evaluate(index))
+    leaf = _outermost(index, "attribute")
+    first = index.resolve(leaf)
+    assert first is not None
+    assert (first.name, first.kind) == ("leaf", "field")
+    assert (
+        tuple((finding.rule, finding.line) for finding in UsageRule().evaluate(index)) == findings
+    )
+    index.refresh()
+    second = index.resolve(leaf)
+    assert second is not None
+    assert (second.name, second.kind) == (first.name, first.kind)
+    assert index._resolution_query is None
+    assert (
+        tuple((finding.rule, finding.line) for finding in UsageRule().evaluate(index)) == findings
+    )

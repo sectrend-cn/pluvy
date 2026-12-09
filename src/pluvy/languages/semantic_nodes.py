@@ -120,6 +120,10 @@ class SemanticNodes(ABC):
         """Languages opt in to proven implicit field reads."""
         return frozenset()
 
+    def field_exported(self, name: str) -> bool:
+        """Fields are not externally readable by default."""
+        return False
+
     def parameter_property_syntax(self) -> SemanticSyntax | None:
         """Opt in to a separate constructor-property evidence graph when supported."""
         return None
