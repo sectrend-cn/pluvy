@@ -24,7 +24,7 @@ Architecture all: 2 files; 3 findings.
 
 [![Codex with and without Pluvy: 25 of 40 solutions failed the policy without Pluvy, 0 with Pluvy feedback, with the same 38 of 40 passing tests](https://raw.githubusercontent.com/sectrend-cn/pluvy/main/website/public/media/codex-with-and-without-pluvy-poster.png)](https://sectrend-cn.github.io/pluvy/blog/codex-with-and-without-pluvy/)
 
-*Codex on 40 coding tasks: Pluvy feedback took policy failures from 25 to 0 with no passing test lost. [Watch the 30-second summary and read the experiment.](https://sectrend-cn.github.io/pluvy/blog/codex-with-and-without-pluvy/)*
+*Codex on 40 coding tasks: Pluvy feedback took policy failures from 25 to 0 with no passing test lost. [Watch the video summary and read the experiment.](https://sectrend-cn.github.io/pluvy/blog/codex-with-and-without-pluvy/)*
 
 ## Why Pluvy
 

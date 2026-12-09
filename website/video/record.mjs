@@ -28,28 +28,29 @@ async function captureFrames() {
   await page.evaluate(() => document.fonts.ready);
   const duration = await page.evaluate(() => window.sceneDuration);
   const total = Math.round(duration * fps);
+  const poster = await page.evaluate(() => window.posterTime);
   for (let index = 0; index < total; index += 1) {
     await page.evaluate((seconds) => window.renderAt(seconds), index / fps);
     await page.screenshot({ path: path.join(frames, `${String(index).padStart(5, '0')}.png`) });
   }
   await browser.close();
-  return total;
+  return { total, posterFrame: Math.round(poster * fps) };
 }
 
-async function encode() {
+async function encode(posterFrame) {
   await mkdir(output, { recursive: true });
   const input = ['-y', '-loglevel', 'error', '-framerate', String(fps), '-i', path.join(frames, '%05d.png')];
   await run('ffmpeg', [
-    ...input, '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-preset', 'slow', '-crf', '24',
+    ...input, '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-preset', 'slow', '-crf', '31',
     '-tune', 'animation', '-movflags', '+faststart', path.join(output, `${name}.mp4`),
   ]);
   await run('ffmpeg', [
-    '-y', '-loglevel', 'error', '-i', path.join(frames, `${String(Math.round(15 * fps)).padStart(5, '0')}.png`),
+    '-y', '-loglevel', 'error', '-i', path.join(frames, `${String(posterFrame).padStart(5, '0')}.png`),
     '-vf', 'scale=1280:-1', path.join(output, `${name}-poster.png`),
   ]);
 }
 
-const total = await captureFrames();
-await encode();
+const { total, posterFrame } = await captureFrames();
+await encode(posterFrame);
 await rm(frames, { recursive: true, force: true });
 console.log(`Rendered ${total} frames to ${path.relative(process.cwd(), output)}`);
