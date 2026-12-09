@@ -4,9 +4,14 @@ import Hero from '../../components/landing/Hero.astro';
 import Principles from '../../components/landing/Principles.astro';
 import FinalCta from '../../components/landing/FinalCta.astro';
 import LandingBackground from '../../components/landing/LandingBackground.astro';
-import type { Language } from '../../i18n.ts';
+import { basePath, type Language } from '../../i18n.ts';
+import { resolveSiteOrigin } from '../../og/meta.ts';
 
 const lang: Language = 'zh-CN';
+const origin = resolveSiteOrigin(Astro.site, Astro.url);
+const base = basePath();
+const enUrl = new URL(base, origin).href;
+const zhUrl = new URL(`${base}zh/`, origin).href;
 ---
 
 <BaseLayout
@@ -14,7 +19,15 @@ const lang: Language = 'zh-CN';
   description="Pluvy 按仓库中提交的策略检查 Agent 写的代码，拦下无效的测试、被擦掉的类型契约、吞掉的异常和架构漂移。支持 Python、Go、Java、JavaScript、TypeScript 和 Rust。"
   landingHeader
   lang={lang}
+  ogImage="home-zh"
+  ogImageAlt="Pluvy — Agent 写的代码，交给 Pluvy 检查。只读工程策略门禁，拦下无效测试、擦除类型契约、吞异常与架构漂移。"
+  alternateLocales={['en_US']}
 >
+  <Fragment slot="head">
+    <link rel="alternate" hreflang="en" href={enUrl} />
+    <link rel="alternate" hreflang="zh-CN" href={zhUrl} />
+    <link rel="alternate" hreflang="x-default" href={enUrl} />
+  </Fragment>
   <div class="landing-page">
     <LandingBackground />
     <div class="landing-content">

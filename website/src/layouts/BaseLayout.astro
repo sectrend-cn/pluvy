@@ -3,6 +3,7 @@ import SiteFooter from '../components/SiteFooter.astro';
 import SiteHeader from '../components/SiteHeader.astro';
 import Typography from '../components/Typography.astro';
 import { basePath, headerContent, type Language } from '../i18n.ts';
+import { resolveSocialMeta, type OgArticleMeta, type OgType } from '../og/meta.ts';
 import '../styles/global.css';
 
 interface Props {
@@ -11,11 +12,39 @@ interface Props {
   landingHeader?: boolean;
   floatingHeader?: boolean;
   lang?: Language;
+  ogImage?: string;
+  ogImageAlt?: string;
+  ogType?: OgType;
+  article?: OgArticleMeta;
+  alternateLocales?: readonly string[];
 }
 
-const { title, description, landingHeader = false, floatingHeader = false, lang = 'en' } = Astro.props;
+const {
+  title,
+  description,
+  landingHeader = false,
+  floatingHeader = false,
+  lang = 'en',
+  ogImage,
+  ogImageAlt,
+  ogType = 'website',
+  article,
+  alternateLocales,
+} = Astro.props;
 const content = headerContent[lang];
 const canonical = Astro.site ? new URL(Astro.url.pathname, Astro.site) : Astro.url;
+const social = resolveSocialMeta({
+  title,
+  description,
+  imageKey: ogImage ?? (lang === 'zh-CN' ? 'home-zh' : 'home-en'),
+  imageAlt: ogImageAlt ?? title,
+  canonical,
+  site: Astro.site,
+  lang,
+  type: ogType,
+  article,
+  alternateLocales,
+});
 ---
 
 <!doctype html>
@@ -26,6 +55,34 @@ const canonical = Astro.site ? new URL(Astro.url.pathname, Astro.site) : Astro.u
     <meta name="description" content={description} />
     <meta name="theme-color" content="#f8faf8" />
     <link rel="canonical" href={canonical} />
+    <meta property="og:type" content={social.type} />
+    <meta property="og:site_name" content={social.siteName} />
+    <meta property="og:title" content={social.title} />
+    <meta property="og:description" content={social.description} />
+    <meta property="og:url" content={social.url} />
+    <meta property="og:locale" content={social.locale} />
+    {social.alternateLocales.map((locale) => (
+      <meta property="og:locale:alternate" content={locale} />
+    ))}
+    <meta property="og:image" content={social.imageUrl} />
+    <meta property="og:image:width" content={social.imageWidth} />
+    <meta property="og:image:height" content={social.imageHeight} />
+    <meta property="og:image:type" content={social.imageType} />
+    <meta property="og:image:alt" content={social.imageAlt} />
+    {social.article && (
+      <meta property="article:published_time" content={social.article.publishedTime.toISOString()} />
+    )}
+    {social.article?.modifiedTime && (
+      <meta property="article:modified_time" content={social.article.modifiedTime.toISOString()} />
+    )}
+    {social.article?.tags.map((tag) => (
+      <meta property="article:tag" content={tag} />
+    ))}
+    <meta name="twitter:card" content={social.twitterCard} />
+    <meta name="twitter:title" content={social.title} />
+    <meta name="twitter:description" content={social.description} />
+    <meta name="twitter:image" content={social.imageUrl} />
+    <meta name="twitter:image:alt" content={social.imageAlt} />
     <link rel="alternate" type="text/plain" href={`${basePath()}llms.txt`} title="Pluvy documentation index for LLMs and agents" />
     <link rel="icon" type="image/svg+xml" href={`${basePath()}favicon.svg`} />
     <title>{title}</title>

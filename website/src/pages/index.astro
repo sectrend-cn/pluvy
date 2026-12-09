@@ -4,9 +4,14 @@ import Hero from '../components/landing/Hero.astro';
 import Principles from '../components/landing/Principles.astro';
 import FinalCta from '../components/landing/FinalCta.astro';
 import LandingBackground from '../components/landing/LandingBackground.astro';
-import type { Language } from '../i18n.ts';
+import { basePath, type Language } from '../i18n.ts';
+import { resolveSiteOrigin } from '../og/meta.ts';
 
 const lang: Language = 'en';
+const origin = resolveSiteOrigin(Astro.site, Astro.url);
+const base = basePath();
+const enUrl = new URL(base, origin).href;
+const zhUrl = new URL(`${base}zh/`, origin).href;
 ---
 
 <BaseLayout
@@ -14,7 +19,15 @@ const lang: Language = 'en';
   description="Pluvy catches ineffective tests, erased type contracts, swallowed errors and architecture drift in agent-written code, checked against your committed policy. Python, Go, Java, JavaScript, TypeScript and Rust."
   landingHeader
   lang={lang}
+  ogImage="home-en"
+  ogImageAlt="Pluvy — Agent-written code, checked by Pluvy. Read-only policy gate blocking @ts-ignore, broad any, swallowed exceptions, and fake tests."
+  alternateLocales={['zh_CN']}
 >
+  <Fragment slot="head">
+    <link rel="alternate" hreflang="en" href={enUrl} />
+    <link rel="alternate" hreflang="zh-CN" href={zhUrl} />
+    <link rel="alternate" hreflang="x-default" href={enUrl} />
+  </Fragment>
   <div class="landing-page">
     <LandingBackground />
     <div class="landing-content">

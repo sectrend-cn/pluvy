@@ -4,9 +4,12 @@ import path from 'node:path';
 import { getCollection } from 'astro:content';
 import { basePath } from './i18n.ts';
 
+export type DocSection = 'Start' | 'Configure & Run' | 'Design & Reference';
+
 export interface DocPageSpec {
   readonly slug: string;
   readonly filename: string;
+  readonly section: DocSection;
   readonly summary: string;
 }
 
@@ -20,41 +23,49 @@ export const docPages: readonly DocPageSpec[] = [
   {
     slug: 'getting-started',
     filename: 'getting-started.md',
+    section: 'Start',
     summary: 'Install Pluvy, bootstrap .pluvy/pluvy.json, run --all / --base / --staged, triage findings, and connect coding agents.',
   },
   {
     slug: 'checker-configuration',
     filename: 'checker-configuration.md',
+    section: 'Configure & Run',
     summary: 'Policy schema, all 22 built-in checkers and 29 diagnostic IDs, per-language coverage, deletion gate, and source placement.',
   },
   {
     slug: 'serialization-boundaries',
     filename: 'serialization-boundaries.md',
+    section: 'Configure & Run',
     summary: 'Directional third_party_modules boundaries, cross-file usage resolution, built-in JSON serializers, and type.broad.encoding options.',
   },
   {
     slug: 'comment-suppressions',
     filename: 'comment-suppressions.md',
+    section: 'Configure & Run',
     summary: 'Syntax, human-approval requirements, and validation rules for next-line diagnostic exceptions across all supported languages.',
   },
   {
     slug: 'engineering-standards',
     filename: 'engineering-standards.md',
+    section: 'Design & Reference',
     summary: 'Shared engineering policy and the division between automated Pluvy checks and code-review obligations.',
   },
   {
     slug: 'plugin-architecture',
     filename: 'plugin-architecture.md',
+    section: 'Design & Reference',
     summary: 'Decoupled tree-sitter language adapters, rule bundles, compatibility behavior, and checker-owned registration.',
   },
   {
     slug: 'analysis-capabilities',
     filename: 'analysis-capabilities.md',
+    section: 'Design & Reference',
     summary: 'Shared alias and output flow, guarded projections, changed-scope filtering, the run-level deletion gate, and Rust name-resolution limits.',
   },
   {
     slug: 'go-consumed-fields',
     filename: 'go-consumed-fields.md',
+    section: 'Design & Reference',
     summary: 'How Go usage analysis recognizes implicit struct field reads in serialization, reflect.DeepEqual, and structural equality.',
   },
 ];
