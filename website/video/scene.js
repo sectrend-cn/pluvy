@@ -22,6 +22,16 @@ const FINDINGS = [
   ['func.py:98:5', 'type.signature', 'Declare concrete interface types: limit, start, return'],
 ];
 const COMMAND = 'pluvy --base HEAD';
+const params = new URLSearchParams(location.search);
+const AGENT_VARIANT = params.get('variant') === 'agent';
+const AGENT_NAME = AGENT_VARIANT ? 'the agent' : 'Codex';
+
+if (AGENT_VARIANT) {
+  for (const element of document.querySelectorAll('[data-agent-text]')) {
+    if (element.dataset.scramble) element.dataset.scramble = element.dataset.agentText;
+    else element.textContent = element.dataset.agentText;
+  }
+}
 
 const escapeHtml = (text) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;');
 
@@ -59,9 +69,9 @@ function renderWipe(t) {
 }
 
 function renderTitle(t, root) {
-  const [kicker, codex, pluvy, ...stats] = root.querySelectorAll('[data-scramble]');
+  const [kicker, agent, pluvy, ...stats] = root.querySelectorAll('[data-scramble]');
   scramble(kicker, t, 0.3, 0.9);
-  scramble(codex, t, 0.6, 1.0);
+  scramble(agent, t, 0.6, 1.0);
   scramble(pluvy, t, 1.0, 1.0);
   stats.forEach((element, index) => scramble(element, t, 1.8 + index * 0.25, 0.7));
   root.querySelectorAll('.stats i').forEach((dot, index) => { dot.style.opacity = progress(t, 2.0 + index * 0.25, 0.3); });
@@ -82,7 +92,7 @@ function terminalLines(t, start) {
   });
   if (t >= start + 2.4) lines.push('<span class="muted">Architecture base: 1 files; 7 findings.</span>');
   if (t >= start + 2.8) lines.push('<span class="fail">✗ exit 1</span>');
-  if (t >= start + 3.6) lines.push('<span class="note">↳ findings sent back to Codex · round 1</span>');
+  if (t >= start + 3.6) lines.push(`<span class="note">↳ findings sent back to ${AGENT_NAME} · round 1</span>`);
   if (t >= start + 4.6) lines.push('', prompt(typed(COMMAND, t, start + 4.6)));
   if (t >= start + 5.6) lines.push('<span class="muted">Architecture base: 1 files; 0 findings.</span>');
   if (t >= start + 6.0) lines.push('<span class="pass">✓ exit 0</span>');
@@ -184,7 +194,6 @@ window.renderAt = (seconds) => {
 window.sceneDuration = DURATION;
 window.posterTime = 23.4;
 
-const params = new URLSearchParams(location.search);
 window.renderAt(params.has('t') ? Number(params.get('t')) : 0);
 if (!params.has('t') && !navigator.webdriver) {
   const origin = performance.now();

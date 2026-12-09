@@ -1,5 +1,5 @@
 ---
-import { landingContent, type Language } from '../../i18n.ts';
+import { basePath, landingContent, type Language } from '../../i18n.ts';
 import TextSegments from '../TextSegments.astro';
 
 interface Props {
@@ -8,6 +8,8 @@ interface Props {
 
 const { lang = 'en' } = Astro.props;
 const content = landingContent[lang].principles;
+const base = basePath();
+const media = `${base}media/agent-with-and-without-pluvy`;
 ---
 
 <section class="principles landing-shell" aria-labelledby="principles-title" data-reveal>
@@ -23,7 +25,51 @@ const content = landingContent[lang].principles;
       </li>
     ))}
   </ol>
+  <figure class="principles__proof legible">
+    <video
+      controls
+      muted
+      loop
+      playsinline
+      preload="none"
+      poster={`${media}-poster.png`}
+      aria-label={content.videoLabel}
+      data-proof-video
+    >
+      <source src={`${media}.mp4`} type="video/mp4" />
+    </video>
+    <figcaption>
+      <span><TextSegments text={content.proof} lang={lang} /></span>
+      <a href={`${base}blog/codex-with-and-without-pluvy/`}>{content.readMore} <span aria-hidden="true">→</span></a>
+    </figcaption>
+  </figure>
 </section>
+
+<script>
+  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+  for (const video of document.querySelectorAll<HTMLVideoElement>('[data-proof-video]')) {
+    let pausedByVisitor = false;
+    video.addEventListener('pause', () => {
+      if (video.dataset.autoPaused !== 'true') pausedByVisitor = true;
+      delete video.dataset.autoPaused;
+    });
+    video.addEventListener('play', () => {
+      pausedByVisitor = false;
+    });
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        if (entry.isIntersecting) {
+          if (!reducedMotion.matches && !pausedByVisitor && video.paused) void video.play().catch(() => undefined);
+        } else if (!video.paused) {
+          video.dataset.autoPaused = 'true';
+          video.pause();
+        }
+      },
+      { threshold: 0.35 },
+    );
+    observer.observe(video);
+  }
+</script>
 
 <style>
   .principles {
@@ -40,6 +86,45 @@ const content = landingContent[lang].principles;
 
   h2 {
     margin-top: -0.06em;
+  }
+
+  .principles__proof {
+    grid-column: 1 / -1;
+    margin: clamp(1rem, 2vw, 2rem) 0 0;
+  }
+
+  .principles__proof video {
+    display: block;
+    width: 100%;
+    height: auto;
+    aspect-ratio: 16 / 9;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: #080a08;
+    box-shadow: 0 30px 80px -40px rgba(8, 10, 8, 0.55);
+  }
+
+  .principles__proof figcaption {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0.75rem 2rem;
+    margin-top: 1.1rem;
+    color: var(--muted);
+    font-size: 0.94rem;
+  }
+
+  .principles__proof a {
+    color: var(--ink);
+    font-weight: 600;
+    text-decoration: underline;
+    text-underline-offset: 0.25em;
+    white-space: nowrap;
+  }
+
+  .principles__proof a:hover {
+    color: var(--accent);
   }
 
   .principles__list {
