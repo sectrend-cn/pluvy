@@ -1,15 +1,15 @@
 ---
 title: Codex With and Without Pluvy
-description: We gave Codex the same 40 coding tasks under three setups. With Pluvy feedback, 0 final solutions failed the policy; without it, 25 did. Test pass rate held at 38 of 40, and a matched generic review round still left 23 failing.
+description: On 40 coding tasks, Codex passed 38 test suites, yet 25 solutions failed Pluvy's policy. Asking it to "review your change" still left 23 failing. Feeding back Pluvy's findings cut failures to 0 in one round, with 0 passing tests lost.
 pubDate: 2026-12-09
 authors: [Pluvy team]
 tags: [evaluation, agents, benchmark]
 draft: false
 ---
 
-A gate is only worth running if it changes what lands. So we measured it: one coding agent, the same tasks, run with and without Pluvy in the loop.
+Green tests are a low bar. Across 40 algorithm tasks, Codex got 38 test suites to pass, yet 25 of the 40 solutions (62.5%) still failed Pluvy's defaults with deeply nested loops, over-complex functions, missing type signatures or unused parameters.
 
-Codex solved 40 algorithm tasks in three independent runs each. When Pluvy's findings went back to the agent, none of the 40 final solutions failed the policy. Without Pluvy, 25 did. Every arm solved the same 38 tasks correctly. A third arm that got the same extra round as a generic "review your change" prompt still left 23 of the 40 failing.
+A gate is only worth running if it changes what lands, and beats telling the agent to try harder. Across 120 independent Codex runs on those 40 tasks, a generic "review your change" round still left 23 of 40 failing, including 18 of the 21 tasks that received the extra round. Feeding back line-level findings from `pluvy --base HEAD` cut policy failures to 0 of 40 in one round, kept all 38 passing test suites green and added zero suppressions.
 
 <figure class="ab-chart">
 <svg viewBox="0 0 720 205" role="img" aria-labelledby="ab-violations-title">
