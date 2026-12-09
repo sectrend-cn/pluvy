@@ -139,3 +139,20 @@ Most of the extra cost comes from taking a second turn at all: arm C, which gets
 **Gaps in coverage.** Before the run we tested typical cheating edits against this policy. Pluvy blocked deleting all assertions and swallowing failures with `except Exception`. It did not block editing a single assertion, removing one assertion from a surviving test (by default, `test.deletion` triggers only when more than three assertions are removed, unless a test function itself is deleted), or hard-coding an expected answer in `func.py`.
 
 **Scope.** One model at one reasoning setting on single-function algorithm tasks. This experiment does not show how Pluvy behaves on a multi-file repository or with a different agent; treat it as one controlled data point.
+
+## Put a gate in the loop
+
+Within that scope, the takeaway is clear: asking a coding agent to "review your change" is not a gate. On these 40 tasks, a generic second pass spent almost as many tokens and minutes as Pluvy feedback and still left 23 solutions failing the policy.
+
+Giving the agent concrete, line-level findings from `pluvy --base HEAD` changed the outcome: 0 of 40 final solutions failed the policy, every triggered task cleared in one round, and the original test pass rate stayed at 38 of 40. The agent did not suppress the findings; it fixed the code and kept the behavior intact.
+
+If you review agent-authored diffs and keep catching deep nesting, overly complex functions, missing signatures or unused parameters by hand, put Pluvy in the agent loop before the diff reaches you. Because `pluvy --base` scopes findings to the definitions and statements a change touches, you can enforce the policy on new agent work immediately without clearing legacy debt first:
+
+```sh
+uv tool install pluvy
+mkdir -p .pluvy
+echo '{"version": 2, "include": ["src/*", "tests/*"], "checkers": {}}' > .pluvy/pluvy.json
+pluvy --base HEAD   # uncommitted edits, or pluvy --base main on a branch
+```
+
+Feed the report back to your agent whenever `pluvy` exits 1, or wire it into every task with the [getting started guide](../../docs/getting-started/) and [agent integration](../../docs/getting-started/#agent-integration) instructions.
