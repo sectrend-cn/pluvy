@@ -6,8 +6,8 @@ from functools import lru_cache
 from pluvy.analysis.analyzer import TypedAnalyzer
 from pluvy.analysis.contracts import RuleBundle
 from pluvy.analysis.scopes import ScopeSyntax
-from pluvy.architecture.design import ObjectDesignRule
-from pluvy.architecture.design_contracts import DesignSyntax
+from pluvy.architecture.design import ObjectDesignRule, UnderscoreVisibility
+from pluvy.architecture.design_contracts import DesignSyntax, PublicFunctionSyntax
 from pluvy.architecture.imports import (
     ImportExtractor,
     ImportResolver,
@@ -23,7 +23,7 @@ from pluvy.languages.go import GoLanguage
 from pluvy.languages.go.encoding import GoEncodingSyntax
 from pluvy.languages.go.projection import GoProjection
 from pluvy.languages.go.rules import GoTypeRule
-from pluvy.languages.go.syntax import GoImports, GoMetrics
+from pluvy.languages.go.syntax import GoDesignVisibility, GoImports, GoMetrics
 from pluvy.languages.go.test_syntax import GoTestSyntax
 from pluvy.languages.java import JavaLanguage
 from pluvy.languages.java.encoding import JavaEncodingSyntax
@@ -129,6 +129,7 @@ class _Capabilities:
     projection: ProjectionSyntax
     testing: TestSyntax
     scopes: ScopeSyntax | None = None
+    visibility: PublicFunctionSyntax = UnderscoreVisibility()
 
 
 @lru_cache(maxsize=1)
@@ -191,7 +192,7 @@ def _compose(
         BoundaryRule(),
         MetricRule(syntax.metrics),
         ArchitectureRule(syntax.imports, syntax.resolver),
-        ObjectDesignRule(syntax.design),
+        ObjectDesignRule(syntax.design, visibility=syntax.visibility),
         GuardedProjectionRule(syntax.projection),
         TestIntegrityRule(syntax.testing),
     )
@@ -245,6 +246,7 @@ def _go_analyzer(plugin: LanguagePlugin) -> TypedAnalyzer:
         GrammarDesignSyntax(),
         GoProjection(),
         GoTestSyntax(),
+        visibility=GoDesignVisibility(),
     )
     directives = comments.DirectiveSyntax(frozenset({"comment"}), "//")
     return _compose(

@@ -244,7 +244,8 @@ def test_another_registered_diagnostic_can_be_selected() -> None:
         (
             Language.PYTHON,
             "test.py",
-            "from typing import Any\n# pluvy: ignore-next-line type.broad -- Reason.\nx: Any = 1\n",
+            "from typing import Any\n# pluvy: ignore-next-line type.broad -- Reason.\n"
+            "x: Any = Any\n",
             [("type.annotation", 3)],
         ),
         (

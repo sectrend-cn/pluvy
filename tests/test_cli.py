@@ -685,7 +685,7 @@ _PYTHON_SUPPRESSION = _SuppressionSource(
     "test.py",
     "from typing import Any\n",
     "# pluvy: ignore-next-line type.annotation -- Serialized fixture.\n",
-    "x: Any = 1\n",
+    "x: Any = Any\n",
 )
 _GO_SUPPRESSION = _SuppressionSource(
     "test.go",
@@ -713,6 +713,7 @@ def test_python_changed_suppression_matrix(
     mode: str,
     operation: str,
 ) -> None:
+    """Keep a broad marker outside the annotation so the directive scope stays visible."""
     fixture = _PYTHON_SUPPRESSION
     _write_suppression_source(repository, fixture, "" if operation == "add" else fixture.directive)
     assert _git(repository, "add", fixture.filename) == ""

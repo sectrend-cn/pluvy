@@ -31,7 +31,7 @@ from pluvy.source import Language, Source
         ("size.parameters", "def run(a: int, b: int) -> int:\n    return a + b", ',"parameters":1'),
         ("type.annotation", "def run(value: object) -> None:\n    pass", ""),
         ("type.signature", "def run(value):\n    return value", ""),
-        ("type.broad", "from typing import Any\nvalue: Any", ""),
+        ("type.broad", "from typing import Any\nPayload = Any", ""),
         ("type.broad", "import json\nvalue = json.dumps({'count': 1})", ""),
         ("type.assertion", "from typing import cast\nvalue = cast(int, raw)", ""),
         ("type.suppression", "# type: ignore\nvalue: int = 1", ""),
