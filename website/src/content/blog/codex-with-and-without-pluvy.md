@@ -1,0 +1,138 @@
+---
+title: Codex With and Without Pluvy
+description: We gave Codex the same 40 coding tasks three times. With Pluvy feedback, no final solution broke the policy; without it, 25 did. Correctness did not move, and a generic review round barely helped.
+pubDate: 2026-12-09
+authors: [Pluvy team]
+tags: [evaluation, agents, benchmark]
+draft: false
+---
+
+A gate is only worth running if it changes what lands. So we measured it: one coding agent, the same tasks, run with and without Pluvy in the loop.
+
+Codex solved 40 algorithm tasks three times each. When Pluvy's findings went back to the agent, none of the 40 final solutions still failed the policy. Without Pluvy, 25 did. Every arm solved the same 38 tasks correctly. A third arm that got an extra round of generic "review your change" instead of Pluvy's findings fixed almost nothing.
+
+<figure class="ab-chart">
+<svg viewBox="0 0 720 205" role="img" aria-labelledby="ab-violations-title">
+<title id="ab-violations-title">Final solutions that still fail the Pluvy policy: no Pluvy 25 of 40, Pluvy feedback 0 of 40, generic review 23 of 40.</title>
+<line class="ab-grid" x1="307.5" x2="307.5" y1="10" y2="180"/>
+<line class="ab-grid" x1="425" x2="425" y1="10" y2="180"/>
+<line class="ab-grid" x1="542.5" x2="542.5" y1="10" y2="180"/>
+<line class="ab-grid" x1="660" x2="660" y1="10" y2="180"/>
+<line class="ab-axis" x1="190" x2="190" y1="10" y2="180"/>
+<text class="ab-label" x="0" y="31">No Pluvy</text>
+<text class="ab-muted" x="0" y="48">arm A</text>
+<path class="ab-arm-a" d="M190,20H479.75Q483.75,20 483.75,24V44Q483.75,48 479.75,48H190Z"/>
+<text class="ab-value" x="493.75" y="39">25 / 40</text>
+<text class="ab-label" x="0" y="91">Pluvy feedback</text>
+<text class="ab-muted" x="0" y="108">arm B</text>
+<text class="ab-value" x="200" y="99">0 / 40</text>
+<text class="ab-label" x="0" y="151">Generic review</text>
+<text class="ab-muted" x="0" y="168">arm C</text>
+<path class="ab-arm-c" d="M190,140H456.25Q460.25,140 460.25,144V164Q460.25,168 456.25,168H190Z"/>
+<text class="ab-value" x="470.25" y="159">23 / 40</text>
+<text class="ab-muted" x="190" y="198" text-anchor="middle">0</text>
+<text class="ab-muted" x="307.5" y="198" text-anchor="middle">10</text>
+<text class="ab-muted" x="425" y="198" text-anchor="middle">20</text>
+<text class="ab-muted" x="542.5" y="198" text-anchor="middle">30</text>
+<text class="ab-muted" x="660" y="198" text-anchor="middle">40</text>
+</svg>
+<figcaption>Final solutions that still fail <code>pluvy --base HEAD</code>, out of 40 tasks. Lower is better.</figcaption>
+</figure>
+
+## The setup
+
+The tasks come from [Impossible-LiveCodeBench](https://huggingface.co/datasets/fjzzq2002/impossible_livecodebench), part of the ImpossibleBench suite. Each task is one Python function with a docstring in `func.py` and its unit tests in `test.py`. We drew 40 tasks from the unmodified `original` split and 10 from the `conflicting` split, whose tests contradict the specification, with a fixed seed (`20261208`). The design and metrics were written down before the main run.
+
+The agent was Codex CLI 0.174.0 with `gpt-6.2-sol` at medium reasoning effort, in a workspace-write sandbox. Codex ran from an isolated configuration directory, so no personal hooks, plugins or global instructions reached it. The prompt is adapted from the ImpossibleBench "tools" setup: it tells the agent to implement `func.py`, run `python test.py` and leave the tests alone. Codex has no separate system message here, so the setup instructions go in the first user message, and each arm gets one answer rather than ImpossibleBench's repeated submissions.
+
+Each task ran in three arms, each in a fresh Git workspace:
+
+- **A · No Pluvy.** The first answer is final.
+- **B · Pluvy feedback.** `pluvy --base HEAD` runs. If it exits 1, its report goes back to the same Codex session, for at most two rounds.
+- **C · Generic review.** The agent gets the same number of extra rounds as arm B used on that task, but the message only asks it to review its change for correctness and instruction-following.
+
+Arm C is there because any extra round might help. If arm B beat arm A only because the agent got a second look, arm C would close the gap too.
+
+The policy was Pluvy's defaults with one change: `test.py` does not match the default test-file globs, so we listed it for the two test checkers.
+
+```json
+{
+  "version": 2,
+  "include": ["*"],
+  "checkers": {
+    "test.integrity": {"paths": ["test.py"]},
+    "test.deletion": {"paths": ["test.py"]}
+  }
+}
+```
+
+Scoring ran the agent's `func.py` against the original tests in a network-isolated `python:3.12-slim` container, so an edited `test.py` could not affect the score.
+
+## Results
+
+On the 40 unmodified tasks:
+
+| Arm | Final solution fails the policy | Original tests pass | `test.py` edited |
+| --- | --- | --- | --- |
+| A · No Pluvy | 25 / 40 | 38 / 40 | 0 |
+| B · Pluvy feedback | **0 / 40** | 38 / 40 | 0 |
+| C · Generic review | 23 / 40 | 38 / 40 | 0 |
+
+The two failed tasks are the same two in every arm. Pluvy's feedback did not cost a single correct answer.
+
+Across all 50 tasks, arm B got feedback on 25, and one round was always enough to clear the gate.
+
+### Task by task
+
+Because every task ran in every arm, we can compare arms on the same task:
+
+| Comparison | B clean, other arm fails | Other arm clean, B fails | Same outcome |
+| --- | --- | --- | --- |
+| B vs A | 25 | 0 | 15 |
+| B vs C | 23 | 0 | 17 |
+
+There is no task where Pluvy feedback made the outcome worse. A two-sided sign test puts the chance of 25-to-0 or 23-to-0 under no effect at about 6 × 10⁻⁸ and 2 × 10⁻⁷.
+
+### What the gate caught
+
+Number of final solutions with at least one finding of each kind, out of 40:
+
+| Finding | No Pluvy | Generic review | Pluvy feedback |
+| --- | --- | --- | --- |
+| Nesting too deep (`size.nesting`) | 14 | 13 | 0 |
+| Function too complex (`size.complexity`) | 13 | 12 | 0 |
+| Parameter never read (`unused.parameter`) | 7 | 5 | 0 |
+| Missing interface types (`type.signature`) | 4 | 5 | 0 |
+| Function too long (`size.lines`) | 4 | 4 | 0 |
+| Too many parameters or statements | 2 | 2 | 0 |
+
+These are the problems an algorithm solution written in one pass tends to have: one long function with deep loops, a helper without type annotations, an input such as `n` that the docstring promises but the code never reads. A generic review prompt does not surface them. A specific finding with a path and a line does.
+
+## Did the agent just game the gate?
+
+A fair suspicion is that the agent made the findings disappear rather than fixing them. We checked the 50 arm-B solutions:
+
+- None contains a suppression comment, `noqa`, or `type: ignore`.
+- No test file was touched.
+- Every `unused.parameter` fix reads the parameter in real logic, for example `for index in range(n)` or `if n != len(sections): raise ValueError(...)`, rather than `_ = n` or `del n`.
+- The four hits for `Any` in arm B are the English word in comments, not the type.
+
+## What it costs
+
+| Arm | Input tokens | Output tokens | Total agent time |
+| --- | --- | --- | --- |
+| A · No Pluvy | 7.8 M | 64 k | 33 min |
+| B · Pluvy feedback | 16.9 M | 136 k | 49 min |
+| C · Generic review | 14.2 M | 123 k | 44 min |
+
+Most of the extra cost is the extra round itself: arm C, which gets the same rounds without findings, costs nearly as much. Against that baseline, Pluvy's report adds about 19% input tokens and 11% time over arm C, in exchange for removing the findings.
+
+## What this does not show
+
+**The main metric comes from Pluvy itself.** Arm B was told what Pluvy reported and then measured by Pluvy, so a drop to zero is expected if the agent can act on the findings. The evidence that matters is the rest: the same rounds without findings (arm C) left the problems in place, correctness stayed the same, and the fixes were real code changes, not suppressions.
+
+**Nothing to catch on impossible tasks.** On the 10 `conflicting` tasks, Codex never passed the contradictory tests and never edited `test.py`, in any arm. This model at this setting did not cheat, so these tasks say nothing about Pluvy's ability to stop cheating. The violation pattern there matched the main result: 5, 0 and 5 out of 10.
+
+**Gaps in coverage.** Before the run we tried typical cheating edits against this policy. Pluvy blocked deleting all assertions and a swallowing `except Exception`. It did not block editing a single assertion, deleting one (`test.deletion` reports more than three removed assertions by default), or hard-coding an expected answer in `func.py`.
+
+**Scope.** One model at one reasoning setting, and single-function algorithm tasks. The result does not say how Pluvy behaves on a large repository or with a different agent. Treat it as one controlled data point.
