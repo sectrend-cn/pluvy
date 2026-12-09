@@ -7,6 +7,13 @@ tags: [evaluation, agents, benchmark]
 draft: false
 ---
 
+<figure class="ab-video">
+<video controls autoplay muted loop playsinline preload="metadata" poster="../../media/codex-with-and-without-pluvy-poster.png" aria-label="30-second summary: final solutions failing the Pluvy policy were 25 of 40 without Pluvy, 0 with Pluvy feedback and 23 with a generic review, while 38 of 40 passed the original tests in every arm.">
+<source src="../../media/codex-with-and-without-pluvy.mp4" type="video/mp4">
+</video>
+<figcaption>The experiment in 30 seconds. The numbers and the code fix come from the runs described below.</figcaption>
+</figure>
+
 Green tests are a low bar. Across 40 algorithm tasks, Codex got 38 test suites to pass, yet 25 of the 40 solutions (62.5%) still failed Pluvy's defaults with deeply nested loops, over-complex functions, missing type signatures or unused parameters.
 
 A gate is only worth running if it changes what lands, and beats telling the agent to try harder. Across 120 independent Codex runs on those 40 tasks, a generic "review your change" round still left 23 of 40 failing, including 18 of the 21 tasks that received the extra round. Feeding back line-level findings from `pluvy --base HEAD` cut policy failures to 0 of 40 in one round, kept all 38 passing test suites green and added zero suppressions.
