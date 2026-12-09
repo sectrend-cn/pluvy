@@ -15,6 +15,7 @@ const publishedDocs = new Set([
   'comment-suppressions.md',
   'engineering-standards.md',
   'plugin-architecture.md',
+  'analysis-capabilities.md',
   'go-consumed-fields.md',
 ]);
 

@@ -93,6 +93,7 @@ export default defineConfig({
           items: [
             { label: 'Engineering standards', slug: 'docs/engineering-standards' },
             { label: 'Plugin architecture', slug: 'docs/plugin-architecture' },
+            { label: 'Shared analysis', slug: 'docs/analysis-capabilities' },
             { label: 'Go field consumption', slug: 'docs/go-consumed-fields' },
           ],
         },

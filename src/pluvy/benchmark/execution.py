@@ -1,6 +1,5 @@
 """Execute each benchmark case through the real Pluvy CLI in a subprocess."""
 
-import os
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -9,11 +8,14 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from pluvy.benchmark.corpus import BenchmarkCase
+from pluvy.benchmark.workspace import WorkspaceError, change_repository, git_environment
 from pluvy.diagnostics import Report
 
 DEFAULT_TIMEOUT_SECONDS = 120.0
 SYNTAX_WARNING_MARKER = "syntax warning:"
 ISOLATED_INTERPRETER_FLAG = "-P"
+FULL_AUDIT = ("--all",)
+CHANGE_AUDIT = ("--base", "HEAD")
 _MAX_DETAIL = 2000
 
 
@@ -50,8 +52,10 @@ class CaseFailure:
 CaseOutcome = CaseRun | CaseFailure
 
 
-def pluvy_command(case_root: Path, interpreter: str = sys.executable) -> tuple[str, ...]:
-    """Build the real isolated full-audit JSON command for one absolute case root."""
+def pluvy_command(
+    case_root: Path, interpreter: str = sys.executable, audit: tuple[str, ...] = FULL_AUDIT
+) -> tuple[str, ...]:
+    """Build the real isolated JSON command for one absolute case root and audit mode."""
     return (
         interpreter,
         ISOLATED_INTERPRETER_FLAG,
@@ -59,7 +63,7 @@ def pluvy_command(case_root: Path, interpreter: str = sys.executable) -> tuple[s
         "pluvy",
         "--root",
         str(case_root.resolve()),
-        "--all",
+        *audit,
         "--format",
         "json",
     )
@@ -121,11 +125,18 @@ def execute_case(
     timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
     interpreter: str = sys.executable,
 ) -> CaseOutcome:
-    """Run one case outside its root and convert any execution failure into an outcome."""
-    command = pluvy_command(case.root, interpreter)
+    """Run one case outside its root and convert any execution failure into an outcome.
+
+    A change case first replays its baseline commit in a temporary repository and
+    then runs the changed audit against ``HEAD`` there.
+    """
     try:
-        return CaseRun(case, review_process(run_process(command, timeout_seconds)))
-    except ExecutionError as error:
+        if case.baseline is None:
+            return CaseRun(case, _audit(case.root, FULL_AUDIT, timeout_seconds, interpreter))
+        with change_repository(case.baseline, case.root, timeout_seconds) as repository:
+            report = _audit(repository, CHANGE_AUDIT, timeout_seconds, interpreter)
+        return CaseRun(case, report)
+    except (ExecutionError, WorkspaceError) as error:
         return CaseFailure(case, str(error))
     except OSError as error:
         return CaseFailure(case, f"could not start pluvy: {error}")
@@ -140,9 +151,14 @@ def execute_corpus(
     return tuple(execute_case(case, timeout_seconds, interpreter) for case in cases)
 
 
+def _audit(root: Path, audit: tuple[str, ...], timeout_seconds: float, interpreter: str) -> Report:
+    command = pluvy_command(root, interpreter, audit)
+    return review_process(run_process(command, timeout_seconds))
+
+
 def _cli_environment() -> dict[str, str]:
-    """Copy the caller environment and force UTF-8 streams for the audited interpreter."""
-    return {**os.environ, "PYTHONIOENCODING": "utf-8"}
+    """Copy the Git-isolated caller environment and force UTF-8 streams for the CLI."""
+    return {**git_environment(), "PYTHONIOENCODING": "utf-8"}
 
 
 def _report(outcome: ProcessOutcome) -> Report:

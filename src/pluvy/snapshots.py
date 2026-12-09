@@ -209,8 +209,7 @@ def deleted_sources(
         if language is None:
             raise GateError(f"Selected source has no registered language: {path}")
         content = git(selection.root, ("show", f"{revision}:{path}"))
-        content.decode("utf-8")
-        result.append(Source(path, content, language))
+        result.append(Source(path, analyzers.to_utf8(language, path, content), language))
     return tuple(result)
 
 
@@ -254,8 +253,7 @@ def baseline_sources(
         if language is None or path not in present:
             continue
         content = git(selection.root, ("show", f"{revision}:{path}"))
-        content.decode("utf-8")
-        result.append(Source(path, content, language))
+        result.append(Source(path, analyzers.to_utf8(language, path, content), language))
     return tuple(result)
 
 
@@ -304,11 +302,10 @@ def _read_sources(
             if selection.mode == "staged"
             else read_disk(selection.root, path)
         )
-        content.decode("utf-8")
         language = analyzers.language_for(path)
         if language is None:
             raise GateError(f"Selected source has no registered language: {path}")
-        result.append(Source(path, content, language))
+        result.append(Source(path, analyzers.to_utf8(language, path, content), language))
     return tuple(result)
 
 

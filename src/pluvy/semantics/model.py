@@ -42,10 +42,22 @@ class Symbol:
     class_scope: "Scope | None" = None
     target: "Symbol | None" = None
     binds_value: bool = True
+    _read_ids: set[int] = field(default_factory=set, init=False, repr=False, compare=False)
 
     def type_evidence(self) -> Node | None:
         """Return the annotation the index derives this declaration's type from."""
         return self.result_type if self.kind == "function" else self.annotation
+
+    def record_read(self, node: Node) -> None:
+        """Keep each observed read once, in first-seen order, across repeated resolution.
+
+        Project preparation resolves every snapshot more than once, so the same read
+        node arrives again; node identities answer the repeat in constant time.
+        """
+        if node.id in self._read_ids:
+            return
+        self._read_ids.add(node.id)
+        self.reads.append(node)
 
 
 @dataclass

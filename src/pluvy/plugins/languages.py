@@ -57,3 +57,13 @@ class LanguageRegistry:
     def language_for(self, path: str) -> Language | None:
         """Resolve source suffixes through explicit language registrations."""
         return self._suffixes.get(PurePosixPath(path).suffix)
+
+    def to_utf8(self, language: Language, path: str, content: bytes) -> bytes:
+        """Read one source's bytes with its language's encoding and fail closed otherwise."""
+        definition = self._definitions.get(language)
+        if definition is None:
+            raise AnalysisError(f"No registered language {language} for source: {path}")
+        try:
+            return definition.encoding.to_utf8(content)
+        except ValueError as error:
+            raise AnalysisError(f"Cannot read source text of {path}: {error}") from error
