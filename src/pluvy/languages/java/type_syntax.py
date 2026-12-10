@@ -79,7 +79,7 @@ class JavaTypeChecks:
         symbol = self.context.require_index().resolve(node)
         if symbol is not None and symbol.kind != "import":
             return ""
-        if self._type_parameter(node, name, source):
+        if self.type_parameter(node, name, source):
             return ""
         for entry in JavaSemanticSyntax().imports(self.context):
             if entry.name == name:
@@ -88,7 +88,8 @@ class JavaTypeChecks:
             return f"java.lang.{name}"
         return ""
 
-    def _type_parameter(self, node: Node, name: str, source: Source) -> bool:
+    @staticmethod
+    def type_parameter(node: Node, name: str, source: Source) -> bool:
         current = node.parent
         while current is not None:
             parameters = field(current, "type_parameters")

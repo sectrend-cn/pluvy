@@ -25,6 +25,9 @@ class QualifiedNames:
         self.imports = {entry.node.id: entry for entry in index.syntax.imports(index.context)}
 
     def qualified(self, node: Node, seen: frozenset[int] = frozenset()) -> str:
+        owner = self.index.owner_index(node)
+        if owner is not self.index:
+            return QualifiedNames(owner, self.syntax).qualified(node, seen)
         if node.id in seen:
             return ""
         seen = seen | {node.id}
@@ -36,11 +39,21 @@ class QualifiedNames:
         return self._binding(node, seen)
 
     def _member(self, node: Node, seen: frozenset[int]) -> str:
-        receiver, member = self.index.syntax.member_parts(node)
-        if receiver is None or member is None:
-            return ""
-        prefix = self.qualified(receiver, seen)
-        return f"{prefix}.{self.index.text(member)}" if prefix else ""
+        suffix: list[str] = []
+        visited = set(seen)
+        while True:
+            receiver, member = self.index.syntax.member_parts(node)
+            if receiver is None or member is None or receiver.id in visited:
+                return ""
+            suffix.append(self.index.text(member))
+            if not self.index.syntax.member_expression(receiver) or self.syntax.transparent(
+                receiver
+            ):
+                break
+            visited.add(receiver.id)
+            node = receiver
+        prefix = self.qualified(receiver, frozenset(visited))
+        return ".".join((prefix, *reversed(suffix))) if prefix else ""
 
     def _binding(self, node: Node, seen: frozenset[int]) -> str:
         symbol = self.index.resolve(node)
