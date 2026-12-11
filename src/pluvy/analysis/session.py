@@ -4,6 +4,7 @@ from dataclasses import dataclass
 
 from pluvy.analysis.context import TreeContext
 from pluvy.analysis.contracts import ContextParser
+from pluvy.analysis.timings import PREPARE_STAGE, PROJECT_SCOPE, RunTimings, measure
 from pluvy.diagnostics import AnalysisError, SyntaxFailure
 from pluvy.policy.models import Policy
 from pluvy.semantics.boundaries import BoundaryEvidence
@@ -22,10 +23,11 @@ class SemanticBinding:
 
 
 class AnalysisSession:
-    """Scope parse caches and mutable evidence to one immutable policy execution."""
+    """Scope parse caches, mutable evidence and timing to one policy execution."""
 
-    def __init__(self, policy: Policy) -> None:
+    def __init__(self, policy: Policy, timings: RunTimings | None = None) -> None:
         self.policy = policy
+        self.timings = timings
         self._contexts: dict[tuple[Source, int], TreeContext] = {}
         self._project: ProjectUsage | None = None
         self._rejected: dict[tuple[Source, int], SyntaxFailure] = {}
@@ -58,7 +60,8 @@ class AnalysisSession:
     ) -> None:
         """Resolve the complete snapshot set before exposing evidence to any rule."""
         try:
-            self._prepare(sources, bindings)
+            with measure(self.timings, PREPARE_STAGE, PROJECT_SCOPE):
+                self._prepare(sources, bindings)
         except AnalysisError:
             raise
         except Exception as error:

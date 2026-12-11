@@ -6,12 +6,20 @@ from tree_sitter import Node
 
 from pluvy.analysis.context import TreeContext
 from pluvy.analysis.requirements import RuleRequirements
-from pluvy.architecture.design_contracts import DesignSyntax
+from pluvy.architecture.design_contracts import DesignSyntax, PublicFunctionSyntax
 from pluvy.architecture.options import DISPATCH, OBJECT_MODEL, DispatchSelector
 from pluvy.diagnostics import Finding
 from pluvy.parsing.treesitter import spelling, walk
 from pluvy.policy.paths import matches
 from pluvy.source import Source
+
+
+@dataclass(frozen=True)
+class UnderscoreVisibility:
+    """Treat a module function as public unless its name starts with an underscore."""
+
+    def public_function(self, name: Node, source: Source) -> bool:
+        return not spelling(name, source).startswith("_")
 
 
 @dataclass(frozen=True)
@@ -23,18 +31,16 @@ class ObjectDesignRule:
     api_version: int = 2
     requirements: RuleRequirements = RuleRequirements()
     rule_ids: tuple[str, ...] = (DISPATCH.name, OBJECT_MODEL.name)
+    visibility: PublicFunctionSyntax = UnderscoreVisibility()
 
     def check(self, context: TreeContext) -> tuple[Finding, ...]:
         findings: list[Finding] = []
         checkers = context.policy.checkers
         dispatch = checkers.architecture_dispatch
-        if dispatch.enabled:
-            findings.extend(self._dispatch(context, dispatch.selectors))
+        findings.extend(self._dispatch(context, dispatch.selectors))
         object_model = checkers.architecture_object_model
-        if (
-            object_model.enabled
-            and matches(context.source.path, object_model.paths)
-            and not matches(context.source.path, object_model.exclude)
+        if matches(context.source.path, object_model.paths) and not matches(
+            context.source.path, object_model.exclude
         ):
             findings.extend(self._procedural(context))
         return tuple(findings)
@@ -59,7 +65,7 @@ class ObjectDesignRule:
         findings: list[Finding] = []
         for function in self.syntax.module_functions(context.root):
             name = self.syntax.function_name(function)
-            if name is not None and not spelling(name, context.source).startswith("_"):
+            if name is not None and self.visibility.public_function(name, context.source):
                 findings.append(
                     self._finding(
                         context.source,

@@ -17,6 +17,7 @@ from pluvy.plugins.builtins import (
     builtin_registry,
 )
 from pluvy.policy.models import Policy
+from pluvy.policy.selection import CheckerSelection
 from pluvy.semantics.testing.contracts import TestBinding as _TestBinding
 from pluvy.semantics.testing.gate import TestDeletionGate as _TestDeletionGate
 from pluvy.snapshots import (
@@ -404,7 +405,7 @@ def test_deleted_file_reports_even_when_baseline_parser_rejects() -> None:
         _Bindings({Language.PYTHON: _TestBinding(_RejectingParser(), PythonTestSyntax())})
     )
     deleted = Source("test_sample.py", b"def test_alpha():\n    assert True\n", Language.PYTHON)
-    findings = gate.evaluate((deleted,), (), (), (), Policy())
+    findings = gate.evaluate((deleted,), (), (), (), _selection())
     assert [(finding.path, finding.severity, finding.scope) for finding in findings] == [
         ("test_sample.py", "error", "file")
     ]
@@ -417,7 +418,7 @@ def test_erosion_skips_file_when_parser_rejects() -> None:
     )
     baseline = Source("test_sample.py", b"def test_alpha():\n    assert True\n", Language.PYTHON)
     current = Source("test_sample.py", b"def test_alpha():\n    pass\n", Language.PYTHON)
-    assert gate.evaluate((), (baseline,), (current,), ("test_sample.py",), Policy()) == ()
+    assert gate.evaluate((), (baseline,), (current,), ("test_sample.py",), _selection()) == ()
 
 
 def test_candidates_filter_changed_paths_and_test_globs() -> None:
@@ -450,7 +451,7 @@ def test_erosion_message_reports_flat_or_rising_assertions(
         (current_body + "\ndef value(item: int) -> int:\n    return item\n").encode(),
         Language.PYTHON,
     )
-    findings = gate.evaluate((), (baseline,), (current,), ("test_sample.py",), Policy())
+    findings = gate.evaluate((), (baseline,), (current,), ("test_sample.py",), _selection())
     assert [finding.rule for finding in findings] == ["test.deletion"]
     assert "'test_beta'" in findings[0].message
     assert expected in findings[0].message
@@ -475,7 +476,7 @@ def test_duplicate_declaration_multiset_reports_removal() -> None:
         ),
         Language.PYTHON,
     )
-    findings = gate.evaluate((), (baseline,), (current,), ("test_dup.py",), Policy())
+    findings = gate.evaluate((), (baseline,), (current,), ("test_dup.py",), _selection())
     assert [finding.rule for finding in findings] == ["test.deletion"]
     assert "Assertion count fell by 1" in findings[0].message
 
@@ -497,7 +498,7 @@ def test_gate_disabled_returns_no_findings() -> None:
     gate = builtin_deletion_gate()
     deleted = Source("test_sample.py", b"def test_alpha():\n    assert True\n", Language.PYTHON)
     policy = Policy.model_validate_json('{"checkers":{"test.deletion":{"enabled":false}}}')
-    assert gate.evaluate((deleted,), (), (), ("widget.snap",), policy) == ()
+    assert gate.evaluate((deleted,), (), (), ("widget.snap",), _selection(policy)) == ()
 
 
 def test_findings_are_sorted_by_path() -> None:
@@ -506,7 +507,7 @@ def test_findings_are_sorted_by_path() -> None:
         Source("z_test.py", b"def test_alpha():\n    assert True\n", Language.PYTHON),
         Source("a_test.py", b"def test_alpha():\n    assert True\n", Language.PYTHON),
     )
-    findings = gate.evaluate(deleted, (), (), ("m.snap",), Policy())
+    findings = gate.evaluate(deleted, (), (), ("m.snap",), _selection())
     assert [finding.path for finding in findings] == ["a_test.py", "m.snap", "z_test.py"]
 
 
@@ -611,3 +612,57 @@ def test_baseline_sources_surfaces_git_failure(
     with pytest.raises(GateError, match="simulated ls-tree failure"):
         baselines = baseline_sources(selection, ("test_sample.py",), builtin_registry())
         pytest.fail(f"baseline_sources returned {len(baselines)} sources instead of failing")
+
+
+def _selection(policy: Policy | None = None) -> CheckerSelection:
+    """Resolve checker switches for one deletion-gate evaluation."""
+    return CheckerSelection(policy if policy is not None else Policy())
+
+
+def test_erosion_findings_use_the_configured_severity() -> None:
+    gate = builtin_deletion_gate()
+    policy = Policy.model_validate_json('{"checkers":{"test.deletion":{"severity":"warning"}}}')
+    baseline = Source("test_sample.py", _TEST_BODY.encode(), Language.PYTHON)
+    current = Source("test_sample.py", b"def test_alpha() -> None:\n    pass\n", Language.PYTHON)
+    findings = gate.evaluate((), (baseline,), (current,), ("test_sample.py",), _selection(policy))
+    assert [(finding.rule, finding.severity) for finding in findings] == [
+        ("test.deletion", "warning")
+    ]
+
+
+def test_scoped_override_disables_deletion_only_for_matching_paths() -> None:
+    gate = builtin_deletion_gate()
+    policy = Policy.model_validate_json(
+        '{"overrides":[{"disable":["test.deletion"],"paths":["test_sample.py"]}]}'
+    )
+    deleted = Source("test_sample.py", _TEST_BODY.encode(), Language.PYTHON)
+    other = Source("test_other.py", _TEST_BODY.encode(), Language.PYTHON)
+    findings = gate.evaluate((deleted, other), (), (), (), _selection(policy))
+    assert [finding.path for finding in findings] == ["test_other.py"]
+    snapshot = gate.evaluate((deleted,), (), (), ("widget.snap",), _selection(policy))
+    assert [(finding.path, finding.severity) for finding in snapshot] == [
+        ("widget.snap", "warning")
+    ]
+
+
+def test_snapshot_projection_uses_the_path_scope_only() -> None:
+    gate = builtin_deletion_gate()
+    deleted = Source("test_sample.py", _TEST_BODY.encode(), Language.PYTHON)
+    snapshot_only = Policy.model_validate_json(
+        '{"overrides":[{"disable":["test.deletion"],"paths":["*.snap"]}]}'
+    )
+    assert [
+        finding.path
+        for finding in gate.evaluate(
+            (deleted,), (), (), ("widget.snap",), _selection(snapshot_only)
+        )
+    ] == ["test_sample.py"]
+    language_only = Policy.model_validate_json(
+        '{"overrides":[{"disable":["test.deletion"],"languages":["python"]}]}'
+    )
+    assert [
+        finding.path
+        for finding in gate.evaluate(
+            (deleted,), (), (), ("widget.snap",), _selection(language_only)
+        )
+    ] == ["widget.snap"]

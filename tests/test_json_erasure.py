@@ -298,7 +298,7 @@ def test_callback_input_still_requires_typed_ingress() -> None:
 def test_broad_switch_groups_json_and_markers_preserving_annotation_checks() -> None:
     code = (
         "import json\nfrom typing import Any\n"
-        "value: Any = None\nother: object = None\nencoded = json.dumps({'count': 1})\n"
+        "value: Any = Any\nother: object = None\nencoded = json.dumps({'count': 1})\n"
     )
     source = Source("app.py", code.encode(), Language.PYTHON)
     enabled = check(source, Policy())

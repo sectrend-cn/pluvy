@@ -7,10 +7,12 @@ from pluvy.analysis.context import TreeContext
 from pluvy.analysis.contracts import Analyzer, ContextParser
 from pluvy.analysis.scopes import AffectedScopes, ScopeSyntax
 from pluvy.analysis.session import AnalysisSession, SemanticBinding
+from pluvy.analysis.timings import RunTimings
 from pluvy.diagnostics import AnalysisError, Finding, SyntaxFailure
 from pluvy.plugins.bundles import BundleRegistry
 from pluvy.plugins.profiles import AnalysisProfile
 from pluvy.policy.models import Policy
+from pluvy.policy.selection import CheckerSelection
 from pluvy.semantics.model import SemanticSyntax
 from pluvy.source import LanguageDefinition, Source
 from pluvy.suppressions import CommentSuppressions, DirectiveSyntax, ParsedSuppressions
@@ -39,9 +41,20 @@ class TypedAnalyzer(Analyzer):
         if self.bundles.requires_semantics and self.semantics is None:
             raise AnalysisError("Required semantic capability is unavailable")
 
-    def needs_semantics(self, policy: Policy) -> bool:
-        """Select evidence work using enabled consumer requirements."""
-        return self.bundles.needs_semantics(policy.checkers.disabled_rules())
+    def needs_semantics(self, policy: Policy, source: Source | None = None) -> bool:
+        """Select evidence work from the scope that will actually run the rules.
+
+        A known source decides exactly. Without one, the owning language is the
+        only scope evidence available, so path-scoped enabling switches still
+        request evidence instead of being silently ignored.
+        """
+        selection = CheckerSelection(policy)
+        disabled = (
+            selection.disabled_for(source)
+            if source is not None
+            else selection.optimistic_disabled_for_language(self.definition.language)
+        )
+        return self.bundles.needs_semantics(disabled)
 
     @property
     def semantic_binding(self) -> SemanticBinding | None:
@@ -57,7 +70,12 @@ class TypedAnalyzer(Analyzer):
         self, source: Source, policy: Policy, session: AnalysisSession | None = None
     ) -> tuple[Finding, ...]:
         self.validate()
-        if session is not None and session.policy != policy:
+        selection = CheckerSelection(policy)
+        if session is not None and (
+            session.policy != policy
+            or CheckerSelection(session.policy).disabled_everywhere()
+            != selection.disabled_everywhere()
+        ):
             raise AnalysisError("Analysis session policy does not match this execution")
         if source.language != self.definition.language:
             raise AnalysisError(f"{self.name} cannot analyze {source.language}")
@@ -67,17 +85,23 @@ class TypedAnalyzer(Analyzer):
                 source.path,
                 ", ".join(self.profile.optional_unavailable),
             )
-        disabled = policy.checkers.disabled_rules()
+        disabled = selection.disabled_for(source)
         if all(rule in disabled for rule in self.rule_ids):
             return ()
         try:
             context = self._context(source, policy, session)
         except SyntaxFailure:
             return ()
-        return self._findings(context, disabled)
+        timings = session.timings if session is not None else None
+        return self._findings(context, disabled, timings)
 
-    def _findings(self, context: TreeContext, disabled: frozenset[str]) -> tuple[Finding, ...]:
-        findings = self.bundles.run(context, disabled)
+    def _findings(
+        self,
+        context: TreeContext,
+        disabled: frozenset[str],
+        timings: RunTimings | None = None,
+    ) -> tuple[Finding, ...]:
+        findings = self.bundles.run(context, disabled, timings)
         suppressions = (
             CommentSuppressions(self.directives, self.rule_ids).parse(context)
             if self.directives is not None
@@ -101,7 +125,7 @@ class TypedAnalyzer(Analyzer):
         self, source: Source, policy: Policy, session: AnalysisSession | None
     ) -> TreeContext:
         active = session or AnalysisSession(policy)
-        if session is None and self.semantics is not None and self.needs_semantics(policy):
+        if session is None and self.semantics is not None and self.needs_semantics(policy, source):
             active.prepare(
                 (source,), {source.language: SemanticBinding(self.parser, self.semantics)}
             )

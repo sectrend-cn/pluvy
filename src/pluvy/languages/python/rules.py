@@ -99,19 +99,47 @@ def _decode_string(node: Node, prefix: str) -> str | None:
         return None
 
 
-def _forward_issues(annotation: str, aliases: dict[str, str]) -> tuple[str, ...]:
+@dataclass(frozen=True)
+class _AnnotationReport:
+    """Carry annotation problems with the annotation nodes that already report them."""
+
+    messages: tuple[str, ...] = ()
+    nodes: frozenset[int] = frozenset()
+
+    @classmethod
+    def own(cls, node: Node, messages: tuple[str, ...]) -> "_AnnotationReport":
+        """Report problems an annotation expression states for that very node."""
+        return cls(messages, frozenset({node.id}))
+
+    @classmethod
+    def combined(cls, reports: tuple["_AnnotationReport", ...]) -> "_AnnotationReport":
+        """Merge child reports without losing the nodes they explain."""
+        return cls(
+            tuple(message for report in reports for message in report.messages),
+            frozenset(node for report in reports for node in report.nodes),
+        )
+
+    def at(self, node: Node | None, messages: tuple[str, ...]) -> "_AnnotationReport":
+        """Add problems that explain a marker carried by the given node."""
+        nodes = self.nodes if node is None else self.nodes | frozenset({node.id})
+        return _AnnotationReport(self.messages + messages, nodes)
+
+
+def _forward_report(annotation: str, aliases: dict[str, str]) -> _AnnotationReport:
+    """Re-read a forward annotation, whose own tree cannot explain source markers."""
     tree = Parser(Grammar(tree_sitter_python.language())).parse(annotation.encode("utf-8"))
     root = tree.root_node
+    invalid = _AnnotationReport(("Invalid forward type annotation",))
     statements = tuple(child for child in root.named_children if child.type != "comment")
     if root.has_error or len(statements) != 1:
-        return ("Invalid forward type annotation",)
+        return invalid
     statement = statements[0]
     if statement.type != "expression_statement" or statement.named_child_count != 1:
-        return ("Invalid forward type annotation",)
+        return invalid
     expression = statement.named_children[0]
     if expression.type in {"assignment", "augmented_assignment", "yield"}:
-        return ("Invalid forward type annotation",)
-    return _annotation_issues(expression, aliases)
+        return invalid
+    return _AnnotationReport(_annotation_report(expression, aliases).messages)
 
 
 def _generic_parts(expression: Node) -> tuple[Node | None, list[Node]]:
@@ -125,45 +153,53 @@ def _has_ellipsis(arguments: list[Node]) -> bool:
     return any(node.type == "ellipsis" for argument in arguments for node in walk(argument))
 
 
-def _generic_issues(expression: Node, aliases: dict[str, str]) -> tuple[str, ...]:
+def _generic_report(expression: Node, aliases: dict[str, str]) -> _AnnotationReport:
+    """Report the type positions of a generic annotation, skipping runtime metadata."""
     base, arguments = _generic_parts(expression)
     name = _name(base, aliases).rsplit(".", 1)[-1] if base is not None else ""
     if name == "Literal":
-        return ()
+        return _AnnotationReport()
     if name == "Annotated" and arguments:
-        return _annotation_issues(arguments[0], aliases)
-    issues = [issue for argument in arguments for issue in _annotation_issues(argument, aliases)]
-    if name in _BROAD:
-        issues.append(f"Preserve a concrete contract instead of {name}")
+        return _annotation_report(arguments[0], aliases)
+    report = _AnnotationReport.combined(
+        tuple(_annotation_report(argument, aliases) for argument in arguments)
+    )
+    if name in _BROAD and base is not None:
+        report = report.at(_expression(base), (f"Preserve a concrete contract instead of {name}",))
     if name == "Callable" and _has_ellipsis(arguments):
-        issues.append("Preserve Callable parameter types instead of ellipsis")
-    return tuple(issues)
+        report = report.at(None, ("Preserve Callable parameter types instead of ellipsis",))
+    return report
 
 
-def _string_issues(expression: Node, aliases: dict[str, str]) -> tuple[str, ...]:
+def _string_report(expression: Node, aliases: dict[str, str]) -> _AnnotationReport:
     value = _string_value(expression)
     if value is not None:
-        return _forward_issues(value, aliases)
-    return tuple(
-        issue
-        for child in expression.named_children
-        if child.type == "interpolation"
-        for issue in _annotation_issues(child, aliases)
+        return _forward_report(value, aliases)
+    return _AnnotationReport.combined(
+        tuple(
+            _annotation_report(child, aliases)
+            for child in expression.named_children
+            if child.type == "interpolation"
+        )
     )
 
 
-def _annotation_issues(expression: Node, aliases: dict[str, str]) -> tuple[str, ...]:
+def _annotation_report(expression: Node, aliases: dict[str, str]) -> _AnnotationReport:
     if expression.type in {"string", "concatenated_string"}:
-        return _string_issues(expression, aliases)
+        return _string_report(expression, aliases)
     if expression.type in {"generic_type", "subscript"}:
-        return _generic_issues(expression, aliases)
+        return _generic_report(expression, aliases)
     name = _name(expression, aliases).rsplit(".", 1)[-1]
     if name in _BROAD:
-        return (f"Preserve a concrete contract instead of {name}",)
+        return _AnnotationReport.own(
+            _expression(expression), (f"Preserve a concrete contract instead of {name}",)
+        )
     if name in _BARE:
-        return (f"Supply concrete element types for {name}",)
-    return tuple(
-        issue for child in expression.named_children for issue in _annotation_issues(child, aliases)
+        return _AnnotationReport.own(
+            _expression(expression), (f"Supply concrete element types for {name}",)
+        )
+    return _AnnotationReport.combined(
+        tuple(_annotation_report(child, aliases) for child in expression.named_children)
     )
 
 
@@ -212,13 +248,19 @@ def _signature_findings(source: Source, node: Node) -> tuple[Finding, ...]:
     )
 
 
-def _escape_findings(source: Source, node: Node, aliases: dict[str, str]) -> tuple[Finding, ...]:
+def _escape_findings(
+    source: Source, node: Node, aliases: dict[str, str], annotated: frozenset[int]
+) -> tuple[Finding, ...]:
     callee = field(node, "function") if node.type == "call" else None
     if callee is not None:
         name = _name(callee, aliases)
         if name in {"typing.cast", "typing_extensions.cast", "typing.no_type_check"}:
             return (_finding(source, node, ASSERTION.name, f"Do not bypass typing with {name}"),)
-    if node.type in {"identifier", "attribute"} and _expression_name(node):
+    if (
+        node.type in {"identifier", "attribute"}
+        and _expression_name(node)
+        and node.id not in annotated
+    ):
         return _marker_findings(source, node, _name(node, aliases))
     if node.type == "import_from_statement" and any(
         child.type == "wildcard_import" for child in node.named_children
@@ -252,15 +294,19 @@ class PythonTypeRule:
     def check(self, context: TreeContext) -> tuple[Finding, ...]:
         aliases = _aliases(context.root)
         boundary = context.require_boundary()
+        reports = tuple(
+            (expression, _annotation_report(expression, aliases))
+            for expression in _annotations(context.root)
+            if not boundary.contains(expression)
+        )
+        annotated = frozenset(node for _, report in reports for node in report.nodes)
         findings: list[Finding] = []
-        for expression in _annotations(context.root):
-            if boundary.contains(expression):
-                continue
-            for issue in _annotation_issues(expression, aliases):
-                findings.append(_finding(context.source, expression, ANNOTATION.name, issue))
+        for expression, report in reports:
+            for message in report.messages:
+                findings.append(_finding(context.source, expression, ANNOTATION.name, message))
         for node in walk(context.root):
             findings.extend(_signature_findings(context.source, node))
             if not boundary.contains(node):
-                findings.extend(_escape_findings(context.source, node, aliases))
+                findings.extend(_escape_findings(context.source, node, aliases, annotated))
         findings.extend(self.encoding.check(context))
         return tuple(findings)

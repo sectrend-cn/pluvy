@@ -23,6 +23,7 @@ class ProjectUsage:
             group = index.syntax.interop_group()
             for name in index.syntax.module_names(index.context):
                 self.modules[(group, name)] = index
+        self.packages = self._package_groups()
 
     def prepare(self) -> None:
         """Own project linking and reference refresh before rule evaluation."""
@@ -95,21 +96,33 @@ class ProjectUsage:
                     index.imported_classes[f"{entry.name}.{name}"] = peer.scopes[scope]
 
     def _package(self, index: SemanticIndex) -> None:
-        package = index.syntax.package(index.context)
-        if not package:
+        key = self._package_key(index)
+        if key is None:
             return
-        directory = posixpath.dirname(index.context.source.path)
-        for peer in self.indexes:
-            if peer is index or posixpath.dirname(peer.context.source.path) != directory:
-                continue
-            if peer.syntax.interop_group() != index.syntax.interop_group():
-                continue
-            if peer.syntax.package(peer.context) != package:
+        for peer in self.packages.get(key, ()):
+            if peer is index:
                 continue
             index.peer_symbols.update(peer.scopes[0].symbols)
             index.imported_classes.update(
                 (name, peer.scopes[scope]) for name, scope in peer.classes.items()
             )
+
+    def _package_groups(self) -> dict[tuple[str, str, str], tuple[SemanticIndex, ...]]:
+        """Group snapshots by interop group, directory and package clause once."""
+        grouped: dict[tuple[str, str, str], list[SemanticIndex]] = {}
+        for index in self.indexes:
+            key = self._package_key(index)
+            if key is not None:
+                grouped.setdefault(key, []).append(index)
+        return {key: tuple(members) for key, members in grouped.items()}
+
+    def _package_key(self, index: SemanticIndex) -> tuple[str, str, str] | None:
+        """Name the declared package one snapshot belongs to, if it declares one."""
+        package = index.syntax.package(index.context)
+        if not package:
+            return None
+        directory = posixpath.dirname(index.context.source.path)
+        return index.syntax.interop_group(), directory, package
 
     def _module(self, index: SemanticIndex, entry: ImportedName) -> SemanticIndex | None:
         target = index.syntax.import_target(entry, index.context)

@@ -124,16 +124,25 @@ from the diff but has no binding and is skipped silently. The gate is not
 registered by any analyzer, so
 `AnalysisProfile.required_rules` does not apply to it; this is a deliberate,
 documented exception for run-level checks. Its single diagnostic remains part of
-the policy switch, and `enabled: false` skips the gate.
+the policy switch resolved through `CheckerSelection`, and
+`test.deletion.severity` selects `"error"` (default) or `"warning"` for deleted
+test files and assertion erosion while changed snapshot paths stay warnings.
 
-`cli.py` invokes the gate only for `--base` and `--staged`. It reads changed
-paths, asks the gate for current changed test candidates, reads their baseline
-blobs, collects deleted-file baselines, then merges the returned findings with
-analyzer findings under the same sort key. `--all` never activates the gate.
-Deleted files are not analyzed inputs, so report `files` counts current selected
-sources only; deletion findings are file-scoped and anchored at line 1, column 1.
-Infrastructure failures such as an unmerged staged index or a baseline blob its
-language cannot read as source text fail closed through the existing CLI error path.
+`cli.py` invokes the gate only for `--base` and `--staged`, passing the shared
+`CheckerSelection` to `TestDeletionGate.evaluate`. Before reading Git diffs or
+baseline blobs, the CLI checks `CheckerSelection.optimistic_disabled()` and
+skips the gate completely when no scope can enable `test.deletion` (for example,
+when globally disabled with no enabling override). A path- or language-filtered
+disable still lets the precheck pass, so a deleted baseline blob its language
+cannot read as source text still fails closed with exit code 2. When active, it
+reads changed paths, asks the gate for current changed test candidates, reads
+their baseline blobs, collects deleted-file baselines, then merges the returned
+findings with analyzer findings under the same sort key. `--all` never activates
+the gate. Deleted files are not analyzed inputs, so report `files` counts
+current selected sources only; deletion findings are file-scoped and anchored
+at line 1, column 1. Infrastructure failures such as an unmerged staged index or
+a baseline blob its language cannot read as source text fail closed through the
+existing CLI error path.
 
 ## Rust name-resolution known limits
 

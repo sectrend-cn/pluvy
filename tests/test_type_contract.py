@@ -11,6 +11,7 @@ from pluvy.languages.typescript.plugin import TsxLanguage, TypeScriptLanguage
 from pluvy.parsing.treesitter import TreeParser, field, walk
 from pluvy.plugins.builtins import builtin_analyzers
 from pluvy.policy.models import Policy
+from pluvy.policy.selection import CheckerSelection
 from pluvy.source import Language, Source
 
 _CONTRACT_RULES = frozenset({"type.nullable", "type.union"})
@@ -500,8 +501,9 @@ def test_invalid_options_are_rejected_even_when_disabled() -> None:
 
 def test_disabling_type_contract_disables_both_diagnostics() -> None:
     policy = Policy.model_validate_json('{"checkers":{"type.contract":{"enabled":false}}}')
-    assert policy.checkers.disabled_checkers() == {"type.contract"}
-    assert policy.checkers.disabled_rules() == {"type.nullable", "type.union"}
+    selection = CheckerSelection(policy)
+    assert selection.disabled_checkers() == {"type.contract"}
+    assert selection.disabled_everywhere() == {"type.nullable", "type.union"}
     assert _contract_findings(_OVER_LIMITS, policy=policy) == ()
     assert _contract_findings(_OVER_LIMITS) != ()
 

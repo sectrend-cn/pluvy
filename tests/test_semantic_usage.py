@@ -95,6 +95,43 @@ def test_read_fields_are_used(language: Language, code: str) -> None:
     assert not any(f.rule == "unused.field" for f in _findings(code, language))
 
 
+@pytest.mark.parametrize("tag", ["", ' `json:"unused"`', ' `json:"-"`'])
+def test_go_exported_fields_keep_external_readers(tag: str) -> None:
+    """Go fields another package can read never report unused.field, whatever the tag."""
+    code = f"package sample\ntype Item struct {{ Unused string{tag} }}\n"
+    assert not any(f.rule == "unused.field" for f in _findings(code, Language.GO))
+
+
+@pytest.mark.parametrize("tag", ["", ' `json:"unused"`', ' `json:"-"`'])
+def test_go_unexported_unread_fields_stay_unused(tag: str) -> None:
+    """Go fields no other package can read report unused.field until a read proves them."""
+    code = f"package sample\ntype Item struct {{ unused string{tag} }}\n"
+    findings = [f for f in _findings(code, Language.GO) if f.rule == "unused.field"]
+    assert [finding.message.split("'")[1] for finding in findings] == ["unused"]
+
+
+def test_go_unexported_field_with_a_real_read_is_used() -> None:
+    """A read inside the audited package keeps an unexported Go field used."""
+    code = (
+        "package sample\ntype Item struct { unused string }\n"
+        "func Read(i Item) string { return i.unused }\n"
+    )
+    assert not any(f.rule == "unused.field" for f in _findings(code, Language.GO))
+
+
+@pytest.mark.parametrize(
+    ("language", "code"),
+    [
+        (Language.PYTHON, "class Item:\n    Value: int = 0\n"),
+        (Language.JAVA, "public class Item {\n    private int Value;\n}\n"),
+    ],
+)
+def test_other_languages_keep_field_export_status(language: Language, code: str) -> None:
+    """The default field export hook leaves other languages' unused fields reportable."""
+    findings = [f for f in _findings(code, language) if f.rule == "unused.field"]
+    assert [finding.message.split("'")[1] for finding in findings] == ["Value"]
+
+
 @pytest.mark.parametrize(
     ("language", "code"),
     [

@@ -13,19 +13,25 @@ from pluvy.semantics.index import SemanticIndex
 from pluvy.semantics.model import Scope
 
 type Consumption = Literal["json", "xml", "deep", "equal"]
+type Expansion = tuple[int, Consumption]
 
 
 class GoConsumedFields:
-    """Apply library field contracts only to values reaching proven consumers."""
+    """Apply library field contracts only to values reaching proven consumers.
 
-    def __init__(self, index: SemanticIndex) -> None:
+    One instance proves the reads of one snapshot. The expansions it visits belong to the
+    proof that supplies them, so a type several snapshots consume expands once per mode.
+    """
+
+    def __init__(self, index: SemanticIndex, visited: set[Expansion]) -> None:
         self.index = index
+        self.visited = visited
         self.names = QualifiedNames(index, GoEncodingNames())
         self.origins = GoValueOrigins(index)
         self.reads: set[int] = set()
-        self.visited: set[tuple[int, Consumption]] = set()
 
     def used_declarations(self) -> frozenset[int]:
+        """Report the reads this snapshot's own traversal proves."""
         for node in walk(self.index.context.root):
             self._consume(node)
         return frozenset(self.reads)
@@ -77,10 +83,15 @@ class GoConsumedFields:
             self._scope(scope, mode)
 
     def _scope(self, scope: Scope, mode: Consumption) -> None:
-        key = scope.node.id, mode
-        if key in self.visited:
+        """Expand one type in one mode only once per proof."""
+        expansion = scope.node.id, mode
+        if expansion in self.visited:
             return
-        self.visited.add(key)
+        self.visited.add(expansion)
+        self._expanded(scope, mode)
+
+    def _expanded(self, scope: Scope, mode: Consumption) -> None:
+        """Record the fields one type's consumer reads in that mode."""
         if mode == "json" or mode == "xml":
             self._serialized(scope, mode)
             return
@@ -123,3 +134,38 @@ class GoConsumedFields:
             annotation = field(declaration, "type")
             if annotation is not None:
                 self._nested(annotation, mode)
+
+
+class GoFieldEvidence:
+    """Prove each prepared Go snapshot set's field reads once.
+
+    A proof shares one visited expansion set across the snapshots it walks, so a type that
+    several snapshots consume expands once. The visited set ends with the proof, and only the
+    reads each snapshot contributed are retained, each for the exact snapshot set that proved
+    them: a re-prepared session never inherits another set's expansions or reads.
+    """
+
+    def __init__(self) -> None:
+        self._snapshots: dict[int, SemanticIndex] | None = None
+        self._contributions: dict[int, frozenset[int]] = {}
+
+    def contribution(self, index: SemanticIndex) -> frozenset[int]:
+        """Report the reads one snapshot's own traversal contributed to its set's proof."""
+        if index.snapshot_indexes is not self._snapshots:
+            contributions = self._prove(index)
+            self._snapshots = index.snapshot_indexes
+            self._contributions = contributions
+        return self._contributions[index.context.root.id]
+
+    def _prove(self, index: SemanticIndex) -> dict[int, frozenset[int]]:
+        """Walk every snapshot this Go interpretation owns once, sharing its expansions."""
+        visited: set[Expansion] = set()
+        return {
+            peer.context.root.id: self._consumption(peer, visited).used_declarations()
+            for peer in index.snapshot_indexes.values()
+            if peer.syntax is index.syntax
+        }
+
+    def _consumption(self, index: SemanticIndex, visited: set[Expansion]) -> GoConsumedFields:
+        """Bind one snapshot's traversal to the proof that shares its expansions."""
+        return GoConsumedFields(index, visited)

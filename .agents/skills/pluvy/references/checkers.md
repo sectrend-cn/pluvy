@@ -14,26 +14,38 @@ option with its default and type, and correct versus incorrect configuration
 examples.
 
 Configuration lives in the target repository's `.pluvy/pluvy.json`,
-or in the path selected with `--config`; it stays relative to the source root in
-every mode. Every checker accepts `enabled`, a strict boolean defaulting to
-`true`. There is no per-language and no per-file `enabled`. Unknown checker IDs
+or in the path selected with `--config` (relative to the source root by default;
+`--all` also accepts an absolute read-only path outside `--root`, while
+`--staged`, `--base` and any path containing `..` fail closed). Switch
+resolution layers from lowest to highest precedence: top-level `preset`
+(`"all"` default, or `"minimal"` enabling only `architecture.import`,
+`architecture.owner`, `architecture.structure`, `architecture.object_model` and
+`imports.wildcard`) → explicit `enabled` (a strict boolean under `checkers`;
+writing options without `enabled` does not enable a checker) → ordered
+top-level `overrides` (`enable`/`disable` checker lists with optional
+`languages` and `paths` filters, later blocks win; can re-enable a globally
+disabled checker for matching paths or languages). Unknown checker IDs,
+same-block `enable`/`disable` conflicts, invalid or unknown language filters
 and unknown options are rejected, including when that checker is disabled, and
 unknown options inside nested option objects are rejected the same way. Omitted
-entries and omitted options keep their defaults, so `enabled: true` and
-default-only entries are unnecessary. `include` and `exclude` are the only global
-file selectors, except that changed snapshot paths reported by run-level
-`test.deletion` follow the changed set instead (see
+entries and omitted options keep their defaults, so implicit `enabled: true`
+and default-only entries are unnecessary under `preset: "all"`. `include` and
+`exclude` are the only global file selectors, except that changed snapshot
+paths reported by run-level `test.deletion` follow the changed set instead (see
 [its page](checkers/test.deletion.md)). Except for `unused.return`, the
-snapshot-only case of `test.vacuous`, and changed snapshot paths reported by
-`test.deletion`, which are warnings, findings are errors and fail the gate with
+snapshot-only case of `test.vacuous`, changed snapshot paths reported by
+`test.deletion`, and `test.deletion` deletions/erosion when `severity` is set
+to `"warning"` (default `"error"`), findings are errors and fail the gate with
 exit code 1; warnings alone leave exit code 0.
 
-Disabling a checker removes its diagnostics from every selected file. Text
-reports list disabled checker names and JSON reports include a
-`disabled_checkers` array; findings keep their diagnostic IDs, so disabling
-`function_size` is reported by that name while its findings would have used the
-five `size.*` IDs. Fully disabled bundles skip parsing, and a disabled checker
-never permits broken plugin registration. Changing an enable flag is a policy
+Text reports list disabled checker names and JSON reports include a
+`disabled_checkers` array; a checker is disclosed as disabled only when it is
+disabled everywhere, disabled on every audited source, and emitted no finding
+in that run. Findings keep their diagnostic IDs, so disabling `function_size`
+everywhere is reported by that name while its findings would have used the five
+`size.*` IDs. Fully disabled bundles skip execution, disabling all rules for an
+analyzer skips parsing, and a disabled checker never permits broken plugin
+registration. Changing `preset`, `overrides` or an `enabled` flag is a policy
 change subject to the same full audit and review as changing a threshold.
 
 The equivalent facts appear in `docs/checker-configuration.md`, the user-facing
@@ -94,7 +106,7 @@ module-level functions; its page records the per-language candidate rules.
 | [`structure.guarded_projection`](checkers/structure.guarded_projection.md) | Repeated guarded field copies in one local region (three distinct destination fields by default) | All |
 | [`function_size`](checkers/function_size.md) | Function lines, statements, complexity, nesting and parameters; one switch for `size.lines`, `size.statements`, `size.complexity`, `size.nesting` and `size.parameters` | All |
 | [`test.integrity`](checkers/test.integrity.md) | Tautological assertions and tests without a meaningful assertion; one switch for `test.tautology` and `test.vacuous` | All |
-| [`test.deletion`](checkers/test.deletion.md) | Removed test files, assertion erosion and changed snapshot paths in changed audits; one run-level diagnostic with error and warning forms | All; run-level |
+| [`test.deletion`](checkers/test.deletion.md) | Removed test files, assertion erosion (`severity`: `error` default or `warning`) and changed snapshot paths (always `warning`) in changed audits; one run-level diagnostic | All; run-level |
 | [`flow.handling`](checkers/flow.handling.md) | Swallowed exception handlers and long `??` chains whose defaults are all bare literals; one switch for `flow.swallow` and `flow.fallback` | Python, Java, JavaScript, JSX, TypeScript, TSX |
 | [`type.contract`](checkers/type.contract.md) | Aggregated nullable declarations, bare nullish fallbacks and oversized unions; one switch for `type.nullable` and `type.union` | TypeScript, TSX |
 | [`type.annotation`](checkers/type.annotation.md) | Broad or bare Python annotations and invalid forward annotations | Python |
@@ -106,13 +118,13 @@ module-level functions; its page records the per-language candidate rules.
 | [`unused.field`](checkers/unused.field.md) | Fields without reads; initialization and writes alone do not count | All |
 | [`unused.return`](checkers/unused.return.md) | Known non-void results discarded at a call site; always a warning | All |
 | [`type.assertion`](checkers/type.assertion.md) | Unchecked casts and assertions | Python, Java, TypeScript, TSX, Rust |
-| [`type.suppression`](checkers/type.suppression.md) | Foreign suppression directives and malformed or unused next-line exceptions | All |
+| [`type.suppression`](checkers/type.suppression.md) | Foreign suppression directives (optional `external_directives` allowlist for shared external directives), language-owned markers, and malformed or unused next-line exceptions | All |
 | [`imports.wildcard`](checkers/imports.wildcard.md) | Python wildcard imports | Python |
 | [`architecture.owner`](checkers/architecture.owner.md) | Missing or overlapping responsibility owners | All |
 | [`architecture.structure`](checkers/architecture.structure.md) | Selected modules outside their configured owning locations | All |
 | [`architecture.import`](checkers/architecture.import.md) | Dependencies forbidden by configured boundaries | All |
 | [`architecture.dispatch`](checkers/architecture.dispatch.md) | Identity comparison or match/switch dispatch on the configured selectors (default `language` and `rule_id`) | All |
-| [`architecture.object_model`](checkers/architecture.object_model.md) | Non-underscore module-level functions in configured core domain, service and extension implementation paths outside `exclude` | Python, Go, JavaScript, TypeScript, TSX, Rust; not Java |
+| [`architecture.object_model`](checkers/architecture.object_model.md) | Exported (uppercase-initial) package-level functions in Go, and non-underscore module-level functions in other supported languages, in configured core domain, service and extension implementation paths outside `exclude` | Python, Go, JavaScript, TypeScript, TSX, Rust; not Java |
 
 ## Shared Rust analysis limits
 

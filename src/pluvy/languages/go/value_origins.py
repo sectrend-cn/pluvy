@@ -19,9 +19,6 @@ class GoValueOrigins:
             for peer in index.snapshot_indexes.values()
             if peer.context.source.language == index.context.source.language
         )
-        self.imports = {
-            peer.context.root.id: peer.syntax.imports(peer.context) for peer in self.indexes
-        }
 
     def owner(self, node: Node) -> SemanticIndex:
         root = node
@@ -47,7 +44,7 @@ class GoValueOrigins:
         if receiver is None or member is None:
             return None
         binding = index.lookup(index.text(receiver), index.locations.get(receiver.id, 0))
-        for entry in self.imports[index.context.root.id]:
+        for entry in index.syntax.imports(index.context):
             if binding is not None and binding.node.id == entry.node.id:
                 return self._package_member(entry.module, index.text(member))
         return None

@@ -20,6 +20,13 @@ _SUPPRESSION = re.compile(
 
 _DIRECTIVE = re.compile(r"pluvy:\s+ignore-next-line\s+(\S+)\s+--\s+(\S[^\r\n]*)")
 
+_SUPPRESSION_MESSAGE = "Fix the contract; do not suppress a checker diagnostic"
+
+
+def _directive_text(text: str) -> str:
+    """Compare a directive without the whitespace its shared pattern absorbs."""
+    return " ".join(text.split())
+
 
 class DirectiveSyntax(Protocol):
     """Expose candidate comment nodes and standalone line-comment contents."""
@@ -150,7 +157,13 @@ class SuppressionSyntax(Protocol):
 
 @dataclass(frozen=True)
 class SuppressionRule:
-    """Own comment suppression detection across tree-backed languages."""
+    """Own comment suppression detection across tree-backed languages.
+
+    Comments report each external tool directive the project policy does not
+    allowlist, so a comment mixing allowed and prohibited directives still fails.
+    The allowlist is read from the owning checker options for every audited source;
+    an empty allowlist keeps the historic comment-level finding.
+    """
 
     syntax: SuppressionSyntax
     name: str = "builtin.suppressions"
@@ -164,16 +177,12 @@ class SuppressionRule:
 
     def check(self, context: TreeContext) -> tuple[Finding, ...]:
         candidates = self.directives.candidates(context) if self.directives is not None else ()
+        allowed = context.policy.checkers.type_suppression.external_directives
         comments = tuple(
-            Finding(
-                path=context.source.path,
-                line=node.start_point.row + 1,
-                column=node.start_point.column + 1,
-                rule=SUPPRESSION.name,
-                message="Fix the contract; do not suppress a checker diagnostic",
-            )
+            finding
             for node in self.syntax.comments(context.root)
-            if node not in candidates and _SUPPRESSION.search(spelling(node, context.source))
+            if node not in candidates
+            for finding in self._comment_findings(context, node, allowed)
         )
         return comments + tuple(
             Finding(
@@ -186,4 +195,34 @@ class SuppressionRule:
             for node in self.syntax.disabled_types(context)
             if not self.requirements.semantic_evidence
             or not context.require_boundary().contains(node)
+        )
+
+    def _comment_findings(
+        self, context: TreeContext, node: Node, allowed: tuple[str, ...]
+    ) -> tuple[Finding, ...]:
+        """Report each prohibited directive at its own position in the comment."""
+        text = spelling(node, context.source)
+        if not allowed:
+            return (
+                (self._comment_finding(context, node, text, 0),)
+                if _SUPPRESSION.search(text)
+                else ()
+            )
+        return tuple(
+            self._comment_finding(context, node, text, match.start())
+            for match in _SUPPRESSION.finditer(text)
+            if _directive_text(match.group(0)) not in allowed
+        )
+
+    def _comment_finding(self, context: TreeContext, node: Node, text: str, offset: int) -> Finding:
+        prefix = text[:offset]
+        line_breaks = prefix.count("\n")
+        column_prefix = prefix.rsplit("\n", 1)[-1]
+        start_column = 0 if line_breaks else node.start_point.column
+        return Finding(
+            path=context.source.path,
+            line=node.start_point.row + 1 + line_breaks,
+            column=start_column + len(column_prefix.encode("utf-8")) + 1,
+            rule=SUPPRESSION.name,
+            message=_SUPPRESSION_MESSAGE,
         )

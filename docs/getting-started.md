@@ -23,19 +23,18 @@ The output lists one finding per line, then a summary. For a `src/app.py` that d
 
 ```text
 src/app.py:4:17: type.annotation: Preserve a concrete contract instead of Any
-src/app.py:4:17: type.broad: Do not erase contracts with typing.Any
 src/app.py:4:25: type.annotation: Preserve a concrete contract instead of Any
-src/app.py:4:25: type.broad: Do not erase contracts with typing.Any
 tests/test_app.py:5:5: warning: unused.return: Return value from 'load' is discarded
 tests/test_app.py:6:5: test.tautology: Assertion in test_load cannot fail because it restates the same expression or a literal true. Assert an independently produced value or outcome instead.
 Diagnostic scope: full_files.
 Usage reference scope: 2 files.
-Architecture all: 2 files; 6 findings.
+Architecture all: 2 files; 4 findings.
 ```
 
 Each finding reads `path:line:column: rule: message`. A `warning:` prefix before the rule marks a
-warning, which never changes the exit code. Python `typing.Any` triggers both `type.annotation` and
-`type.broad`, so each position appears twice. The final line summarizes the run mode, audited file
+warning, which never changes the exit code. Python `typing.Any` in type-annotation positions reports
+`type.annotation` once per position (while `typing.Any` outside annotations still reports
+`type.broad`). The final line summarizes the run mode, audited file
 count and total findings. Because error-level findings are present, this run exits `1`—the normal
 initial baseline on an existing codebase; see
 [First full audit of an existing repository](#first-full-audit-of-an-existing-repository).
@@ -89,8 +88,8 @@ pluvy --root /path/to/project --all
 ```
 
 `pluvy --help` confirms the installation and lists the supported flags: `--root` (default `.`),
-`--config` (default `.pluvy/pluvy.json`), `--format` (`text` or `json`), and one required mode from
-`--all`, `--staged` or `--base`. The second command audits `/path/to/project`. If that repository
+`--config` (default `.pluvy/pluvy.json`), `--format` (`text` or `json`), `--timings`, and one
+required mode from `--all`, `--staged` or `--base`. The second command audits `/path/to/project`. If that repository
 does not have a policy file yet, the command exits `2` and reports the missing file—create the
 policy as shown in [Configuration](#configuration) and run the check again.
 
@@ -103,10 +102,11 @@ See [Agent integration](#agent-integration) for supported layouts.
 
 ### Establishing a repository policy
 
-Every target repository commits its own `.pluvy/pluvy.json` (resolved relative to `--root` in all
-modes). Pluvy has no subcommand that generates or initializes a policy; write and commit the file
-directly. The CLI defines only `--all`, `--staged`, `--base`, `--root`, `--config` and `--format`,
-plus `-h, --help`.
+Every target repository commits its own `.pluvy/pluvy.json` (resolved relative to `--root`; `--all`
+also accepts an absolute read-only `--config` path outside `--root`, while `--staged` and `--base`
+always require a reviewed policy inside `--root`). Pluvy has no subcommand that generates or
+initializes a policy; write and commit the file directly. The CLI defines only `--all`, `--staged`,
+`--base`, `--root`, `--config`, `--format` and `--timings`, plus `-h, --help`.
 
 Derive the policy from the repository's business domains and the objects that own their state and
 behavior, not from top-level technical directories. An empty (or omitted) `checkers` object leaves
@@ -213,19 +213,28 @@ What each decision does:
   and of external adapter packages, and let composition own the one allowed direction: the checkout
   composition root (`src/checkout/main.py`) is the one place that may import provider adapters,
   while the billing core must not reach back into checkout.
-- `architecture.object_model`: top-level functions whose name does not start with `_`, in files
-  matching `paths`, are reported and must move their behavior onto objects. List the core domain,
-  service and extension implementation paths where behavior must belong to an object. `exclude`
-  narrows the same check inside those paths, for example to leave the checkout composition root
-  procedural; it does not affect any other checker. Methods, nested functions and underscore
-  helpers are not reported.
+- `architecture.object_model`: in Go, exported (uppercase-initial) package-level functions in files
+  matching `paths` are reported; in Python, JavaScript, TypeScript, TSX and Rust, top-level
+  functions whose name does not start with `_` are reported and must move their behavior onto
+  objects. List the core domain, service and extension implementation paths where behavior must
+  belong to an object. `exclude` narrows the same check inside those paths, for example to leave
+  the checkout composition root procedural; it does not affect any other checker. Methods, nested
+  functions, Go unexported lowercase functions and underscore helpers are not reported.
 - `architecture.structure.placements`: a file matching `paths` must also match one of
   `allowed_paths`, so a module type with a fixed owning location is enforced even when code drifts.
   The check only confirms the location; it cannot infer which domain a module belongs to, so this
   placement says domain rule modules must live in one of the ordering or billing domain packages,
   not that a given rule module belongs to `billing`.
-- `function_size` / `type.broad.encoding`: tune the readability maxima and declare project
-  serializers where justified; both are independent of the architecture decisions above.
+- `preset`, `overrides`, `function_size`, `test.deletion.severity` and `type.broad.encoding`:
+  set top-level `"preset": "minimal"` to start with only `architecture.import`,
+  `architecture.owner`, `architecture.structure`, `architecture.object_model` and
+  `imports.wildcard` (instead of the default `"all"`), and use top-level `overrides` (`enable`,
+  `disable`, optional `languages` and `paths`, applied in order after `preset` and explicit
+  `enabled`) to turn checkers on or off per language or path—including re-enabling a globally
+  disabled checker for specific directories or languages. Set `test.deletion.severity` to
+  `"warning"` (default `"error"`) when you want deletion/erosion findings reported without failing
+  the gate. Tune readability maxima and declare project serializers where justified. All of these
+  are independent of the architecture decisions above.
 
 The object-model checker is enabled by default, but its `paths` list defaults to an empty list, and
 an empty list provides no facts: leaving it unset silently skips the object-model check. Do not rely
@@ -242,9 +251,9 @@ Build up the policy in this order, inspecting the `pluvy --all` output after eac
 4. Declare single-direction `boundaries` between those owners: domain objects must not import
    application services or adapter implementations.
 5. Set `architecture.object_model.paths` to the core domain, service and extension implementation
-   paths, so recognized top-level functions there whose name does not start with `_` are reported,
-   and list `exclude` globs for files that stay deliberately procedural. An empty `paths` list
-   checks nothing.
+   paths, so exported package-level functions in Go—and non-underscore top-level functions in other
+   supported languages—are reported, and list `exclude` globs for files that stay deliberately
+   procedural. An empty `paths` list checks nothing.
 6. Declare `architecture.structure.placements` for module types whose owning location is fixed, such
    as domain rule modules or external adapters.
 7. Tune `function_size` limits or declare project serializers under `type.broad.encoding` where
@@ -267,8 +276,9 @@ review each one with a full `--all` audit as described next rather than using it
 
 ### Discipline for changing the policy
 
-Changing thresholds, exclusions, owners, boundaries, placements, object-model paths or checker
-`enabled` flags is an architecture decision, not a way to clear findings. Both the initial policy and every later revision require a
+Changing `preset`, `overrides`, thresholds, exclusions, owners, boundaries, placements,
+object-model paths or checker `enabled` flags is an architecture decision, not a way to clear
+findings. Both the initial policy and every later revision require a
 full `--all` audit and human review before commit. While `.pluvy/pluvy.json` has staged changes in
 the Git index, `--staged` exits `2` rather than checking staged code against an unreviewed policy.
 Once committed, the revised policy takes effect immediately. If a pre-commit hook runs
@@ -297,11 +307,23 @@ pluvy --staged
 pluvy --base <commit>
 pluvy --root /path/to/project --all
 pluvy --all --format json
+pluvy --all --timings
+pluvy --all --format json --timings
+pluvy --all --config /path/to/policy.json
 ```
 
 `--root` defaults to the current directory (and must be the repository root in Git modes);
 `--config` defaults to `.pluvy/pluvy.json`. They combine as
 `pluvy --root /path/to/project --config .pluvy/pluvy.json --all`.
+In `--all` mode only, `--config` may also point to an absolute path outside `--root` as a strictly
+validated read-only input (`Policy: <path> (read-only input).` in text output,
+`"external_policy": "<path>"` in JSON); `--staged`, `--base` and any path containing `..` fail
+closed with exit code `2`.
+
+Pass `--timings` to record wall-clock durations for `prepare [project]` and each
+`bundle.<name> [<language>]` stage. When `--timings` is omitted, text and JSON outputs are
+unchanged. When enabled, text mode prints the timing table to `stderr` (keeping `stdout`
+machine-readable) and JSON mode adds a `timings` object with a sorted `stages` list.
 
 Exit codes:
 
@@ -326,8 +348,9 @@ Additional runtime rules:
 - Syntax errors emit a warning on `stderr` without changing the exit code; enabled rules continue on
   the recovered tree, so results on broken syntax may be incomplete.
 - `--format json` outputs `mode`, `scope`, `files`, `usage_files`, `disabled_checkers` and
-  `findings` (each with `severity`). Treat the JSON fields as implementation-defined across minor
-  upgrades rather than a frozen external schema.
+  `findings` (each with `severity`), plus `timings` only when `--timings` is passed and
+  `external_policy` only when `--all` loads an absolute `--config` path. Treat the JSON fields as
+  implementation-defined across minor upgrades rather than a frozen external schema.
 
 ### Troubleshooting
 

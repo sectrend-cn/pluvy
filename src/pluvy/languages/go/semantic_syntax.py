@@ -1,9 +1,11 @@
 """Go grammar interpretation for shared semantic analysis."""
 
+from functools import cached_property
+
 from tree_sitter import Node
 
 from pluvy.analysis.context import TreeContext
-from pluvy.languages.go.consumed_fields import GoConsumedFields
+from pluvy.languages.go.consumed_fields import GoFieldEvidence
 from pluvy.languages.semantic_nodes import SemanticNodes
 from pluvy.parsing.treesitter import field, spelling, walk
 from pluvy.semantics.index import SemanticIndex
@@ -38,8 +40,28 @@ class GoSemanticSyntax(SemanticNodes):
 
     block_scopes = frozenset({"block"})
 
+    @cached_property
+    def _import_specs_by_root(self) -> dict[int, tuple[ImportedName, ...]]:
+        """Retain one analysis session's interpreted import tables per snapshot."""
+        return {}
+
+    @cached_property
+    def _package_clauses_by_root(self) -> dict[int, str]:
+        """Retain one analysis session's package clauses per snapshot."""
+        return {}
+
+    def for_session(self) -> "GoSemanticSyntax":
+        """Give each analysis session its own per-snapshot interpretation."""
+        return GoSemanticSyntax()
+
+    @cached_property
+    def _field_evidence(self) -> GoFieldEvidence:
+        """Retain one session's proven reads for the snapshot set that proved them."""
+        return GoFieldEvidence()
+
     def consumed_fields(self, index: SemanticIndex) -> frozenset[int]:
-        return GoConsumedFields(index).used_declarations()
+        """Report the reads one snapshot contributes to its prepared set's proof."""
+        return self._field_evidence.contribution(index)
 
     def input_container(self, node: Node, parent: Node) -> bool:
         if parent.type == "expression_list":
@@ -109,6 +131,15 @@ class GoSemanticSyntax(SemanticNodes):
         return None
 
     def package(self, context: TreeContext) -> str:
+        """Read one snapshot's package clause once per analysis session."""
+        key = context.root.id
+        package = self._package_clauses_by_root.get(key)
+        if package is None:
+            package = self._package_clause(context)
+            self._package_clauses_by_root[key] = package
+        return package
+
+    def _package_clause(self, context: TreeContext) -> str:
         return next(
             (
                 spelling(node, context.source)
@@ -137,7 +168,20 @@ class GoSemanticSyntax(SemanticNodes):
             or (name == "main" and self.package(context) == "package main")
         )
 
+    def field_exported(self, name: str) -> bool:
+        """Go exposes only struct fields whose names begin with an upper-case letter."""
+        return name[:1].isupper()
+
     def imports(self, context: TreeContext) -> tuple[ImportedName, ...]:
+        """Read one snapshot's import table once per analysis session."""
+        key = context.root.id
+        imports = self._import_specs_by_root.get(key)
+        if imports is None:
+            imports = self._import_specs(context)
+            self._import_specs_by_root[key] = imports
+        return imports
+
+    def _import_specs(self, context: TreeContext) -> tuple[ImportedName, ...]:
         result: list[ImportedName] = []
         for node in walk(context.root):
             path = field(node, "path") if node.type == "import_spec" else None

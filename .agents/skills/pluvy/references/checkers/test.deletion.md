@@ -5,8 +5,9 @@
 Reports removed test files, assertion erosion in surviving changed test files, and
 changed snapshot paths when a changed audit runs.
 
-**Severity**: error for a removed test file or assertion erosion, and warning for a
-changed snapshot path.
+**Severity**: `"error"` by default for a removed test file or assertion erosion
+(configurable to `"warning"` via `severity`, which keeps findings without
+failing the gate), and always `"warning"` for a changed snapshot path.
 
 **Languages**: all supported languages.
 
@@ -45,6 +46,14 @@ an invalid directive and produces `type.suppression`. Disable the checker with
 `enabled: false` or tighten `paths`/`snapshot_paths` when a reduction is
 intentional. Deleted files are not analyzed inputs, so `Report.files` counts only
 the selected current sources; deletion findings are added from baseline evidence.
+When `test.deletion` is disabled across every possible scope (no `overrides`
+block can enable it), the CLI's optimistic precheck skips Git diff and baseline
+reads altogether. A path- or language-filtered disable (via `overrides`) does
+not guarantee avoiding baseline reads, so a deleted baseline blob its language
+cannot read as source text still fails closed with exit code 2. In report
+disclosure, `disabled_checkers` excludes `test.deletion` whenever it emitted any
+finding in that run (including a deleted-file or snapshot-only finding
+triggered via a scoped override).
 An unmerged index in `--staged` mode and a baseline blob its language cannot read
 as source text (non-UTF-8 content, except a Python source with a PEP 263 `coding`
 declaration) both fail closed with exit code 2.
@@ -88,18 +97,22 @@ deletion is reported:
 **Options**: `enabled` (boolean, default `true`); `paths` (tuple of strings,
 default the same 20 test-path globs as `test.integrity`); `snapshot_paths` (tuple
 of strings, default `("*.snap", "__snapshots__/*", "*/__snapshots__/*")`);
-`removed_assertions` (integer, at least 0, default `3`). Paths use the shared
+`removed_assertions` (integer, at least 0, default `3`); `severity` (`"error"`
+or `"warning"`, default `"error"`, governing removed test files and assertion
+erosion while changed snapshot paths stay warnings). Paths use the shared
 case-sensitive `fnmatchcase` dialect: `*` spans `/`, and `**` or brace alternation
 have no special meaning. An empty tuple selects no files, and the assertion
 threshold uses strict `>` semantics, so a fall equal to the limit passes.
 
-Correct — permit four removed assertions and restrict snapshots to one directory:
+Correct — permit four removed assertions, report deletions/erosion as warnings
+and restrict snapshots to one directory:
 
 ```json
 {
   "checkers": {
     "test.deletion": {
       "removed_assertions": 4,
+      "severity": "warning",
       "snapshot_paths": ["tests/snapshots/*"]
     }
   }

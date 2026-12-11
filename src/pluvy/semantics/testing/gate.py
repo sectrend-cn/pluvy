@@ -8,6 +8,7 @@ from pluvy.analysis.context import TreeContext
 from pluvy.diagnostics import Finding, SyntaxFailure
 from pluvy.policy.models import Policy
 from pluvy.policy.paths import matches
+from pluvy.policy.selection import CheckerSelection
 from pluvy.semantics.testing.contracts import BaselineParsing, TestBinding, TestSyntax
 from pluvy.semantics.testing.options import DELETION, TEST_DELETION
 from pluvy.source import Source
@@ -45,32 +46,39 @@ class TestDeletionGate:
         baselines: tuple[Source, ...],
         current: tuple[Source, ...],
         changed: tuple[str, ...],
-        policy: Policy,
+        selection: CheckerSelection,
     ) -> tuple[Finding, ...]:
-        """Evaluate every deletion signal unless the whole checker is disabled."""
-        disabled = policy.checkers.disabled_rules()
-        if all(rule in disabled for rule in self.rule_ids):
-            return ()
+        """Evaluate every deletion signal whose scope still enables the checker."""
+        policy = selection.policy
         findings = (
-            *self._deleted_findings(deleted, policy),
-            *self._erosion_findings(baselines, current, policy),
-            *self._snapshot_findings(changed, policy),
+            *self._deleted_findings(deleted, policy, selection),
+            *self._erosion_findings(baselines, current, policy, selection),
+            *self._snapshot_findings(changed, policy, selection),
         )
         return tuple(sorted(findings, key=_finding_key))
 
-    def _deleted_findings(self, deleted: tuple[Source, ...], policy: Policy) -> tuple[Finding, ...]:
+    def _in_scope(
+        self, source: Source, paths: tuple[str, ...], selection: CheckerSelection
+    ) -> bool:
+        """Report whether a source still contributes deletion evidence in its scope."""
+        return matches(source.path, paths) and DELETION not in selection.disabled_for(source)
+
+    def _deleted_findings(
+        self, deleted: tuple[Source, ...], policy: Policy, selection: CheckerSelection
+    ) -> tuple[Finding, ...]:
         paths = policy.checkers.test_deletion.paths
+        severity = policy.checkers.test_deletion.severity
         seen: set[str] = set()
         findings: list[Finding] = []
         for source in deleted:
-            if source.path in seen or not matches(source.path, paths):
+            if source.path in seen or not self._in_scope(source, paths, selection):
                 continue
             seen.add(source.path)
             binding = self.bindings.binding_for(source.language)
             if binding is None:
                 continue
             findings.append(
-                _file_finding(source.path, "error", self._deleted_message(binding, source, policy))
+                _file_finding(source.path, severity, self._deleted_message(binding, source, policy))
             )
         return tuple(findings)
 
@@ -93,13 +101,15 @@ class TestDeletionGate:
         baselines: tuple[Source, ...],
         current: tuple[Source, ...],
         policy: Policy,
+        selection: CheckerSelection,
     ) -> tuple[Finding, ...]:
         current_by_path = {source.path: source for source in current}
         paths = policy.checkers.test_deletion.paths
+        severity = policy.checkers.test_deletion.severity
         seen: set[str] = set()
         findings: list[Finding] = []
         for baseline in baselines:
-            if baseline.path in seen or not matches(baseline.path, paths):
+            if baseline.path in seen or not self._in_scope(baseline, paths, selection):
                 continue
             seen.add(baseline.path)
             target = current_by_path.get(baseline.path)
@@ -116,7 +126,7 @@ class TestDeletionGate:
             signal = self._erosion_signal(binding.syntax, before, after, policy)
             if signal is not None:
                 findings.append(
-                    _file_finding(baseline.path, "error", self._erosion_message(*signal))
+                    _file_finding(baseline.path, severity, self._erosion_message(*signal))
                 )
         return tuple(findings)
 
@@ -160,7 +170,9 @@ class TestDeletionGate:
             "reduction is intentional."
         )
 
-    def _snapshot_findings(self, changed: tuple[str, ...], policy: Policy) -> tuple[Finding, ...]:
+    def _snapshot_findings(
+        self, changed: tuple[str, ...], policy: Policy, selection: CheckerSelection
+    ) -> tuple[Finding, ...]:
         snapshot_paths = policy.checkers.test_deletion.snapshot_paths
         return tuple(
             _file_finding(
@@ -170,7 +182,7 @@ class TestDeletionGate:
                 "path is not a snapshot store, tighten test.deletion.snapshot_paths.",
             )
             for path in dict.fromkeys(changed)
-            if matches(path, snapshot_paths)
+            if DELETION not in selection.disabled_for_path(path) and matches(path, snapshot_paths)
         )
 
 

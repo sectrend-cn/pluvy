@@ -8,6 +8,9 @@ import pytest
 
 from pluvy.cli import main
 from pluvy.models import Report
+from pluvy.policy.models import Policy
+from pluvy.policy.selection import CheckerSelection
+from pluvy.source import Language, Source
 
 
 def _git(root: Path, *arguments: str) -> str:
@@ -685,7 +688,7 @@ _PYTHON_SUPPRESSION = _SuppressionSource(
     "test.py",
     "from typing import Any\n",
     "# pluvy: ignore-next-line type.annotation -- Serialized fixture.\n",
-    "x: Any = 1\n",
+    "x: Any = Any\n",
 )
 _GO_SUPPRESSION = _SuppressionSource(
     "test.go",
@@ -713,6 +716,7 @@ def test_python_changed_suppression_matrix(
     mode: str,
     operation: str,
 ) -> None:
+    """Keep a broad marker outside the annotation so the directive scope stays visible."""
     fixture = _PYTHON_SUPPRESSION
     _write_suppression_source(repository, fixture, "" if operation == "add" else fixture.directive)
     assert _git(repository, "add", fixture.filename) == ""
@@ -827,3 +831,217 @@ def test_directive_marker_in_diff_filename_does_not_expand_scope(
     source.write_text("type Old = any;\nexport const changed = 2;\n")
     assert main(["--root", str(repository), "--base", "HEAD", "--format", "json"]) == 0
     assert Report.model_validate_json(capsys.readouterr().out).findings == ()
+
+
+def test_warning_deletion_severity_keeps_findings_and_exits_zero(
+    repository: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (repository / "test_sample.py").write_text("def test_alpha() -> None:\n    assert 1 < 2\n")
+    _git(repository, "add", "test_sample.py")
+    _git(repository, "commit", "-qm", "test fixture")
+    (repository / ".pluvy/pluvy.json").write_text(
+        '{"checkers":{"test.deletion":{"severity":"warning"}}}\n'
+    )
+    (repository / "test_sample.py").unlink()
+    assert main(["--root", str(repository), "--base", "HEAD", "--format", "json"]) == 0
+    report = Report.model_validate_json(capsys.readouterr().out)
+    assert [(finding.rule, finding.severity) for finding in report.findings] == [
+        ("test.deletion", "warning")
+    ]
+    assert main(["--root", str(repository), "--base", "HEAD"]) == 0
+    output = capsys.readouterr().out
+    assert "warning: test.deletion" in output
+
+
+def test_absolute_config_is_a_read_only_input(
+    repository: Path,
+    tmp_path_factory: pytest.TempPathFactory,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    external = tmp_path_factory.mktemp("outside") / "policy.json"
+    document = '{"checkers":{"type.signature":{"enabled":false}}}'
+    external.write_text(document)
+    (repository / "app.py").write_text("def run(value):\n    return value\n")
+    options = ["--root", str(repository), "--all", "--config", str(external)]
+    assert main([*options, "--format", "json"]) == 0
+    report = Report.model_validate_json(capsys.readouterr().out)
+    assert report.external_policy == str(external)
+    assert report.disabled_checkers == ("type.signature",)
+    assert external.read_text() == document
+    assert main(options) == 0
+    assert f"Policy: {external} (read-only input)." in capsys.readouterr().out
+
+
+def test_absolute_config_inside_root_keeps_the_neutral_wording(
+    repository: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    internal = repository / "policy.json"
+    internal.write_text("{}\n")
+    options = ["--root", str(repository), "--all", "--config", str(internal)]
+    assert main(options) == 0
+    output = capsys.readouterr().out
+    assert f"Policy: {internal} (read-only input)." in output
+    assert "outside" not in output
+
+
+def test_absolute_config_fails_closed_outside_full_audits(
+    repository: Path, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    outside = tmp_path_factory.mktemp("outside")
+    assert main(["--root", str(repository), "--all", "--config", str(outside / "absent.json")]) == 2
+    malformed = outside / "malformed.json"
+    malformed.write_text('{"unknown":true}')
+    assert main(["--root", str(repository), "--all", "--config", str(malformed)]) == 2
+    external = outside / "policy.json"
+    external.write_text("{}\n")
+    assert main(["--root", str(repository), "--staged", "--config", str(external)]) == 2
+    assert main(["--root", str(repository), "--base", "HEAD", "--config", str(external)]) == 2
+
+
+def test_timings_in_git_modes_stay_off_stdout(
+    repository: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (repository / "app.py").write_text("def run() -> int:\n    return 2\n")
+    assert _git(repository, "add", "app.py") == ""
+    assert main(["--root", str(repository), "--staged", "--timings"]) == 0
+    staged = capsys.readouterr()
+    assert "Stage timings:" not in staged.out
+    assert "Stage timings:" in staged.err
+    assert main(["--root", str(repository), "--base", "HEAD", "--format", "json", "--timings"]) == 0
+    report = Report.model_validate_json(capsys.readouterr().out)
+    assert report.timings is not None
+    scopes = [(stage.stage, stage.language) for stage in report.timings.stages]
+    assert scopes == sorted(scopes)
+    assert ("prepare", "project") in scopes
+    assert any(stage.startswith("bundle.") for stage, _ in scopes)
+
+
+def test_globally_disabled_deletion_skips_baseline_reads(
+    repository: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (repository / ".pluvy/pluvy.json").write_text(
+        '{"checkers":{"test.deletion":{"enabled":false}}}\n'
+    )
+    _git(repository, "add", ".pluvy/pluvy.json")
+    _git(repository, "commit", "-qm", "disable deletion")
+    (repository / "test_sample.py").write_bytes(b"\xff\xfe not utf-8")
+    _git(repository, "add", "test_sample.py")
+    _git(repository, "commit", "-qm", "binary baseline")
+    (repository / "test_sample.py").unlink()
+    assert main(["--root", str(repository), "--base", "HEAD", "--format", "json"]) == 0
+    report = Report.model_validate_json(capsys.readouterr().out)
+    assert report.findings == ()
+    assert report.disabled_checkers == ("test.deletion",)
+
+
+def test_path_scoped_deletion_enable_keeps_the_check(
+    repository: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (repository / "test_sample.py").write_text("def test_alpha() -> None:\n    assert 1 < 2\n")
+    (repository / ".pluvy/pluvy.json").write_text(
+        '{"preset":"minimal","overrides":[{"enable":["test.deletion"],"paths":["*.py"]}]}\n'
+    )
+    _git(repository, "add", "test_sample.py", ".pluvy/pluvy.json")
+    _git(repository, "commit", "-qm", "scoped deletion")
+    (repository / "test_sample.py").unlink()
+    assert main(["--root", str(repository), "--base", "HEAD", "--format", "json"]) == 1
+    report = Report.model_validate_json(capsys.readouterr().out)
+    assert [(finding.path, finding.rule) for finding in report.findings] == [
+        ("test_sample.py", "test.deletion")
+    ]
+    assert "test.deletion" not in report.disabled_checkers
+
+
+def test_scoped_usage_enable_keeps_reference_evidence(
+    repository: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (repository / "models.py").write_text("class Item:\n    value: int = 1\n")
+    (repository / "consumer.py").write_text(
+        "from models import Item\n\n\ndef read(item: Item) -> int:\n    return item.value\n"
+    )
+    (repository / ".pluvy/pluvy.json").write_text(
+        '{"checkers":{"unused.parameter":{"enabled":false},'
+        '"unused.function":{"enabled":false},"unused.field":{"enabled":false},'
+        '"unused.return":{"enabled":false}},'
+        '"overrides":[{"enable":["unused.field"],"paths":["models.py"]}]}\n'
+    )
+    _git(repository, "add", "models.py", "consumer.py", ".pluvy/pluvy.json")
+    _git(repository, "commit", "-qm", "usage fixture")
+    (repository / "models.py").write_text("class Item:\n    value: int = 2\n")
+    _git(repository, "add", "models.py")
+    assert main(["--root", str(repository), "--staged", "--format", "json"]) == 0
+    report = Report.model_validate_json(capsys.readouterr().out)
+    assert report.findings == ()
+    assert report.usage_files >= 1
+
+
+def test_unchanged_changed_audit_discloses_every_scope_disables(
+    repository: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (repository / ".pluvy/pluvy.json").write_text('{"preset":"minimal"}\n')
+    _git(repository, "add", ".pluvy/pluvy.json")
+    _git(repository, "commit", "-qm", "minimal policy")
+    assert main(["--root", str(repository), "--base", "HEAD", "--format", "json"]) == 0
+    report = Report.model_validate_json(capsys.readouterr().out)
+    assert report.files == 0
+    assert "type.signature" in report.disabled_checkers
+
+
+def test_path_scoped_semantic_enable_prepares_evidence_in_changed_audits(
+    repository: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (repository / ".pluvy/pluvy.json").write_text(
+        '{"preset":"minimal","checkers":{"imports.wildcard":{"enabled":false}},'
+        '"overrides":[{"enable":["unused.function"],"paths":["app.py"]}]}\n'
+    )
+    assert _git(repository, "add", ".pluvy/pluvy.json") == ""
+    assert _git(repository, "commit", "-qm", "scoped semantic policy") == ""
+    (repository / "app.py").write_text("def _unused_helper() -> int:\n    return 1\n")
+    assert main(["--root", str(repository), "--base", "HEAD", "--format", "json"]) == 1
+    report = Report.model_validate_json(capsys.readouterr().out)
+    assert [(finding.path, finding.rule) for finding in report.findings] == [
+        ("app.py", "unused.function")
+    ]
+    assert _git(repository, "add", "app.py") == ""
+    assert main(["--root", str(repository), "--staged", "--format", "json"]) == 1
+    staged = Report.model_validate_json(capsys.readouterr().out)
+    assert [(finding.path, finding.rule) for finding in staged.findings] == [
+        ("app.py", "unused.function")
+    ]
+
+
+def test_snapshot_only_deletion_enable_is_not_disclosed_as_disabled(
+    repository: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (repository / "widget.snap").write_text("recorded\n")
+    (repository / ".pluvy/pluvy.json").write_text(
+        '{"preset":"minimal","overrides":[{"enable":["test.deletion"],"paths":["*.snap"]}]}\n'
+    )
+    assert _git(repository, "add", "widget.snap", ".pluvy/pluvy.json") == ""
+    assert _git(repository, "commit", "-qm", "snapshot fixture") == ""
+    (repository / "widget.snap").write_text("changed\n")
+    assert main(["--root", str(repository), "--base", "HEAD", "--format", "json"]) == 0
+    report = Report.model_validate_json(capsys.readouterr().out)
+    assert [(finding.path, finding.severity) for finding in report.findings] == [
+        ("widget.snap", "warning")
+    ]
+    assert report.files == 0
+    assert "test.deletion" not in report.disabled_checkers
+
+
+def test_written_minimal_policy_keeps_the_cli_disclosure(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    policy = Policy.model_validate_json('{"preset":"minimal"}')
+    source = Source("app.py", b"def run(value):\n    return value\n", Language.PYTHON)
+    (tmp_path / ".pluvy").mkdir()
+    policy_path = Path(tmp_path / ".pluvy/pluvy.json")
+    policy_path.write_text(policy.model_dump_json(by_alias=True))
+    (tmp_path / "app.py").write_bytes(source.content)
+    assert main(["--root", str(tmp_path), "--all", "--format", "json"]) == 0
+    report = Report.model_validate_json(capsys.readouterr().out)
+    assert report.disabled_checkers == tuple(
+        sorted(CheckerSelection(policy).disabled_checkers((source,)))
+    )
+    assert "type.signature" in report.disabled_checkers
+    assert '"enabled"' not in policy_path.read_text()

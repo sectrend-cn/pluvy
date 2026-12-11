@@ -9,10 +9,13 @@ unused approved next-line exceptions.
 
 **Languages**: every analyzer.
 
-Shared foreign directives are reported in every supported language: `noqa`,
-`type: ignore`, `pyright: ignore`, `mypy: ignore`, the `@ts-ignore` family, the
-`eslint-disable` family, `nolint` and `lint:ignore`. Three further marker families
-are language-specific:
+Shared foreign directives are reported in every supported language unless
+allowlisted in `external_directives` (default empty): `noqa`,
+`type: ignore`, `pyright: ignore`, `mypy: ignore`, the `@ts-ignore` family
+(`@ts-ignore`, `@ts-nocheck`, `@ts-expect-error`), the `eslint-disable` family
+(`eslint-disable`, `eslint-disable-next-line`, `eslint-disable-line`), `nolint`
+and `lint:ignore`. Three further marker families are language-specific and
+cannot be allowlisted through `external_directives`:
 
 | Language | Markers |
 | --- | --- |
@@ -39,24 +42,51 @@ Only the `no_type_check(...)` call form additionally reports `type.assertion`.
 
 ## Configuration
 
-**Options**: None beyond `enabled` (boolean, default `true`).
+**Options**: `enabled` (boolean, default `true`); `external_directives` (list of
+non-empty directive strings, default `[]`).
 
-Correct — disabling reports nothing, and no approval file or hash is involved:
+- Leaving `external_directives` empty preserves the default behavior unchanged:
+  any comment containing a recognized shared foreign directive produces one
+  finding anchored at the comment's start line and column.
+- When `external_directives` is non-empty, each configured entry is normalized
+  by trimming leading/trailing whitespace and collapsing internal whitespace
+  runs to a single space, then matched case-sensitively and exactly against each
+  recognized shared directive in the comment. Empty or whitespace-only entries
+  fail configuration validation.
+- Matching runs per directive: a comment mixing allowlisted and disallowed
+  directives still reports every disallowed directive, anchored at each
+  disallowed directive's own start line and column (including across multi-line
+  block comments).
+- `pluvy:` directives are unaffected (existing behavior: a `pluvy:` candidate
+  comment skips external-directive scanning). Writing language-owned markers
+  (Java `NOSONAR`/`CHECKSTYLE:OFF`/`noinspection`/`@SuppressWarnings`/`@SuppressFBWarnings`,
+  Rust `#[allow]`/`#[expect]`, Python `no_type_check`/`no_type_check_decorator`)
+  into `external_directives` is accepted if non-blank but has no exempting
+  effect; those markers remain reported.
+
+Correct — allow specific shared external directives while keeping all others and
+all language-owned markers reported:
 
 ```json
 {
   "checkers": {
-    "type.suppression": {"enabled": false}
+    "type.suppression": {
+      "external_directives": ["noqa", "nolint"]
+    }
   }
 }
 ```
 
-Incorrect — unknown option:
+Incorrect — blank directive entries and unknown options fail configuration
+validation:
 
 ```json
 {
   "checkers": {
-    "type.suppression": {"allow_reasons": []}
+    "type.suppression": {
+      "external_directives": ["   "],
+      "allow_reasons": []
+    }
   }
 }
 ```

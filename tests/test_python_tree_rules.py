@@ -74,13 +74,13 @@ def test_async_signature_preserves_parameter_order_and_receiver_exemption() -> N
 
 
 def test_annotation_and_escape_locations_use_utf8_columns() -> None:
-    code = "from typing import Any as Payload\n名字: Payload = None\n"
+    code = "from typing import Any as Payload\n名字: Payload = Payload\n"
     findings = tuple(
         finding for finding in _findings(code) if finding.rule in {"type.annotation", "type.broad"}
     )
     assert {(finding.rule, finding.line, finding.column) for finding in findings} == {
         ("type.annotation", 2, 9),
-        ("type.broad", 2, 9),
+        ("type.broad", 2, 19),
     }
 
 

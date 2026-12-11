@@ -34,7 +34,8 @@ preceding attribute (such as `#[test]`, `#[no_mangle]` or `#[tokio::main]`),
 trait declarations, trait-default methods and every method of an `impl Trait for
 Type` block keep external-use contracts, as does a root-level `fn main` outside
 `lib.rs` (that exemption applies only to `unused.function`; `fn main` remains a
-candidate under `architecture.object_model`, as in Go). Functions, methods and
+candidate under `architecture.object_model`, because Rust checks the leading `_`
+rather than Go's uppercase export rule). Functions, methods and
 named closures starting with `_` follow rustc's convention and are never
 candidates. Only an unannotated, non-`pub` free function, inherent `impl` method
 or single-`let` named closure without a resolved reference is a candidate.

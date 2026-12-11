@@ -16,9 +16,10 @@ compatibility behavior.
 | Checker configuration | Owner-local typed fragments declare schemas and identities; `policy.models.Checkers` explicitly composes them |
 | Application policy | `AnalysisProfile` specifies required diagnostic coverage and explicitly unavailable optional analysis |
 | Composition | `plugins/builtins.py` connects language adapters, shared rules and language-specific checks |
-| Execution | `TypedAnalyzer` validates its composition, uses the session's parse and runs enabled bundles |
-| Session lifetime | `AnalysisSession` owns exact snapshot parsing, reusable semantic evidence and session-scoped adapter instances created by `for_session()` within one execution |
-| Registration | Language discovery and rule ownership are registered separately; `AnalyzerRegistry` validates composed analyzers |
+| Execution | `TypedAnalyzer` validates its composition, checks session policy compatibility, uses the session's parse and runs enabled bundles |
+| Session lifetime | `AnalysisSession` owns exact snapshot parsing, reusable semantic evidence, optional `RunTimings` and session-scoped adapter instances created by `for_session()` within one execution |
+| Switch resolution | `CheckerSelection` (`policy/selection.py`) is the single authoritative switch resolver across `preset`, explicit `enabled` flags and ordered `overrides` |
+| Registration | Language discovery and rule ownership are registered separately; `AnalyzerRegistry` validates composed analyzers and policy language filters |
 
 Checker configuration and its compatibility contract are described in
 [Checker-owned registration](#checker-owned-registration).
@@ -48,8 +49,21 @@ construction and dispatches on no language identity; the CLI and snapshot
 infrastructure stay outside domain analysis. Snapshot identity includes content
 and grammar, so staged and working-tree sources never share stale evidence.
 Conflicting contents for one semantic module within one execution are rejected
-explicitly, sessions reject a different policy, and a selected source snapshot
-takes precedence over a reference with the same language and path.
+explicitly, sessions reject a different policy (comparing both Pydantic value
+equality and effective `disabled_everywhere()` switches so two value-equal
+policies with different explicit switches cannot share a session), and a
+selected source snapshot takes precedence over a reference with the same
+language and path.
+
+`ObjectDesignRule` (`architecture/design.py`) delegates module-function
+publicity to the narrow `PublicFunctionSyntax` protocol
+(`architecture/design_contracts.py`), defaulting to `UnderscoreVisibility` while
+Go composition binds `GoDesignVisibility` (`languages/go/syntax.py`, exported
+uppercase-initial package-level functions) through `_Capabilities.visibility` in
+`plugins/builtins.py`. Neither `ObjectDesignRule` nor `ArchitectureRule` checks
+`.enabled` internally; `CheckerSelection` supplies per-source disabled rules
+uniformly to `BundleRegistry.run` (bundle skip and per-finding filtering) and
+`TypedAnalyzer._findings`.
 
 Java is registered through the same composition. Its grammar interpretation
 and type policy live in `languages/java/`; shared engines never import that
@@ -112,7 +126,43 @@ Session-scoped adapter instances are created through `for_session()`.
 `AnalysisSession` caches one session-scoped instance per composed adapter
 instance by object identity (holding the composed instance so dataclass-derived
 adapters work without custom equality handling), calling `for_session()` once
-per composed adapter per session. `RustSemanticSyntax.for_session()` returns a
+per composed adapter per session.
+
+`GoSemanticSyntax.for_session()` returns a fresh per-session instance that
+caches interpreted import tables (`_import_specs_by_root`) and package clauses
+(`_package_clauses_by_root`) keyed by `context.root.id`, together with a
+session-scoped `GoFieldEvidence` (`languages/go/consumed_fields.py`).
+`GoValueOrigins` reads imports on demand through `index.syntax.imports(index.context)`
+instead of eagerly parsing every peer snapshot's imports, and `ProjectUsage`
+computes same-package groups once during construction. During `ProjectUsage.evidence()`,
+`GoFieldEvidence` proves the prepared Go snapshots once with one shared
+`(scope.node.id, mode)` `visited` expansion set across all snapshots owned by
+that session's syntax instance, records only each snapshot's own traversal
+reads, releases `visited` when the proof finishes, and retains the per-snapshot
+contributions bound by object identity (`is`) to the `snapshot_indexes` mapping
+instance published by `ProjectUsage.prepare()`. Re-preparing a session publishes
+a new `snapshot_indexes` mapping and triggers a fresh proof; this relies on the
+published mapping not being mutated in place. Individual snapshot contributions
+depend on traversal order, while the project-wide union and reported findings
+remain unchanged.
+
+Inside `SemanticIndex`, outermost `resolve(node)` and `value_scope(value)` calls
+open a private `_ResolutionQuery` instance that memoizes symbol and value-scope
+answers (including unresolved `None` results) keyed by `(root.id, node.id)` and
+clears `_resolution_query` in a `finally` block. When resolution forwards across
+snapshots to another owning `SemanticIndex`, the caller saves and restores the
+owner's active `_resolution_query` around the call so cross-snapshot recursion
+reuses the same query without leaking state. No global, module-level or
+persistent cache is kept across calls, `refresh()` passes or sessions.
+
+Measured verification on this caching design: a 13-segment member chain across
+Java, Go and Python dropped from 8,191 to 13 `member_parts` calls in a single
+`resolve`, and a synthetic 80 / 160 / 320-file Go benchmark dropped from
+1.53s / 3.62s / 11.14s to 1.34s / 2.39s / 4.01s with unchanged findings (apart
+from intentional exported-field exemptions). A real 331-file repository and the
+reported 45s runtime issue were not reproduced or verified.
+
+`RustSemanticSyntax.for_session()` returns a
 fresh instance per `AnalysisSession` whose `ModuleUses`, `ImportEvidence`,
 renamed/aliased type-name (`_renamed`) and expanded `use`/declaration
 (`_expanded`) caches are plain dictionaries keyed by snapshot root
@@ -131,7 +181,7 @@ items, attributed items, trait and trait-impl methods, root `fn main` outside
 `_`-prefixed names, matching rustc's dead-code conventions. Rust registers no
 failure-flow rule because it has no exception handlers.
 
-Shared semantic analysis exposes eight narrow adapter hooks with safe defaults
+Shared semantic analysis exposes nine narrow adapter hooks with safe defaults
 on `SemanticNodes` so existing languages retain unchanged behavior:
 `BindingSyntax.sequential_scope(node)` defaults to `False` (when `True`, a
 declaration, `let` condition/chain with binding leaves, or `match_pattern`
@@ -169,7 +219,10 @@ auxiliary indexing (constructed per `interop_group()` only for groups that
 have a `parameter_property_syntax()` provider, namely the default `""` group
 when a TypeScript/TSX snapshot is present, while skipping `"rust"`) never cross between
 Rust and any other language (`tests/test_interop_groups.py` guards this
-isolation); and `BindingSyntax.result_type(node, declared)` separates a
+isolation); `SemanticSyntax.field_exported(name)` defaults to `False` (keeping
+all other languages unchanged) while `GoSemanticSyntax` returns
+`name[:1].isupper()`, exempting exported Go struct fields from `unused.field`
+without affecting unexported fields; and `BindingSyntax.result_type(node, declared)` separates a
 function's declared result from its type evidence.
 
 `BindingSyntax.result_type(node, declared)` defaults to returning `declared`
@@ -305,12 +358,79 @@ checker definitions, and contributes `CheckerState` values through cooperative
 and an enable flag. Option payloads remain in their original concrete fields;
 there is no heterogeneous option store, cast, dynamic model or serialization step.
 
-`disabled_checkers()` and `disabled_rules()` consume those states uniformly.
+`CheckerSelection` (`policy/selection.py`) is the single authoritative switch
+resolver over `CheckerConfiguration.checker_states()`. It composes ordered
+switch layers from lowest to highest precedence:
+
+1. **`preset` baseline**: `"all"` initializes every registered checker from its
+   `CheckerState.enabled` default (preserving extension checkers that default to
+   `False`), whereas `"minimal"` enables only `architecture.import`,
+   `architecture.owner`, `architecture.structure`, `architecture.object_model`
+   and `imports.wildcard`.
+2. **Explicit `enabled` switches**: `CheckerConfiguration.explicit_states()`
+   reads each option model's `model_fields_set` (via `_options()`, which narrows
+   the dynamic attribute with `isinstance(..., CheckerOptions)` and raises
+   `TypeError` on non-conforming custom subclasses) so writing thresholds or
+   paths never implicitly enables a checker.
+3. **Ordered `overrides`**: each `CheckerOverride` applies `enable` and
+   `disable` in written order (later blocks win; overrides only flip switches
+   and never carry thresholds) using `policy.paths.matches` and registered
+   language identities (`str.isidentifier()` validated on `CheckerOverride`,
+   registered membership validated by `AnalyzerRegistry.validate_policy_languages`).
+
+`CheckerSelection` exposes four exact projections (`disabled_for(source)`,
+`disabled_for_path(path)`, `disabled_for_language(language)`,
+`disabled_everywhere()`), two optimistic projections (`optimistic_disabled()`
+and `optimistic_disabled_for_language(language)`, always a subset of the
+corresponding exact projection and used strictly for prechecks and semantic
+evidence preparation so path- or language-scoped enables never lose required
+evidence), and `disabled_checkers(sources, reported)` for report disclosure
+(including only checkers disabled everywhere, disabled on every audited source,
+and not responsible for any diagnostic ID in `reported`, so reports never
+contradict their own findings). `AnalyzerRegistry.analyze_sources` queries each
+analyzer's protocol method `needs_semantics(policy)` without a source, which
+evaluates `optimistic_disabled_for_language` (preparing conservatively—possibly
+extra, never missing—while `TypedAnalyzer.analyze` / `_context` evaluates exact
+`disabled_for(source)`).
+
 `function_size` declares its five diagnostic IDs at its owner; it needs no special
 branch in shared policy code. Rule implementations and built-in requirement
 profiles reference the same definitions. Validation rejects duplicate names,
 empty/duplicate diagnostic IDs, overlapping diagnostic ownership and differences
 between registered checker names and the composed schema's field aliases.
+
+To preserve `preset` semantics across JSON round trips, `CheckerOptions`
+registers `@model_serializer(mode="wrap", when_used="json")`: when `"enabled"`
+is not in `model_fields_set`, JSON-mode serialization omits only the single
+effective output key according to three-state `SerializationInfo.by_alias`
+(`True` drops `serialization_alias or "enabled"`, `False` drops `"enabled"`, and
+`None` falls back to `bool(model_config.get("serialize_by_alias", False))`),
+keeping explicit `true`/`false` and any neighboring fields intact.
+
+Known serialization and runtime limits:
+
+- Python-mode `model_dump()` does not run the JSON-mode serializer, so
+  re-validating that full dictionary as a `Policy` (via `model_validate()` or
+  manual `json.dumps` to disk) turns default switches into explicit switches and
+  does not preserve `preset: "minimal"`. Use `model_dump_json(by_alias=True)` or
+  `model_dump(mode="json")` when preserving presets, and read JSON-mode output
+  back with `model_validate_json()` (`strict=True`).
+- `serialize_by_alias` config-driven fallback is supported by Pydantic 2.11+
+  (verified on Pydantic 2.13.5); Pydantic 2.10 compatibility for that fallback
+  is unverified and may emit warnings, whereas explicit `by_alias=True`/`False`
+  does not depend on it.
+- `CheckerConfiguration._options()` raises `TypeError` for non-`CheckerOptions`
+  custom attributes; CLI `main()` does not catch `TypeError` (unreachable for
+  built-in schemas).
+- Execution timing is passed explicitly without global state: `RunTimings`
+  (`analysis/timings.py`) flows through `AnalysisSession.timings` and
+  `BundleRegistry.run`, emitting deterministic `StageTiming` entries inside
+  `TimingReport` (`diagnostics.py`) on `Report.timings` (`prepare` / `project`
+  and `bundle.<name>` per language). `Report.timings` and `Report.external_policy`
+  are `None` when not enabled and omitted from JSON via `exclude_none=True`.
+- Unverified areas: real 331-file repositories, non-Linux platforms, Python
+  full-repository hotspots, large-repository JSON serialization performance, and
+  end-to-end third-party extension runs.
 
 A new checker contributes a typed fragment and adds that fragment to the explicit
 application composition. Its schema, defaults and disabled-diagnostic expansion

@@ -1,6 +1,8 @@
 """Type and syntax checker switches shared across language implementations."""
 
-from pydantic import Field
+from typing import Annotated
+
+from pydantic import Field, field_validator
 
 from pluvy.policy.contracts import (
     CheckerConfiguration,
@@ -25,6 +27,8 @@ UNION = "type.union"
 
 TYPE_CONTRACT = CheckerDefinition("type.contract", (NULLABLE, UNION))
 
+type ExternalDirective = Annotated[str, Field(min_length=1)]
+
 
 class TypeContractOptions(CheckerOptions):
     """Limit nullable declarations, nullish fallbacks and union membership."""
@@ -32,6 +36,30 @@ class TypeContractOptions(CheckerOptions):
     max_members: int = Field(default=4, ge=1)
     optional_fields: int = Field(default=3, ge=1)
     null_defaults: int = Field(default=3, ge=1)
+
+
+class TypeSuppressionOptions(CheckerOptions):
+    """Keep project-approved external tool directives explicit and limited.
+
+    Entries name one directive of the shared external-tool suppression syntax, for
+    example ``type: ignore`` or ``noqa``. Matching ignores the whitespace that
+    syntax already absorbs: entries and matched directives are compared after
+    trailing and repeated whitespace is collapsed to one space. An entry that is
+    empty or blank after that normalization fails configuration validation. Only
+    directives the shared syntax recognizes can be allowed; ``pluvy:`` directives,
+    language-owned markers and ``type.suppression`` itself stay reportable.
+    """
+
+    external_directives: tuple[ExternalDirective, ...] = ()
+
+    @field_validator("external_directives")
+    @classmethod
+    def normalize_directives(cls, directives: tuple[str, ...]) -> tuple[str, ...]:
+        """Reject blank entries and store the documented comparison form."""
+        normalized = tuple(" ".join(directive.split()) for directive in directives)
+        if any(not directive for directive in normalized):
+            raise ValueError("External directives must name a directive")
+        return normalized
 
 
 class TypeCheckers(CheckerConfiguration):
@@ -52,8 +80,8 @@ class TypeCheckers(CheckerConfiguration):
         validation_alias=ASSERTION.name,
         serialization_alias=ASSERTION.name,
     )
-    type_suppression: CheckerOptions = Field(
-        default=CheckerOptions(),
+    type_suppression: TypeSuppressionOptions = Field(
+        default=TypeSuppressionOptions(),
         validation_alias=SUPPRESSION.name,
         serialization_alias=SUPPRESSION.name,
     )

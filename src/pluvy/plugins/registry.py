@@ -2,9 +2,11 @@
 
 from pluvy.analysis.contracts import Analyzer
 from pluvy.analysis.session import AnalysisSession, SemanticBinding
+from pluvy.analysis.timings import RunTimings
 from pluvy.diagnostics import AnalysisError, Finding
 from pluvy.plugins.languages import LanguageRegistry
 from pluvy.policy.models import Policy
+from pluvy.policy.selection import CheckerSelection
 from pluvy.source import Language, Source
 
 
@@ -50,15 +52,30 @@ class AnalyzerRegistry:
         """Convert stored source bytes to snapshot UTF-8 with the language's own encoding."""
         return self._languages.to_utf8(language, path, content)
 
+    def validate_policy_languages(self, policy: Policy) -> None:
+        """Reject policy language filters that name no registered language identity."""
+        registered = {str(language) for language in self._analyzers}
+        unknown = sorted(
+            {
+                language
+                for override in policy.overrides
+                for language in override.languages
+                if language not in registered
+            }
+        )
+        if unknown:
+            raise AnalysisError(f"Unknown language filters: {', '.join(unknown)}")
+
     def analyze(
         self, source: Source, policy: Policy, session: AnalysisSession | None = None
     ) -> tuple[Finding, ...]:
         """Run the required analyzer and fail closed if it is absent or broken."""
+        self.validate_policy_languages(policy)
         analyzer = self._analyzers.get(source.language)
         if analyzer is None:
             raise AnalysisError(f"No required analyzer registered for {source.language}")
         analyzer.validate()
-        disabled = policy.checkers.disabled_rules()
+        disabled = CheckerSelection(policy).disabled_for(source)
         if all(rule in disabled for rule in analyzer.rule_ids):
             return ()
         try:
@@ -72,12 +89,17 @@ class AnalyzerRegistry:
             raise AnalysisError(f"Analyzer {analyzer.name} failed: {error}") from error
 
     def analyze_sources(
-        self, sources: tuple[Source, ...], policy: Policy, references: tuple[Source, ...] = ()
+        self,
+        sources: tuple[Source, ...],
+        policy: Policy,
+        references: tuple[Source, ...] = (),
+        timings: RunTimings | None = None,
     ) -> tuple[Finding, ...]:
         """Prepare project evidence before local rules consume shared contexts."""
+        self.validate_policy_languages(policy)
         for analyzer in self._analyzers.values():
             analyzer.validate()
-        session = AnalysisSession(policy)
+        session = AnalysisSession(policy, timings)
         needs_semantics = any(
             self._analyzers[source.language].needs_semantics(policy)
             for source in sources

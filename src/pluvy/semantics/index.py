@@ -8,6 +8,14 @@ from pluvy.semantics.declarations import ScopeDeclarations
 from pluvy.semantics.model import Scope, SemanticSyntax, Symbol, SymbolKind
 
 
+class _ResolutionQuery:
+    """Hold one outermost query's symbolic and value-scope answers across snapshots."""
+
+    def __init__(self) -> None:
+        self.symbols: dict[tuple[int, int], Symbol | None] = {}
+        self.scopes: dict[tuple[int, int], Scope | None] = {}
+
+
 class SemanticIndex:
     """Own one snapshot's scopes, declarations, resolved reads and external uses."""
 
@@ -26,6 +34,7 @@ class SemanticIndex:
         self.attached_members: dict[int, Symbol] = {}
         self._roots: dict[int, Node] = {}
         self._annotated: dict[int, bool] = {}
+        self._resolution_query: _ResolutionQuery | None = None
         ScopeDeclarations(self).declare(context.root, 0)
         self._imports()
         self._receivers()
@@ -40,7 +49,11 @@ class SemanticIndex:
 
     def owner_index(self, node: Node) -> "SemanticIndex":
         """Locate the snapshot index that owns the node's syntax tree."""
-        return self.snapshot_indexes.get(self._root(node).id, self)
+        return self._owner_of(self._root(node))
+
+    def _owner_of(self, root: Node) -> "SemanticIndex":
+        """Locate the snapshot index that owns a node's whole syntax tree."""
+        return self.snapshot_indexes.get(root.id, self)
 
     def symbols(self) -> tuple[Symbol, ...]:
         """Collect each declaration and attached method this snapshot owns once."""
@@ -70,10 +83,40 @@ class SemanticIndex:
         return self.peer_symbols.get(name)
 
     def resolve(self, node: Node) -> Symbol | None:
-        """Resolve a node in the index that owns its syntax tree."""
-        owner = self.owner_index(node)
+        """Resolve a node in the index that owns its syntax tree.
+
+        The outermost call of a query owns the answers it reuses; nested and
+        cross-snapshot calls share that state, which is discarded however the
+        outermost call returns.
+        """
+        query = self._resolution_query
+        if query is not None:
+            return self._resolved_symbol(query, node)
+        query = _ResolutionQuery()
+        self._resolution_query = query
+        try:
+            return self._resolved_symbol(query, node)
+        finally:
+            self._resolution_query = None
+
+    def _resolved_symbol(self, query: _ResolutionQuery, node: Node) -> Symbol | None:
+        """Reuse one query's answer for a node, including an unresolved answer."""
+        root = self._root(node)
+        owner = self._owner_of(root)
         if owner is not self:
-            return owner.resolve(node)
+            previous = owner._resolution_query
+            owner._resolution_query = query
+            try:
+                return owner._resolved_symbol(query, node)
+            finally:
+                owner._resolution_query = previous
+        key = (root.id, node.id)
+        if key not in query.symbols:
+            query.symbols[key] = self._resolve_owned(node)
+        return query.symbols[key]
+
+    def _resolve_owned(self, node: Node) -> Symbol | None:
+        """Resolve one node this index owns without reading the query."""
         if self.syntax.reference(node):
             return self._resolved_reference(node)
         if self.syntax.member_expression(node):
@@ -400,10 +443,37 @@ class SemanticIndex:
         return self.scopes[local] if local is not None else self.imported_classes.get(name)
 
     def value_scope(self, value: Node | None) -> Scope | None:
-        if value is not None and (owner := self.owner_index(value)) is not self:
-            return owner.value_scope(value)
+        """Locate the class scope a value belongs to using one outermost query."""
         if value is None:
             return None
+        query = self._resolution_query
+        if query is not None:
+            return self._value_scope(query, value)
+        query = _ResolutionQuery()
+        self._resolution_query = query
+        try:
+            return self._value_scope(query, value)
+        finally:
+            self._resolution_query = None
+
+    def _value_scope(self, query: _ResolutionQuery, value: Node) -> Scope | None:
+        """Reuse one query's answer for a value, including an unproven answer."""
+        root = self._root(value)
+        owner = self._owner_of(root)
+        if owner is not self:
+            previous = owner._resolution_query
+            owner._resolution_query = query
+            try:
+                return owner._value_scope(query, value)
+            finally:
+                owner._resolution_query = previous
+        key = (root.id, value.id)
+        if key not in query.scopes:
+            query.scopes[key] = self._value_scope_owned(value)
+        return query.scopes[key]
+
+    def _value_scope_owned(self, value: Node) -> Scope | None:
+        """Read one value's class scope this index owns without reading the query."""
         value = self.syntax.single_value(value)
         node = self._spelled_value_type(value)
         if node is not None:

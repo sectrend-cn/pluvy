@@ -28,6 +28,7 @@ from pluvy.policy.models import (
     FunctionSizeOptions,
     Policy,
 )
+from pluvy.policy.selection import CheckerSelection
 from pluvy.snapshots import Selection, sources
 from pluvy.source import Language, LanguageDefinition, Source
 from pluvy.suppressions import SuppressionRule
@@ -523,3 +524,35 @@ def test_changed_source_requires_custom_scope_capability() -> None:
     source = Source("example.count", b"count = 9", _COUNTER, changed_lines=frozenset({1}))
     with pytest.raises(AnalysisError, match="Affected-scope capability unavailable"):
         _counter_analyzer().analyze(source, Policy())
+
+
+def test_analyzer_rejects_equal_values_with_different_effective_switches() -> None:
+    session = AnalysisSession(Policy(preset="minimal"))
+    explicit = Policy.model_validate_json(
+        '{"preset":"minimal","checkers":{"type.broad":{"enabled":true}}}'
+    )
+    assert Policy(preset="minimal") == explicit
+    assert (
+        CheckerSelection(Policy(preset="minimal")).disabled_everywhere()
+        != CheckerSelection(explicit).disabled_everywhere()
+    )
+    with pytest.raises(AnalysisError, match="[Pp]olicy"):
+        assert (
+            _counter_analyzer().analyze(
+                Source("example.count", b"count = 1", _COUNTER), explicit, session
+            )
+            == ()
+        )
+
+
+def test_analyzer_accepts_equal_policies_with_the_same_effective_switches() -> None:
+    source = Source("example.count", b"count = 1", _COUNTER)
+    session = AnalysisSession(Policy())
+    session.prepare((source,), {})
+    explicit = Policy.model_validate_json('{"checkers":{"type.broad":{"enabled":true}}}')
+    assert Policy() == explicit
+    assert (
+        CheckerSelection(Policy()).disabled_everywhere()
+        == CheckerSelection(explicit).disabled_everywhere()
+    )
+    assert _counter_analyzer().analyze(source, explicit, session) == ()
