@@ -32,8 +32,18 @@ fixtures, adapters, scripts and helpers.
    checks with the language owner. Shared engines and discovery use registration;
    do not dispatch on language or rule identities with conditionals or callback
    bags. Rule objects own their behavior; forwarding wrappers around procedural
-   dispatch do not establish ownership. Configure
-   `checkers["architecture.object_model"].paths` for extension implementation paths.
+   dispatch do not establish ownership. `architecture.dispatch` compares the
+   configured selector names against the last dotted segment of each comparison
+   operand or match/switch subject, exactly and case-sensitively; its default is
+   `language` and `rule_id`, an explicit list replaces that default, and every
+   entry must be a non-empty identifier such as `provider` or `$stage`, never a
+   dotted path or wildcard. Configure
+   `checkers["architecture.object_model"].paths` for the core domain, service
+   and extension implementation paths, and its `exclude` for repository-relative
+   exceptions that must not be reported. Both lists use case-sensitive shell
+   patterns resolved against the repository root, and `*` may span `/`; a
+   finding requires matching `paths` without matching `exclude`, so an empty
+   `paths` reports nothing and `exclude` never widens the scope.
    [Plugin architecture](plugin-architecture.md) records the decoupled language/rule
    design, the current runtime and its compatibility behavior.
 6. Export only consumed supported APIs. Test public behavior through concrete
@@ -257,8 +267,8 @@ Approvals granted in other projects do not transfer here.
 | `architecture.owner` | Missing or overlapping configured file owners |
 | `architecture.structure` | Selected source modules outside their configured owning locations |
 | `architecture.import` | Literal/normalized dependencies forbidden by project policy |
-| `architecture.dispatch` | Recognized language/rule identity comparisons and match/switch dispatch |
-| `architecture.object_model` | Non-underscore module functions in configured `architecture.object_model.paths` extension paths |
+| `architecture.dispatch` | Identity comparisons and match/switch dispatch on the configured selectors |
+| `architecture.object_model` | Non-underscore module functions in configured core domain, service and extension implementation paths (`architecture.object_model.paths`) outside `exclude` |
 
 Complexity starts at one and increments for recognized branches, loops, catches,
 non-default cases, conditional expressions, comprehension decisions and short

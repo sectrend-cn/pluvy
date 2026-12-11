@@ -1,1 +1,1 @@
-{"version": 2, "include": ["src/*"]}
+{"version": 2, "include": ["src/*"], "checkers": {"architecture.dispatch": {"selectors": ["provider"]}}}

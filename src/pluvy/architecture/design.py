@@ -7,7 +7,7 @@ from tree_sitter import Node
 from pluvy.analysis.context import TreeContext
 from pluvy.analysis.requirements import RuleRequirements
 from pluvy.architecture.design_contracts import DesignSyntax
-from pluvy.architecture.options import DISPATCH, OBJECT_MODEL
+from pluvy.architecture.options import DISPATCH, OBJECT_MODEL, DispatchSelector
 from pluvy.diagnostics import Finding
 from pluvy.parsing.treesitter import spelling, walk
 from pluvy.policy.paths import matches
@@ -26,9 +26,25 @@ class ObjectDesignRule:
 
     def check(self, context: TreeContext) -> tuple[Finding, ...]:
         findings: list[Finding] = []
-        options = context.policy.checkers
+        checkers = context.policy.checkers
+        dispatch = checkers.architecture_dispatch
+        if dispatch.enabled:
+            findings.extend(self._dispatch(context, dispatch.selectors))
+        object_model = checkers.architecture_object_model
+        if (
+            object_model.enabled
+            and matches(context.source.path, object_model.paths)
+            and not matches(context.source.path, object_model.exclude)
+        ):
+            findings.extend(self._procedural(context))
+        return tuple(findings)
+
+    def _dispatch(
+        self, context: TreeContext, selectors: tuple[DispatchSelector, ...]
+    ) -> tuple[Finding, ...]:
+        findings: list[Finding] = []
         for node in walk(context.root):
-            if options.architecture_dispatch.enabled and self.syntax.dispatch(node, context.source):
+            if self.syntax.dispatch(node, context.source, selectors):
                 findings.append(
                     self._finding(
                         context.source,
@@ -37,10 +53,6 @@ class ObjectDesignRule:
                         "Use a registered interface implementation instead of identity dispatch",
                     )
                 )
-        if options.architecture_object_model.enabled and matches(
-            context.source.path, options.architecture_object_model.paths
-        ):
-            findings.extend(self._procedural(context))
         return tuple(findings)
 
     def _procedural(self, context: TreeContext) -> tuple[Finding, ...]:

@@ -4,12 +4,15 @@ from typing import Protocol
 
 from tree_sitter import Node
 
+from pluvy.architecture.options import DispatchSelector
 from pluvy.source import Source
 
 
 class DesignSyntax(Protocol):
     """Interpret selectors and public module functions without evaluating policy."""
 
-    def dispatch(self, node: Node, source: Source) -> bool: ...
+    def dispatch(
+        self, node: Node, source: Source, selectors: tuple[DispatchSelector, ...]
+    ) -> bool: ...
     def module_functions(self, root: Node) -> tuple[Node, ...]: ...
     def function_name(self, node: Node) -> Node | None: ...

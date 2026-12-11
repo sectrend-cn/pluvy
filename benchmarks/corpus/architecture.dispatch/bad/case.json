@@ -5,7 +5,7 @@
   "expected": [
     {
       "path": "src/module.py",
-      "line": 2,
+      "line": 3,
       "rule": "architecture.dispatch",
       "severity": "error"
     }

@@ -22,6 +22,7 @@ from pluvy.plugins.builtins import builtin_deletion_gate, builtin_registry
 from pluvy.policy.models import (
     Boundary,
     Checkers,
+    DispatchOptions,
     FunctionSizeOptions,
     ImportOptions,
     ObjectModelOptions,
@@ -224,6 +225,43 @@ def test_rust_mirrored_identity_comparisons_are_dispatch(declarations: str, sele
 def test_rust_other_comparisons_are_not_dispatch(expression: str) -> None:
     content = "fn select(name: &str, count: i32) -> bool { " + expression + " }"
     assert _rules(content, Policy(), "architecture.dispatch") == []
+
+
+@pytest.mark.parametrize(
+    "selection",
+    [
+        'fn select(provider: &str) -> bool { provider == "github" }',
+        'fn select() -> bool { kind::provider == "github" }',
+        "fn select(provider: &str) -> i32 { match provider { _ => 1 } }",
+    ],
+)
+def test_rust_configured_selectors_detect_identity_dispatch(selection: str) -> None:
+    policy = Policy(
+        checkers=Checkers(architecture_dispatch=DispatchOptions(selectors=("provider",)))
+    )
+    content = selection + "\n"
+    assert _rules(content, Policy(), "architecture.dispatch") == []
+    assert _rules(content, policy, "architecture.dispatch")
+
+
+def test_rust_configured_selectors_replace_the_default_identities() -> None:
+    content = 'fn select(language: &str) -> bool { language == "rust" }\n'
+    policy = Policy(
+        checkers=Checkers(architecture_dispatch=DispatchOptions(selectors=("provider",)))
+    )
+    assert _rules(content, Policy(), "architecture.dispatch")
+    assert _rules(content, policy, "architecture.dispatch") == []
+
+
+@pytest.mark.parametrize(
+    "selection",
+    [
+        'fn select(language: &str) -> bool { (language) == "rust" }',
+        "fn select(language: &str) -> i32 { match (language) { _ => 1 } }",
+    ],
+)
+def test_rust_parenthesized_selectors_are_not_unwrapped(selection: str) -> None:
+    assert _rules(selection + "\n", Policy(), "architecture.dispatch") == []
 
 
 @pytest.mark.parametrize(

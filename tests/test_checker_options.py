@@ -93,11 +93,62 @@ def test_disabling_one_checker_preserves_other_findings(
         '{"checkers":{"architecture.object_model":{"owners":[]}}}',
         '{"checkers":{"type.signature":{"exclude":["*"]}}}',
         '{"checkers":{"type.signature":{"include":["*"]}}}',
+        '{"checkers":{"architecture.dispatch":{"selectors":[]}}}',
+        '{"checkers":{"architecture.dispatch":{"selectors":[""]}}}',
+        '{"checkers":{"architecture.dispatch":{"selectors":["source.language"]}}}',
+        '{"checkers":{"architecture.dispatch":{"selectors":["lang*"]}}}',
+        '{"checkers":{"architecture.dispatch":{"selectors":"language"}}}',
+        '{"checkers":{"architecture.dispatch":{"selectors":["language",1]}}}',
+        '{"checkers":{"architecture.object_model":{"exclude":"src/*"}}}',
     ],
 )
 def test_invalid_or_misplaced_checker_options_are_rejected(document: str) -> None:
     with pytest.raises(ValidationError):
         Policy.model_validate_json(document)
+
+
+def test_documented_checker_options_parse_through_the_policy_contract() -> None:
+    policy = Policy.model_validate_json(
+        '{"checkers":{"architecture.dispatch":{"selectors":["language","rule_id","provider"]}}}'
+    )
+    assert policy.checkers.architecture_dispatch.selectors == (
+        "language",
+        "rule_id",
+        "provider",
+    )
+    model = Policy.model_validate_json(
+        '{"checkers":{"architecture.object_model":'
+        '{"paths":["src/extensions/*"],"exclude":["src/extensions/*_test.py"]}}}'
+    )
+    assert model.checkers.architecture_object_model.exclude == ("src/extensions/*_test.py",)
+
+
+@pytest.mark.parametrize("selector", ["language", "_kind", "$kind", "kind_1", "KIND"])
+def test_dispatch_selectors_accept_identifier_names(selector: str) -> None:
+    policy = Policy.model_validate_json(
+        '{"checkers":{"architecture.dispatch":{"selectors":["' + selector + '"]}}}'
+    )
+    assert policy.checkers.architecture_dispatch.selectors == (selector,)
+
+
+def test_explicit_dispatch_selectors_replace_the_documented_defaults() -> None:
+    policy = Policy.model_validate_json(
+        '{"checkers":{"architecture.dispatch":{"selectors":["provider"]}}}'
+    )
+    assert policy.checkers.architecture_dispatch.selectors == ("provider",)
+    assert Policy().checkers.architecture_dispatch.selectors == ("language", "rule_id")
+
+
+def test_policy_schema_exports_the_new_checker_constraints() -> None:
+    definitions = Policy.model_json_schema()["$defs"]
+    selectors = definitions["DispatchOptions"]["properties"]["selectors"]
+    selector = definitions[selectors["items"]["$ref"].rsplit("/", 1)[-1]]
+    assert selectors["default"] == ["language", "rule_id"]
+    assert selectors["minItems"] == 1
+    assert selector["pattern"] == r"^[A-Za-z_$][A-Za-z0-9_$]*$"
+    exclude = definitions["ObjectModelOptions"]["properties"]["exclude"]
+    assert exclude["default"] == []
+    assert exclude["items"] == {"type": "string"}
 
 
 def test_partial_options_preserve_other_metric_defaults() -> None:

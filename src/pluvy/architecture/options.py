@@ -1,5 +1,7 @@
 """Architecture checker contracts, options and registrations."""
 
+from typing import Annotated
+
 from pydantic import Field
 
 from pluvy.policy.contracts import (
@@ -9,6 +11,8 @@ from pluvy.policy.contracts import (
     CheckerState,
     Contract,
 )
+
+type DispatchSelector = Annotated[str, Field(pattern=r"^[A-Za-z_$][A-Za-z0-9_$]*$")]
 
 
 class Boundary(Contract):
@@ -52,10 +56,17 @@ class ImportOptions(CheckerOptions):
     boundaries: tuple[Boundary, ...] = ()
 
 
+class DispatchOptions(CheckerOptions):
+    """Name the identities whose comparisons and switches indicate dispatch."""
+
+    selectors: tuple[DispatchSelector, ...] = Field(default=("language", "rule_id"), min_length=1)
+
+
 class ObjectModelOptions(CheckerOptions):
     """Select modules whose public extension behavior must belong to objects."""
 
     paths: tuple[str, ...] = ()
+    exclude: tuple[str, ...] = ()
 
 
 OWNERSHIP = CheckerDefinition("architecture.owner")
@@ -87,8 +98,8 @@ class ArchitectureCheckers(CheckerConfiguration):
         validation_alias=IMPORTS.name,
         serialization_alias=IMPORTS.name,
     )
-    architecture_dispatch: CheckerOptions = Field(
-        default=CheckerOptions(),
+    architecture_dispatch: DispatchOptions = Field(
+        default=DispatchOptions(),
         validation_alias=DISPATCH.name,
         serialization_alias=DISPATCH.name,
     )

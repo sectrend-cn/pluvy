@@ -35,7 +35,7 @@ matching their checker specifications); each `good` case declares
 | --- | --- | --- | --- | --- |
 | `architecture.dispatch` | Python | `architecture.dispatch/bad`, `architecture.dispatch/good` | `src/module.py` | [`architecture.dispatch`](../.agents/skills/pluvy/references/checkers/architecture.dispatch.md) |
 | `architecture.import` | Python | `architecture.import/bad`, `architecture.import/good` | `src/domain/service.py` | [`architecture.import`](../.agents/skills/pluvy/references/checkers/architecture.import.md) |
-| `architecture.object_model` | Python | `architecture.object_model/bad`, `architecture.object_model/good` | `src/module.py` | [`architecture.object_model`](../.agents/skills/pluvy/references/checkers/architecture.object_model.md) |
+| `architecture.object_model` | Python | `architecture.object_model/bad`, `architecture.object_model/good` | `src/module.py`, `src/main.py` | [`architecture.object_model`](../.agents/skills/pluvy/references/checkers/architecture.object_model.md) |
 | `architecture.owner` | Python | `architecture.owner/bad`, `architecture.owner/good` | `src/module.py` | [`architecture.owner`](../.agents/skills/pluvy/references/checkers/architecture.owner.md) |
 | `architecture.structure` | Python | `architecture.structure/bad`, `architecture.structure/good` | `src/module.py` | [`architecture.structure`](../.agents/skills/pluvy/references/checkers/architecture.structure.md) |
 | `flow.fallback` | TypeScript | `flow.fallback/bad`, `flow.fallback/good` | `src/module.ts` | [`flow.handling`](../.agents/skills/pluvy/references/checkers/flow.handling.md) |
