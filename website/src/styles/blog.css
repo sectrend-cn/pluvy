@@ -1,5 +1,3 @@
-@import './starlight-palette.css';
-
 :root {
   --sl-color-text: var(--sl-color-gray-2);
   --sl-text-code: 0.8125rem;
@@ -128,6 +126,15 @@
   font-family: var(--sans);
 }
 
+.article-body a {
+  color: var(--accent);
+}
+
+.article-body a code,
+.article-body a:hover {
+  color: var(--accent-strong);
+}
+
 .article-body :is(h2, h3, h4) {
   scroll-margin-top: calc(6rem + 1rem);
 }
@@ -254,14 +261,13 @@
 }
 
 .article-body .ab-chart {
-  --ab-arm-a: #257de0;
-  --ab-arm-c: #00b894;
+  --ab-arm-a: var(--peacock);
+  --ab-arm-c: var(--accent);
   margin: 2.5rem 0;
 }
 
 :root[data-theme='dark'] .article-body .ab-chart {
-  --ab-arm-a: #338ced;
-  --ab-arm-c: #00a888;
+  --ab-arm-a: #64a7d3;
 }
 
 .ab-chart svg {
@@ -335,7 +341,7 @@
   height: auto;
   aspect-ratio: 16 / 9;
   border-radius: 6px;
-  background: #1d211c;
+  background: var(--night);
 }
 
 .ab-video figcaption {

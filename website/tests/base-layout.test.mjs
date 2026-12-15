@@ -16,7 +16,7 @@ const cases = [
 ];
 
 for (const { name, base, favicon, ogPrefix } of cases) {
-  test(`${name} renders a favicon and OG image on the configured base`, async () => {
+  test(`${name} renders themed pages with a favicon and OG image on the configured base`, async () => {
     const output = await mkdtemp(path.join(os.tmpdir(), 'pluvy-favicon-'));
     try {
       const env = { PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin`, CI: 'true' };
@@ -28,9 +28,17 @@ for (const { name, base, favicon, ogPrefix } of cases) {
       });
       await access(path.join(output, 'favicon.svg'));
       await access(path.join(output, 'og/home-en.png'));
-      for (const route of ['index.html', 'zh/index.html', 'blog/index.html', '404.html']) {
+      for (const route of ['index.html', 'zh/index.html', 'blog/index.html', 'docs/getting-started/index.html', '404.html']) {
         const html = await readFile(path.join(output, route), 'utf8');
-        const href = html.match(/<link\b[^>]*\brel="icon"[^>]*\bhref="([^"]+)"/)?.[1];
+        const colors = Array.from(
+          html.matchAll(/<meta\b[^>]*\bname="theme-color"[^>]*\bcontent="([^"]*)"/g),
+          (match) => match[1],
+        );
+        assert.deepEqual(colors, ['#f8faf8'], `${route} must expose one initial browser theme color`);
+        const icon = route.startsWith('docs/')
+          ? /<link\b[^>]*\brel="shortcut icon"[^>]*\bhref="([^"]+)"/
+          : /<link\b[^>]*\brel="icon"[^>]*\bhref="([^"]+)"/;
+        const href = html.match(icon)?.[1];
         assert.ok(href, `${route} must declare its favicon`);
         assert.equal(href, favicon, `${route} must respect its configured base`);
         assert.equal(new URL(href, 'https://preview.example').origin, 'https://preview.example');

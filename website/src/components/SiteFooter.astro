@@ -54,6 +54,10 @@ const base = basePath();
     height: 3.25rem;
   }
 
+  :global(html[data-theme='dark']) .site-footer__brand img {
+    filter: invert(1);
+  }
+
   .site-footer__brand strong {
     font-family: var(--sans);
     font-size: 0.9rem;

@@ -30,9 +30,9 @@ const finding = zh
     display: grid;
     align-items: center;
     padding: 10px 16px;
-    border-top: 2px solid #a8bf7b;
-    background: #edf1e5;
-    color: #27331e;
+    border-top: 2px solid var(--accent);
+    background: var(--accent-soft);
+    color: var(--ink);
     font: 12px/1.4 var(--sans);
     pointer-events: none;
   }
@@ -44,10 +44,10 @@ const finding = zh
     justify-content: space-between;
     gap: 4px 8px;
     font-size: 10px;
-    color: #60704c;
+    color: var(--muted);
   }
-  .agent-advice__route strong { color: #3d5720; font: 650 10px var(--mono); letter-spacing: .045em; }
-  .agent-advice__route strong span { margin-inline: 7px; color: #789743; }
+  .agent-advice__route strong { color: var(--accent-strong); font: 650 10px var(--mono); letter-spacing: .045em; }
+  .agent-advice__route strong span { margin-inline: 7px; color: var(--accent); }
   .agent-advice__finding { font-variant-numeric: tabular-nums; }
   ol {
     display: grid;
@@ -64,7 +64,7 @@ const finding = zh
     flex: none;
     width: 17px;
     height: 17px;
-    color: #5a713d;
+    color: var(--accent-strong);
     font: 10px var(--mono);
   }
   @media (max-width: 767px) {

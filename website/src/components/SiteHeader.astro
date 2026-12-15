@@ -79,7 +79,6 @@ const languageAria = lang === 'zh-CN' ? 'Switch to English' : '切换到简体�
 
   function applyTheme(theme: Theme, persist = false): void {
     document.documentElement.dataset.theme = theme;
-    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'dark' ? '#111210' : '#f8faf8');
     if (persist) {
       try { localStorage.setItem('pluvy-theme', theme); } catch {}
     }

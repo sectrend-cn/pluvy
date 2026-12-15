@@ -41,10 +41,6 @@ export default defineConfig({
                 const selected = localStorage.getItem('starlight-theme');
                 if (selected === 'dark' || selected === 'light') localStorage.setItem('pluvy-theme', selected);
                 else localStorage.removeItem('pluvy-theme');
-                document.querySelector('meta[name="theme-color"]')?.setAttribute(
-                  'content',
-                  document.documentElement.dataset.theme === 'dark' ? '#111210' : '#f8faf8',
-                );
               });
               observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
             } catch {}
@@ -59,7 +55,7 @@ export default defineConfig({
             delBackground: 'color-mix(in srgb, #d0574a 13%, transparent)',
             delBorderColor: '#c0574f',
             delDiffIndicatorColor: '#c0574f',
-            insBackground: 'color-mix(in srgb, #6f9a35 15%, transparent)',
+            insBackground: 'color-mix(in srgb, var(--sl-color-accent) 15%, transparent)',
             insBorderColor: 'var(--sl-color-accent)',
             insDiffIndicatorColor: 'var(--sl-color-accent)',
           },

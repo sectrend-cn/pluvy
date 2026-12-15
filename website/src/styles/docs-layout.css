@@ -197,8 +197,6 @@ h1#_top {
 }
 
 .docs-site-footer {
-  --line: var(--sl-color-gray-5);
-  --paper: var(--sl-color-gray-7);
   --sans: var(--sl-font);
   --mono: var(--sl-font-system-mono);
 }

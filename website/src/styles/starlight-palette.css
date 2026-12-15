@@ -1,31 +1,29 @@
+@import './palette.css';
+
 :root {
-  --sl-color-accent-low: #eef6d6;
-  --sl-color-accent: #5c7c2f;
-  --sl-color-accent-high: #37401c;
-  --sl-color-white: #1d211c;
-  --sl-color-gray-1: #1d211c;
-  --sl-color-gray-2: #60655f;
-  --sl-color-gray-3: #898e87;
-  --sl-color-gray-4: #b9bcb8;
-  --sl-color-gray-5: #d7dad7;
-  --sl-color-gray-6: #eff1ef;
-  --sl-color-gray-7: #f8faf8;
-  --sl-color-black: #fcfdfc;
+  --sl-color-accent-low: var(--accent-soft);
+  --sl-color-accent: var(--accent);
+  --sl-color-accent-high: var(--accent-strong);
+  --sl-color-white: var(--ink);
+  --sl-color-gray-1: #112a26;
+  --sl-color-gray-2: var(--muted);
+  --sl-color-gray-3: #5b756c;
+  --sl-color-gray-4: #95b3aa;
+  --sl-color-gray-5: var(--line);
+  --sl-color-gray-6: #eaf3f0;
+  --sl-color-gray-7: var(--paper);
+  --sl-color-black: var(--paper-bright);
+  --sl-color-bg: var(--paper);
   --sl-font: 'Helvetica Neue', 'Arial Nova', Helvetica, Arial, sans-serif;
   --sl-font-system-mono: 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
 }
 
 :root[data-theme='dark'] {
-  --sl-color-accent-low: #29371d;
-  --sl-color-accent: #bdee63;
-  --sl-color-accent-high: #e3f7ba;
-  --sl-color-white: #eceeec;
-  --sl-color-gray-1: #eceeec;
-  --sl-color-gray-2: #afb5ad;
-  --sl-color-gray-3: #767d74;
-  --sl-color-gray-4: #5c625b;
-  --sl-color-gray-5: #454843;
-  --sl-color-gray-6: #212220;
-  --sl-color-gray-7: #181917;
-  --sl-color-black: #111210;
+  --sl-color-gray-1: var(--ink);
+  --sl-color-gray-2: #b0cac0;
+  --sl-color-gray-3: #84a69a;
+  --sl-color-gray-4: #577971;
+  --sl-color-gray-6: #112627;
+  --sl-color-gray-7: var(--paper-bright);
+  --sl-color-black: var(--paper);
 }
