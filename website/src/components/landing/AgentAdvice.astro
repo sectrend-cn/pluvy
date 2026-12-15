@@ -27,12 +27,8 @@ const finding = zh
 
 <style>
   .agent-advice {
-    position: absolute;
-    inset: auto 0 0;
-    z-index: 1;
     display: grid;
     align-items: center;
-    height: var(--advice-height);
     padding: 10px 16px;
     border-top: 2px solid #a8bf7b;
     background: #edf1e5;
@@ -72,7 +68,7 @@ const finding = zh
     font: 10px var(--mono);
   }
   @media (max-width: 767px) {
-    .agent-advice { padding: 10px 12px; font-size: 11px; }
+    .agent-advice { padding: 10px 12px; }
     ol { grid-template-columns: 1fr; gap: 5px; }
     .agent-advice__route { gap: 5px 8px; }
   }
