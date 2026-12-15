@@ -220,7 +220,7 @@ const copy = {
     padding: 4px 8px;
     border-radius: 2px;
     background: var(--accent-soft);
-    color: var(--accent);
+    color: var(--accent-strong);
   }
 
   .evidence-meta__value.is-finding {
@@ -243,9 +243,9 @@ const copy = {
     grid-template-rows: 1fr auto;
     min-width: 0;
     overflow: hidden;
-    border: 1px solid #384034;
-    background: #1c2429;
-    color: #e1e8ef;
+    border: 1px solid #2d4b52;
+    background: #10242e;
+    color: #e4f1ee;
     font-family: var(--mono);
     font-size: clamp(13px, 0.95vw, 14px);
     line-height: 1.55;
@@ -262,7 +262,7 @@ const copy = {
     display: flex;
     flex-direction: column;
     min-width: 0;
-    background: #1c2429;
+    background: inherit;
   }
 
   .code-group--issue {
@@ -277,7 +277,7 @@ const copy = {
     content: '';
     position: absolute;
     inset: 0;
-    background: #b7dc7924;
+    background: color-mix(in srgb, var(--jade) 7%, transparent);
     pointer-events: none;
   }
 
@@ -290,8 +290,8 @@ const copy = {
   }
 
   .code-group--fix .code-group__label {
-    background: #293123;
-    color: #d9eac3;
+    background: #143d36;
+    color: #acedd4;
     text-align: right;
   }
 
@@ -322,6 +322,7 @@ const copy = {
     width: calc((100% - 2 * var(--tab-inset) - (var(--tab-count) - 1) * var(--tab-gap)) / var(--tab-count));
     border-radius: var(--tab-radius);
     background: var(--accent-soft);
+    box-shadow: inset 0 -2px var(--accent);
     content: '';
     transform: translateX(calc(var(--tab-index) * (100% + var(--tab-gap))));
     transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
@@ -391,8 +392,8 @@ const copy = {
     .code-switch {
       display: grid;
       grid-template-columns: 1fr 1fr;
-      background: #2c3634;
-      color: #c1ccc0;
+      background: #132c34;
+      color: #bad5cf;
       font: 500 13px var(--sans);
     }
 
@@ -410,13 +411,13 @@ const copy = {
     }
 
     .code-switch label:has(:checked) {
-      color: #fff;
-      background: #41483b;
-      box-shadow: inset 0 -2px var(--acid);
+      color: #f4faf8;
+      background: #19483f;
+      box-shadow: inset 0 -2px var(--mint);
     }
 
     .code-switch label:has(:focus-visible) {
-      outline: 2px solid var(--acid);
+      outline: 2px solid var(--mint);
       outline-offset: -4px;
     }
 

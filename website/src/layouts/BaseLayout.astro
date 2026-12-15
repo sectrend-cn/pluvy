@@ -1,6 +1,7 @@
 ---
 import SiteFooter from '../components/SiteFooter.astro';
 import SiteHeader from '../components/SiteHeader.astro';
+import ThemeColor from '../components/ThemeColor.astro';
 import Typography from '../components/Typography.astro';
 import { basePath, headerContent, type Language } from '../i18n.ts';
 import { resolveSocialMeta, type OgArticleMeta, type OgType } from '../og/meta.ts';
@@ -53,7 +54,7 @@ const social = resolveSocialMeta({
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="description" content={description} />
-    <meta name="theme-color" content="#f8faf8" />
+    <ThemeColor />
     <link rel="canonical" href={canonical} />
     <meta property="og:type" content={social.type} />
     <meta property="og:site_name" content={social.siteName} />
@@ -92,7 +93,6 @@ const social = resolveSocialMeta({
       const dark = preference ? preference === 'dark' : window.matchMedia('(prefers-color-scheme: dark)').matches;
       const theme = dark ? 'dark' : 'light';
       document.documentElement.dataset.theme = theme;
-      document.querySelector('meta[name="theme-color"]').setAttribute('content', dark ? '#111210' : '#f8faf8');
     </script>
     <slot name="head" />
   </head>

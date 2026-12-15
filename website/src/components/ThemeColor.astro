@@ -1,0 +1,14 @@
+<meta name="theme-color" content="#f8faf8" />
+
+<script>
+  const root = document.documentElement;
+  const themeColor = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+  if (themeColor) {
+    const updateColor = () => {
+      const paper = getComputedStyle(root).getPropertyValue('--paper').trim();
+      if (paper) themeColor.content = paper;
+    };
+    updateColor();
+    new MutationObserver(updateColor).observe(root, { attributeFilter: ['data-theme'] });
+  }
+</script>

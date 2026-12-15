@@ -56,8 +56,8 @@ export class DotLayer {
   private readonly camera = new OrthographicCamera(0, 1, 1, 0, 0.01, 10);
   private readonly geometry = new BufferGeometry();
   private readonly material: ShaderMaterial;
-  private readonly crocodile = new Color('#60655f');
-  private readonly bird = new Color('#5c7c2f');
+  private readonly crocodile = new Color();
+  private readonly bird = new Color();
 
   constructor(canvas: HTMLCanvasElement) {
     this.renderer = new WebGLRenderer({ canvas, alpha: true, antialias: true, preserveDrawingBuffer: true });
