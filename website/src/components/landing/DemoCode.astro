@@ -42,35 +42,40 @@ function highlightTypeScript(line: string): CodeToken[] {
 const { lines, label, lang = 'en', highlightFindings = false } = Astro.props;
 ---
 
-<pre tabindex="0" aria-label={label} class:list={{ 'is-annotated': highlightFindings }}><code>{lines.map((line) => <span class:list={['code-line', { 'code-line--finding': highlightFindings && line.signal === 'finding' }]}><span class="code-line__source">{highlightTypeScript(line.text).map((token) => <span class={`token-${token.kind}`}>{token.text}</span>)}</span>{highlightFindings && line.signal === 'finding' && <span class="code-line__note">{'  '}{line.note[lang]}</span>}</span>)}</code></pre>
+<pre aria-label={label} class:list={{ 'is-annotated': highlightFindings }}><code>{lines.map((line) => <span class:list={['code-line', { 'code-line--finding': line.signal === 'finding' }]}><span class="code-line__source">{highlightTypeScript(line.text).map((token) => <span class={`token-${token.kind}`}>{token.text}</span>)}</span>{highlightFindings && line.signal === 'finding' && <span class="code-line__note">{line.note[lang]}</span>}</span>)}</code></pre>
 
 <style>
   pre {
-    flex: 1;
-    min-height: 0;
-    max-width: 100%;
     margin: 0;
-    padding-block: 8px;
-    overflow: auto;
-    scrollbar-width: thin;
+    padding-block: 12px;
   }
 
   .code-line {
     display: block;
-    position: relative;
-    width: max-content;
-    min-width: 100%;
-    padding-inline: 16px;
-    white-space: pre;
+    padding-inline: 28px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
   }
 
-  .code-line--finding .code-line__source {
+  .code-line--finding {
+    background: #e3945f1c;
+    box-shadow: inset 2px 0 #d49771;
+  }
+
+  .code-line__source {
+    display: block;
+    padding-inline-start: 2ch;
+    text-indent: -2ch;
+  }
+
+  .is-annotated .code-line--finding .code-line__source {
     text-decoration: underline;
     text-decoration-color: #f2c16ca6;
     text-underline-offset: 4px;
   }
 
   .code-line__note {
+    display: block;
     color: #f2c97d;
     font-style: italic;
   }

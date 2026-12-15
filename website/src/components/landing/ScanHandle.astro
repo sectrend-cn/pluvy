@@ -9,12 +9,13 @@ const { label } = Astro.props;
 <div class="scan-handle">
   <span class="scan-line" aria-hidden="true"></span>
   <span class="scan-knob" aria-hidden="true"><span class="scan-grip"></span></span>
-  <input class="scan-range" type="range" min="0" max="100" value="50" aria-label={label} data-code-range />
+  <input class="scan-range" type="range" min="0" max="100" value="100" aria-label={label} data-code-range />
 </div>
 
 <style>
   .scan-handle {
     position: absolute;
+    grid-area: 1 / 1;
     inset: 0;
     pointer-events: none;
   }
@@ -87,6 +88,10 @@ const { label } = Astro.props;
   .scan-range, .scan-range::-webkit-slider-runnable-track {
     appearance: none;
     height: 100%;
+  }
+
+  @media (max-width: 767px) {
+    .scan-handle { display: none; }
   }
 
   @media (prefers-reduced-motion: reduce) {

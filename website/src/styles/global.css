@@ -151,8 +151,9 @@ svg {
 }
 
 @media (max-width: 767px) {
-  :root {
-    --landing-width: calc(100% - 40px);
+  .landing-shell {
+    --gutter: 20px;
+    --landing-width: calc(100% - 2 * var(--gutter));
   }
 }
 

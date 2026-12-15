@@ -30,6 +30,32 @@ test('the recorded refactor shows the repeated guards and source commit', async 
   assert.match(panel, /Resolved · exit 0/);
 });
 
+test('each mobile example starts with its own source and names the available comparison', async () => {
+  for (const route of ['', 'zh']) {
+    const names = new Set<string>();
+    for (const kind of ['resolved', 'test-integrity', 'boundary-drift']) {
+      const panel = await demoPanel(kind, route);
+      const views = Array.from(panel.matchAll(/<label\b[^>]*>\s*<input\b([^>]*type="radio"[^>]*)>\s*([^<]+)<\/label>/g));
+      const expected = kind === 'resolved'
+        ? (route === 'zh' ? ['修复前', '修复后'] : ['Before', 'After'])
+        : (route === 'zh' ? ['源码', '诊断标注'] : ['Source', 'Diagnostics']);
+      assert.deepEqual(views.map((view) => view[2].trim()), expected);
+      assert.match(views[0][1], /\bchecked\b/);
+      assert.doesNotMatch(views[1][1], /\bchecked\b/);
+      const group = views[0][1].match(/name="([^"]+)"/)?.[1];
+      assert.ok(group);
+      assert.equal(views[1][1].match(/name="([^"]+)"/)?.[1], group);
+      assert.ok(!names.has(group));
+      names.add(group);
+      for (const view of views) {
+        const target = view[1].match(/aria-controls="([^"]+)"/)?.[1];
+        assert.ok(target);
+        assert.ok(panel.includes(`id="${target}"`));
+      }
+    }
+  }
+});
+
 test('finding panels reveal annotations on the same code rather than invented fixes', async () => {
   for (const kind of ['test-integrity', 'boundary-drift']) {
     const panel = await demoPanel(kind);

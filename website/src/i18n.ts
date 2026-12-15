@@ -14,7 +14,8 @@ const englishLanding = {
   principles: {
     titleA: 'Shortcuts that pass CI',
     titleB: 'without doing the work.',
-    proof: 'Measured over 120 agent runs: final code failing the policy fell from 25 to 0 of 40, with no passing test lost.',
+    proof: 'Final solutions failing the policy',
+    proofDetail: 'Across 120 agent runs, the same 38 tasks passed their tests with and without Pluvy feedback.',
     readMore: 'Read the experiment',
     videoLabel: 'Video summary: an agent solved 40 coding tasks in three arms. Final solutions failing the Pluvy policy were 25 of 40 without Pluvy, 23 with a generic review and 0 with Pluvy feedback, while 38 of 40 passed the original tests in every arm.',
     items: [
@@ -48,7 +49,8 @@ export const landingContent: Record<Language, LandingContent> = {
     principles: {
       titleA: '能过 CI，',
       titleB: '却没把活干完的捷径。',
-      proof: '120 次 Agent 运行实测：最终代码不合规的题目从 25/40 降到 0/40，通过的测试一个没少。',
+      proof: '最终代码不合规的题目数',
+      proofDetail: '120 次 Agent 运行实测。未使用 Pluvy 和使用 Pluvy 反馈的两组，都有相同的 38 道题通过测试。',
       readMore: '阅读实验报告',
       videoLabel: '视频摘要：Agent 分三组完成 40 道编程题。最终代码不合规的题目，不用 Pluvy 为 25/40，通用复查为 23/40，使用 Pluvy 反馈为 0/40；三组原始测试通过数都是 38/40。',
       items: [

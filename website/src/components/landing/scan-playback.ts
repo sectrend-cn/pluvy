@@ -1,4 +1,5 @@
-const scanDuration = 3.2;
+const previewSeconds = 2;
+const scanDuration = 1.2;
 
 export class ScanPlayback {
   private frame = 0;
@@ -7,7 +8,7 @@ export class ScanPlayback {
     private readonly panel: HTMLElement,
     private readonly comparison: HTMLElement,
     private readonly range: HTMLInputElement,
-    private readonly reducedMotion: MediaQueryList,
+    private readonly skipScan: MediaQueryList,
   ) {
     range.addEventListener('pointerdown', () => this.stop());
     range.addEventListener('keydown', () => this.stop());
@@ -16,8 +17,8 @@ export class ScanPlayback {
       this.setPosition(range.valueAsNumber);
     });
     range.addEventListener('change', () => this.complete());
-    reducedMotion.addEventListener('change', () => {
-      if (reducedMotion.matches && !panel.hidden) {
+    skipScan.addEventListener('change', () => {
+      if (skipScan.matches && !panel.hidden) {
         this.setPosition(0);
         this.complete();
       }
@@ -26,7 +27,7 @@ export class ScanPlayback {
 
   play(): void {
     this.stop();
-    if (this.reducedMotion.matches) {
+    if (this.skipScan.matches) {
       this.setPosition(0);
       this.complete();
       return;
@@ -35,7 +36,11 @@ export class ScanPlayback {
     this.setPosition(100);
     const start = performance.now();
     const advance = (now: number): void => {
-      const seconds = (now - start) / 1000;
+      const seconds = (now - start) / 1000 - previewSeconds;
+      if (seconds < 0) {
+        this.frame = requestAnimationFrame(advance);
+        return;
+      }
       const progress = Math.min(seconds / scanDuration, 1);
       const easedProgress = progress * progress * (3 - 2 * progress);
       this.setPosition(100 * (1 - easedProgress));

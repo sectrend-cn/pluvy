@@ -18,6 +18,10 @@ const copy = {
   afterLabel: zh ? '修复后 · 节选' : 'After · excerpt',
   sourceLabel: zh ? '代码节选' : 'Source excerpt',
   diagnosticLabel: zh ? '诊断标注 · 同一代码' : 'Diagnostics · same source',
+  before: zh ? '修复前' : 'Before',
+  after: zh ? '修复后' : 'After',
+  source: zh ? '源码' : 'Source',
+  diagnostics: zh ? '诊断标注' : 'Diagnostics',
   compareLabel: zh ? '拖动扫描线，对比修复前后' : 'Drag to compare before and after',
   inspectLabel: zh ? '拖动扫描线，定位违规代码' : 'Drag to reveal the findings',
   resolved: zh ? '已修复 · exit 0' : 'Resolved · exit 0',
@@ -44,12 +48,22 @@ const copy = {
               <span class:list={["evidence-meta__value", { "is-finding": item.kind !== "resolved" }]}>{item.kind === 'resolved' ? copy.resolved : copy.snapshot}</span>
             </div>
             <p class="case-description">{formatText(item.copy[lang].description, lang)}</p>
-            <div class:list={['code-comparison', { 'has-advice': item.kind !== 'resolved' }]} data-code-comparison>
-              <div class="code-group code-group--issue">
+            <div class="code-comparison" data-code-comparison>
+              <div class="code-switch" role="radiogroup" aria-label={item.finding}>
+                <label>
+                  <input type="radio" name={`code-view-${caseIndex}`} value="source" aria-controls={`source-${caseIndex}`} checked />
+                  {item.kind === 'resolved' ? copy.before : copy.source}
+                </label>
+                <label>
+                  <input type="radio" name={`code-view-${caseIndex}`} value="result" aria-controls={`result-${caseIndex}`} />
+                  {item.kind === 'resolved' ? copy.after : copy.diagnostics}
+                </label>
+              </div>
+              <div class="code-group code-group--issue" id={`source-${caseIndex}`}>
                 <span class="code-group__label">{item.kind === 'resolved' ? copy.beforeLabel : copy.sourceLabel}</span>
                 <DemoCode lines={item.source} label={item.kind === 'resolved' ? copy.beforeLabel : copy.sourceLabel} lang={lang} />
               </div>
-              <div class:list={['code-group', 'code-group--fix', { 'code-group--diagnostic': item.kind !== 'resolved' }]}>
+              <div class:list={['code-group', 'code-group--fix', { 'code-group--diagnostic': item.kind !== 'resolved' }]} id={`result-${caseIndex}`}>
                 <span class="code-group__label">{item.kind === 'resolved' ? copy.afterLabel : copy.diagnosticLabel}</span>
                 <DemoCode
                   lines={item.kind === 'resolved' ? item.after : item.source}
@@ -91,13 +105,13 @@ const copy = {
     const tabs = Array.from(demo.querySelectorAll<HTMLButtonElement>('[data-demo-tab]'));
     const panels = Array.from(demo.querySelectorAll<HTMLElement>('[data-demo-panel]'));
 
-    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const skipScan = window.matchMedia('(prefers-reduced-motion: reduce), (max-width: 767px)');
     const playback = new Map<HTMLElement, ScanPlayback>();
     for (const panel of panels) {
       const range = panel.querySelector<HTMLInputElement>('[data-code-range]');
       const comparison = panel.querySelector<HTMLElement>('[data-code-comparison]');
       if (!range || !comparison) continue;
-      playback.set(panel, new ScanPlayback(panel, comparison, range, reducedMotion));
+      playback.set(panel, new ScanPlayback(panel, comparison, range, skipScan));
     }
 
     const observer = new IntersectionObserver((entries) => {
@@ -149,7 +163,7 @@ const copy = {
   @property --code-position {
     syntax: '<percentage>';
     inherits: true;
-    initial-value: 50%;
+    initial-value: 100%;
   }
 
   .optimization {
@@ -175,8 +189,7 @@ const copy = {
     grid-area: 1 / 1;
     min-width: 0;
     display: grid;
-    grid-template-rows: minmax(36px, auto) minmax(44px, auto) auto;
-    align-content: start;
+    grid-template-rows: minmax(36px, auto) minmax(44px, auto) 1fr;
   }
 
   .demo-panel[hidden] {
@@ -192,7 +205,7 @@ const copy = {
     justify-content: space-between;
     gap: 8px;
     padding-bottom: 8px;
-    font: clamp(10px, 0.7vw, 13px)/1.5 var(--mono);
+    font: clamp(11px, 0.75vw, 13px)/1.5 var(--mono);
   }
 
   .evidence-meta__finding {
@@ -216,37 +229,39 @@ const copy = {
   }
 
   .case-description {
-    max-width: 65ch;
     margin: 0 0 10px;
     color: var(--muted);
-    font-size: clamp(12px, 0.85vw, 14px);
+    font-size: clamp(13px, 0.9vw, 14px);
     line-height: 1.55;
   }
 
   .code-comparison {
-    --code-position: 50%;
+    --code-position: 100%;
     --scan-position: clamp(0%, var(--code-position), 100%);
-    --advice-height: 84px;
     position: relative;
-    height: 276px;
+    display: grid;
+    grid-template-rows: 1fr auto;
     min-width: 0;
     overflow: hidden;
     border: 1px solid #384034;
     background: #1c2429;
     color: #e1e8ef;
     font-family: var(--mono);
-    font-size: clamp(11px, 0.8vw, 12px);
-    line-height: 1.65;
+    font-size: clamp(13px, 0.95vw, 14px);
+    line-height: 1.55;
     tab-size: 2;
   }
 
+  .code-switch {
+    display: none;
+  }
+
   .code-group {
-    position: absolute;
-    inset: 0;
+    position: relative;
+    grid-area: 1 / 1;
     display: flex;
     flex-direction: column;
     min-width: 0;
-    height: 100%;
     background: #1c2429;
   }
 
@@ -266,21 +281,12 @@ const copy = {
     pointer-events: none;
   }
 
-  .code-comparison.has-advice .code-group {
-    bottom: var(--advice-height);
-    height: auto;
-  }
-
-  .code-comparison.has-advice :global(.scan-handle) {
-    bottom: var(--advice-height);
-  }
-
   .code-group__label {
     display: block;
     padding: 8px 16px;
     background: #302823;
     color: #f0c4ba;
-    font: 500 11px/1.6 var(--sans);
+    font: 500 12px/1.6 var(--sans);
   }
 
   .code-group--fix .code-group__label {
@@ -294,10 +300,6 @@ const copy = {
     color: #f2d394;
   }
 
-  .code-comparison:focus-within {
-    outline: 2px solid var(--accent);
-    outline-offset: 3px;
-  }
   .case-tabs {
     --tab-inset: 4px;
     --tab-radius: 1px;
@@ -334,7 +336,7 @@ const copy = {
     border-radius: var(--tab-radius);
     background: transparent;
     color: var(--muted);
-    font: 500 clamp(11px, 0.75vw, 15px)/1.6 var(--sans);
+    font: 500 clamp(12px, 0.85vw, 15px)/1.6 var(--sans);
     text-align: center;
     cursor: pointer;
     transition: background-color 180ms ease, color 180ms ease;
@@ -362,20 +364,66 @@ const copy = {
   }
 
   @media (max-width: 767px) {
-    .code-comparison { height: 322px; --advice-height: 132px; }
+    .demo-panel[hidden],
+    .code-group__label {
+      display: none;
+    }
 
-    .demo-stage {
-      padding: 16px;
+    .code-comparison:has([value="source"]:checked) .code-group--fix,
+    .code-comparison:has([value="result"]:checked) .code-group--issue {
+      visibility: hidden;
     }
 
     .evidence-meta {
       align-items: flex-start;
     }
 
-    .code-group__label {
-      padding: 8px 12px;
+    .code-comparison {
+      grid-template-rows: auto 1fr auto;
+      font-size: 12px;
     }
 
+    .code-group {
+      grid-area: 2 / 1;
+      clip-path: none;
+    }
+
+    .code-switch {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      background: #2c3634;
+      color: #c1ccc0;
+      font: 500 13px var(--sans);
+    }
+
+    .code-switch label {
+      position: relative;
+      display: grid;
+      place-items: center;
+      min-height: 44px;
+      cursor: pointer;
+    }
+
+    .code-switch input {
+      position: absolute;
+      opacity: 0;
+    }
+
+    .code-switch label:has(:checked) {
+      color: #fff;
+      background: #41483b;
+      box-shadow: inset 0 -2px var(--acid);
+    }
+
+    .code-switch label:has(:focus-visible) {
+      outline: 2px solid var(--acid);
+      outline-offset: -4px;
+    }
+
+    .case-tab {
+      white-space: normal;
+      font-size: 11px;
+    }
   }
 
   @media (prefers-reduced-motion: reduce) {

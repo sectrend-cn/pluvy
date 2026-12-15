@@ -13,7 +13,7 @@ const media = `${base}media/codex-with-and-without-pluvy`;
 ---
 
 <section class="principles landing-shell" aria-labelledby="principles-title" data-reveal>
-  <div class="principles__heading">
+  <div class="principles__heading legible">
     <h2 id="principles-title" class="display-title"><TextSegments text={content.titleA} lang={lang} />{' '}<br /><em><TextSegments text={content.titleB} lang={lang} /></em></h2>
   </div>
   <ol class="principles__list legible">
@@ -39,7 +39,11 @@ const media = `${base}media/codex-with-and-without-pluvy`;
       <source src={`${media}.mp4`} type="video/mp4" />
     </video>
     <figcaption>
-      <span><TextSegments text={content.proof} lang={lang} /></span>
+      <strong class="principles__metric">25/40 → <span>0/40</span></strong>
+      <div class="principles__result">
+        <strong><TextSegments text={content.proof} lang={lang} /></strong>
+        <TextSegments text={content.proofDetail} lang={lang} />
+      </div>
       <a href={`${base}blog/codex-with-and-without-pluvy/`}>{content.readMore} <span aria-hidden="true">→</span></a>
     </figcaption>
   </figure>
@@ -79,13 +83,20 @@ const media = `${base}media/codex-with-and-without-pluvy`;
     padding-block: clamp(4.5rem, 8vw, 8rem);
   }
 
+  .principles__heading {
+    container-type: inline-size;
+  }
+
   h2 em {
     font-family: var(--serif);
     font-weight: 400;
   }
 
-  h2 {
+  .display-title {
     margin-top: -0.06em;
+    font-size: min(9.5cqi, 4.75rem);
+    line-height: 1.1;
+    letter-spacing: -0.045em;
   }
 
   .principles__proof {
@@ -105,17 +116,33 @@ const media = `${base}media/codex-with-and-without-pluvy`;
   }
 
   .principles__proof figcaption {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: 0.75rem 2rem;
-    margin-top: 1.1rem;
+    display: grid;
+    gap: 0.9rem;
+    margin-top: 1.5rem;
     color: var(--muted);
     font-size: 0.94rem;
   }
 
+  .principles__metric {
+    color: var(--ink);
+    font: 600 clamp(1.6rem, 2.3vw, 2.5rem)/1.2 var(--mono);
+    letter-spacing: -0.055em;
+    white-space: nowrap;
+  }
+
+  .principles__metric span {
+    color: var(--accent);
+  }
+
+  .principles__result strong {
+    display: block;
+    margin-bottom: 0.2rem;
+    color: var(--ink);
+    font-size: 1.05rem;
+  }
+
   .principles__proof a {
+    justify-self: start;
     color: var(--ink);
     font-weight: 600;
     text-decoration: underline;
@@ -171,12 +198,46 @@ const media = `${base}media/codex-with-and-without-pluvy`;
   }
 
   @media (min-width: 1100px) {
+    .principles {
+      padding-top: clamp(4.5rem, 6vw, 5.5rem);
+    }
+
+    .principles__proof figcaption {
+      grid-template-columns: auto 1fr auto;
+      align-items: center;
+      gap: 2rem;
+    }
+
     .principles__list li {
       padding-left: 0;
     }
 
     .principles__list span {
       left: -2.5rem;
+    }
+  }
+
+  @media (min-width: 1100px) and (min-height: 960px) {
+    .principles {
+      grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
+      row-gap: 2rem;
+    }
+
+    .principles__list {
+      grid-column: 1;
+    }
+
+    .principles__list li {
+      padding: 1rem 0 1rem 3rem;
+    }
+
+    .principles__list span {
+      top: 1.35rem;
+      left: 0;
+    }
+
+    h3 {
+      margin-bottom: 0.4rem;
     }
   }
 </style>
