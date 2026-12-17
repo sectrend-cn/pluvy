@@ -1,0 +1,113 @@
+"""Warn about policy patterns that select no repository source files."""
+
+from dataclasses import dataclass
+
+from pluvy.architecture.options import IMPORTS, OBJECT_MODEL, STRUCTURE
+from pluvy.diagnostics import Finding
+from pluvy.policy.models import Policy
+from pluvy.policy.paths import matches
+
+_INCLUDE_RULE = "policy.include"
+
+
+@dataclass(frozen=True)
+class _ValidationScope:
+    """Bind the policy location and path sets used to detect dead patterns."""
+
+    policy_path: str
+    selected: tuple[str, ...]
+    supported: tuple[str, ...]
+
+
+def pattern_warnings(
+    policy: Policy,
+    policy_path: str,
+    selected: tuple[str, ...],
+    supported: tuple[str, ...],
+) -> tuple[Finding, ...]:
+    """Report configured patterns that select no repository source files."""
+    scope = _ValidationScope(policy_path, selected, supported)
+    findings = [
+        *_include_warnings(policy, scope),
+        *_boundary_warnings(policy, scope),
+        *_structure_warnings(policy, scope),
+        *_object_model_warnings(policy, scope),
+    ]
+    return tuple(findings)
+
+
+def _unmatched(patterns: tuple[str, ...], paths: tuple[str, ...]) -> tuple[str, ...]:
+    """Return the patterns that match none of the supplied repository paths."""
+    return tuple(
+        pattern for pattern in patterns if not any(matches(path, (pattern,)) for path in paths)
+    )
+
+
+def _warning(scope: _ValidationScope, rule: str, message: str) -> Finding:
+    """Anchor one warning at the start of the policy document."""
+    return Finding(
+        path=scope.policy_path,
+        line=1,
+        column=1,
+        rule=rule,
+        message=message,
+        severity="warning",
+        scope="file",
+    )
+
+
+def _include_warnings(policy: Policy, scope: _ValidationScope) -> tuple[Finding, ...]:
+    """Report include patterns that match no supported repository file."""
+    return tuple(
+        _warning(
+            scope,
+            _INCLUDE_RULE,
+            f"include pattern {pattern!r} matches no supported source files",
+        )
+        for pattern in _unmatched(policy.include, scope.supported)
+    )
+
+
+def _boundary_warnings(policy: Policy, scope: _ValidationScope) -> tuple[Finding, ...]:
+    """Report import boundary source patterns that match no selected file."""
+    findings: list[Finding] = []
+    for boundary in policy.checkers.architecture_import.boundaries:
+        for pattern in _unmatched(boundary.sources, scope.selected):
+            findings.append(
+                _warning(
+                    scope,
+                    IMPORTS.name,
+                    f"boundary {boundary.name!r} source pattern {pattern!r} "
+                    "matches no selected source files",
+                )
+            )
+    return tuple(findings)
+
+
+def _structure_warnings(policy: Policy, scope: _ValidationScope) -> tuple[Finding, ...]:
+    """Report structure placement path patterns that match no selected file."""
+    findings: list[Finding] = []
+    for placement in policy.checkers.architecture_structure.placements:
+        for pattern in _unmatched(placement.paths, scope.selected):
+            findings.append(
+                _warning(
+                    scope,
+                    STRUCTURE.name,
+                    f"placement {placement.name!r} path pattern {pattern!r} "
+                    "matches no selected source files",
+                )
+            )
+    return tuple(findings)
+
+
+def _object_model_warnings(policy: Policy, scope: _ValidationScope) -> tuple[Finding, ...]:
+    """Report object-model path patterns that match no selected file."""
+    patterns = policy.checkers.architecture_object_model.paths
+    return tuple(
+        _warning(
+            scope,
+            OBJECT_MODEL.name,
+            f"object model path pattern {pattern!r} matches no selected source files",
+        )
+        for pattern in _unmatched(patterns, scope.selected)
+    )

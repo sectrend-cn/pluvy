@@ -11,6 +11,7 @@ from pluvy.engine import registry
 from pluvy.plugins.builtins import builtin_deletion_gate
 from pluvy.plugins.registry import AnalyzerRegistry
 from pluvy.policy.models import Policy
+from pluvy.policy.validation import pattern_warnings
 from pluvy.semantics.usage import USAGE_RULES
 from pluvy.snapshots import (
     Selection,
@@ -20,6 +21,7 @@ from pluvy.snapshots import (
     git,
     read_disk,
     read_index,
+    repository_paths,
     sources,
     usage_sources,
 )
@@ -108,9 +110,11 @@ def main(arguments: list[str] | None = None, analyzers: AnalyzerRegistry | None 
         if not inputs and mode == "all":
             raise GateError("No supported source files selected; check root and policy scope")
         evidence = _usage_evidence(selection, inputs, policy, analyzers)
+        validation = _validation_findings(selection, inputs, policy, options.config, analyzers)
         findings = tuple(
             sorted(
                 (
+                    *validation,
                     *analyzers.analyze_sources(inputs, policy, evidence),
                     *_deletion_findings(selection, inputs, policy, analyzers),
                 ),
@@ -130,6 +134,23 @@ def main(arguments: list[str] | None = None, analyzers: AnalyzerRegistry | None 
         return 2
     _report(report, options.format)
     return int(any(finding.severity == "error" for finding in report.findings))
+
+
+def _validation_findings(
+    selection: Selection,
+    inputs: tuple[Source, ...],
+    policy: Policy,
+    config_path: str,
+    analyzers: AnalyzerRegistry,
+) -> tuple[Finding, ...]:
+    if selection.mode != "all":
+        return ()
+    return pattern_warnings(
+        policy,
+        config_path,
+        tuple(source.path for source in inputs),
+        repository_paths(selection, policy, analyzers),
+    )
 
 
 def _usage_evidence(
