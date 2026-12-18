@@ -107,7 +107,7 @@ only default options.
 | `function_size` | `lines: 50`, `statements: 50`, `complexity: 10`, `nesting: 3`, `parameters: 5` | All five function metrics |
 | `test.integrity` | `paths`: 20 default test-file globs | Tautological assertions and tests without a meaningful assertion |
 | `test.deletion` | `paths`: 20 default test-file globs, `snapshot_paths: ["*.snap", "__snapshots__/*", "*/__snapshots__/*"]`, `removed_assertions: 3` (integer, at least 0) | Removed test files, assertion erosion and changed snapshot paths in changed audits |
-| `flow.handling` | `max_chain: 3` (positive integer) | Swallowed exception handlers and long `??` chains whose defaults are all bare literals |
+| `flow.handling` | `max_chain: 3` (positive integer) | Wide exception handlers without language-recognized failure propagation and long `??` chains whose defaults are all bare literals |
 | `type.contract` | `max_members: 4`, `optional_fields: 3`, `null_defaults: 3` (positive integers) | Aggregated nullable declarations, bare nullish fallbacks and oversized unions in TypeScript and TSX |
 | `type.annotation` | None | Broad or bare Python annotations |
 | `type.signature` | None | Missing Python parameter/return annotations |

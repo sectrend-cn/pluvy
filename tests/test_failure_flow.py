@@ -6,16 +6,33 @@ import pytest
 from pydantic import ValidationError
 from tree_sitter import Node
 
+from pluvy.architecture.options import (
+    DispatchOptions,
+    ObjectModelOptions,
+    OwnershipOptions,
+    StructureOptions,
+)
 from pluvy.cli import main
 from pluvy.diagnostics import Finding, Report
 from pluvy.engine import check
 from pluvy.languages.javascript.failure import JavaScriptFailureSyntax
 from pluvy.languages.typescript.plugin import TsxLanguage, TypeScriptLanguage
+from pluvy.metrics.options import FunctionSizeOptions
 from pluvy.parsing.treesitter import node_text
 from pluvy.plugins.builtins import builtin_analyzers
-from pluvy.policy.models import Policy
+from pluvy.policy.contracts import CheckerOptions
+from pluvy.policy.models import Checkers, ImportOptions, Policy
+from pluvy.policy.type_options import TypeContractOptions
+from pluvy.semantics.encoding_options import BroadTypeOptions
 from pluvy.semantics.failure import FallbackChain
 from pluvy.semantics.failure_options import FailureHandlingOptions
+from pluvy.semantics.projection.options import GuardedProjectionOptions
+from pluvy.semantics.testing.options import (
+    TestDeletionOptions as DeletionOptions,
+)
+from pluvy.semantics.testing.options import (
+    TestIntegrityOptions as IntegrityOptions,
+)
 from pluvy.source import Language, Source
 
 _FLOW_RULES = frozenset({"flow.swallow", "flow.fallback"})
@@ -78,6 +95,29 @@ _FALLBACK = """export async function buildRevenuePanel() {
 """
 
 
+_PROPAGATING_SAMPLE = """import queue
+import sys
+
+
+def run_worker(q: "queue.Queue[tuple[str, str | None]]") -> None:
+    failed = False
+    try:
+        raise RuntimeError("backend failed")
+    except Exception:
+        failed = True
+    q.put(("error", None) if failed else ("done", "ok"))
+
+
+def main() -> int:
+    try:
+        raise RuntimeError("startup failed")
+    except Exception as exc:
+        print(f"fatal: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 2
+    return 0
+"""
+
+
 def _source(
     code: str,
     language: Language,
@@ -112,12 +152,55 @@ def _summary(findings: tuple[Finding, ...]) -> list[tuple[str, int, str]]:
     return [(finding.rule, finding.line, finding.severity) for finding in findings]
 
 
+def _handler_source(body: str, after: str = "") -> str:
+    indented_body = "\n".join(f"        {line}" if line else "" for line in body.splitlines())
+    trailing = (
+        "\n".join(f"    {line}" if line else "" for line in after.splitlines()) + "\n"
+        if after
+        else ""
+    )
+    return (
+        f"def run():\n    try:\n        work()\n    except Exception:\n{indented_body}\n{trailing}"
+    )
+
+
 def _root(code: str, language: Language = Language.TYPESCRIPT) -> Node:
     parser = {
         Language.TYPESCRIPT: TypeScriptLanguage().parser,
         Language.TSX: TsxLanguage().parser,
     }[language]
     return parser.tree(_source(code, language)).root_node
+
+
+def _flow_only_policy() -> Policy:
+    """Enable only flow.handling so semantic preparation stays out of a flow check."""
+    disabled = CheckerOptions(enabled=False)
+    return Policy(
+        checkers=Checkers(
+            flow_handling=FailureHandlingOptions(),
+            test_integrity=IntegrityOptions(enabled=False),
+            test_deletion=DeletionOptions(enabled=False),
+            guarded_projection=GuardedProjectionOptions(enabled=False),
+            type_annotation=disabled,
+            type_signature=disabled,
+            type_assertion=disabled,
+            type_suppression=disabled,
+            imports_wildcard=disabled,
+            type_contract=TypeContractOptions(enabled=False),
+            type_boundary=disabled,
+            unused_parameter=disabled,
+            unused_function=disabled,
+            unused_field=disabled,
+            unused_return=disabled,
+            type_broad=BroadTypeOptions(enabled=False),
+            architecture_owner=OwnershipOptions(enabled=False),
+            architecture_structure=StructureOptions(enabled=False),
+            architecture_import=ImportOptions(enabled=False),
+            architecture_dispatch=DispatchOptions(enabled=False),
+            architecture_object_model=ObjectModelOptions(enabled=False),
+            function_size=FunctionSizeOptions(enabled=False),
+        )
+    )
 
 
 def _chains(code: str, language: Language = Language.TYPESCRIPT) -> tuple[FallbackChain, ...]:
@@ -269,6 +352,552 @@ def test_python_unrecognized_capture_types_are_not_bare_handlers(capture: str) -
 def test_python_wide_tuple_alternative_still_reports_beside_unrecognized_members() -> None:
     code = "try:\n    work()\nexcept (Exception, module.X):\n    pass\n"
     assert _summary(_flow_findings(code, Language.PYTHON)) == [("flow.swallow", 3, "error")]
+
+
+def test_python_worker_and_cli_sample_has_no_swallow_findings() -> None:
+    assert _flow_findings(_PROPAGATING_SAMPLE, Language.PYTHON) == ()
+
+
+def test_python_cli_handler_returning_nonzero_is_propagating() -> None:
+    code = (
+        "import sys\n"
+        "def main() -> int:\n"
+        "    try:\n"
+        "        raise RuntimeError('startup failed')\n"
+        "    except Exception:\n"
+        "        print('fatal', file=sys.stderr)\n"
+        "        return 2\n"
+        "    return 0\n"
+    )
+    assert _flow_findings(code, Language.PYTHON) == ()
+
+
+@pytest.mark.parametrize("exit_call", ["sys.exit(2)", 'sys.exit("fatal")'])
+def test_python_handler_exiting_nonzero_is_propagating(exit_call: str) -> None:
+    assert _flow_findings(_handler_source(exit_call), Language.PYTHON) == ()
+
+
+def test_python_worker_flag_read_after_try_is_propagating() -> None:
+    code = (
+        "import queue\n"
+        "def run_worker(q):\n"
+        "    failed = False\n"
+        "    try:\n"
+        "        raise RuntimeError('backend failed')\n"
+        "    except Exception:\n"
+        "        failed = True\n"
+        "    q.put(('error', None) if failed else ('done', 'ok'))\n"
+    )
+    assert _flow_findings(code, Language.PYTHON) == ()
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "try:\n    work()\nexcept Exception:\n    pass\n",
+        "try:\n    work()\nexcept:\n    pass\n",
+    ],
+)
+def test_python_passing_wide_handler_is_reported(code: str) -> None:
+    assert bool(_flow_findings(code, Language.PYTHON)) is True
+
+
+@pytest.mark.parametrize("statement", ["return", "return None", "return 0"])
+def test_python_handler_returning_without_nonzero_integer_is_reported(
+    statement: str,
+) -> None:
+    assert bool(_flow_findings(_handler_source(statement), Language.PYTHON)) is True
+
+
+@pytest.mark.parametrize("statement", ["log.error('failed')", "print('failed')"])
+def test_python_handler_only_logging_is_reported(statement: str) -> None:
+    assert bool(_flow_findings(_handler_source(statement), Language.PYTHON)) is True
+
+
+def test_python_failure_flag_without_later_read_is_reported() -> None:
+    assert bool(_flow_findings(_handler_source("failed = True"), Language.PYTHON)) is True
+
+
+def test_python_failure_flag_rewritten_without_read_is_reported() -> None:
+    code = _handler_source("failed = True", after="failed = False")
+    assert bool(_flow_findings(code, Language.PYTHON)) is True
+
+
+@pytest.mark.parametrize(
+    "after",
+    [
+        "for failed in items:\n    pass",
+        "with open(path) as failed:\n    pass",
+        "values = [0 for failed in items]",
+        "value = (failed := compute())",
+    ],
+)
+def test_python_failure_flag_used_only_as_write_target_is_reported(after: str) -> None:
+    code = _handler_source("failed = True", after=after)
+    assert bool(_flow_findings(code, Language.PYTHON)) is True
+
+
+def test_python_failure_return_in_nested_function_is_not_evidence() -> None:
+    code = _handler_source("def retry():\n    return 2\nretry()")
+    assert bool(_flow_findings(code, Language.PYTHON)) is True
+
+
+def test_python_process_exit_in_lambda_is_not_evidence() -> None:
+    code = _handler_source("retry = lambda: sys.exit(1)\nretry()")
+    assert bool(_flow_findings(code, Language.PYTHON)) is True
+
+
+def test_python_failure_flag_assigned_in_class_body_is_not_evidence() -> None:
+    code = _handler_source("class State:\n    failed = True", after="print(failed)")
+    assert bool(_flow_findings(code, Language.PYTHON)) is True
+
+
+@pytest.mark.parametrize(
+    "after",
+    [
+        "def report():\n    return failed\nreport()",
+        "report = lambda: failed\nreport()",
+        "class Report:\n    value = failed",
+    ],
+)
+def test_python_failure_flag_read_only_in_nested_scope_is_reported(after: str) -> None:
+    code = _handler_source("failed = True", after=after)
+    assert bool(_flow_findings(code, Language.PYTHON)) is True
+
+
+def test_python_substitute_dictionary_assignment_is_reported() -> None:
+    code = _handler_source("config = {}", after='return {"config": config}')
+    assert bool(_flow_findings(code, Language.PYTHON)) is True
+
+
+def test_python_substitute_list_assignment_read_in_later_try_is_reported() -> None:
+    code = (
+        "def run():\n"
+        "    try:\n"
+        "        work()\n"
+        "    except Exception:\n"
+        "        users = []\n"
+        "    try:\n"
+        "        total = sum(user for user in users)\n"
+        "    except ValueError:\n"
+        "        total = 0\n"
+        "    return total\n"
+    )
+    assert _summary(_flow_findings(code, Language.PYTHON)) == [("flow.swallow", 4, "error")]
+
+
+def test_python_zero_integer_assignment_read_later_is_reported() -> None:
+    code = _handler_source("total = 0", after="return total")
+    assert bool(_flow_findings(code, Language.PYTHON)) is True
+
+
+def test_python_false_failure_flag_read_later_is_reported() -> None:
+    code = _handler_source(
+        "ok = False",
+        after="if not ok:\n    raise RuntimeError('failed')",
+    )
+    assert bool(_flow_findings(code, Language.PYTHON)) is True
+
+
+@pytest.mark.parametrize(
+    ("statement", "reported"),
+    [
+        ("return 2", False),
+        ("return -1", False),
+        ("return +1", False),
+        ("return -0", True),
+        ("return 1 if failed else 0", True),
+        ("return code", True),
+        ("return EXIT_FAILURE", True),
+        ("return (1)", True),
+    ],
+)
+def test_python_return_propagation_recognition(statement: str, reported: bool) -> None:
+    assert bool(_flow_findings(_handler_source(statement), Language.PYTHON)) is reported
+
+
+@pytest.mark.parametrize(
+    ("statement", "reported"),
+    [
+        ("sys.exit(1)", False),
+        ("sys.exit(-1)", False),
+        ('sys.exit("message")', False),
+        ("sys.exit()", True),
+        ("sys.exit(None)", True),
+        ("sys.exit(0)", True),
+        ("sys.exit(code)", True),
+        ("sys.exit(code=1)", True),
+        ("exit(1)", True),
+        ("os._exit(1)", True),
+    ],
+)
+def test_python_sys_exit_propagation_recognition(statement: str, reported: bool) -> None:
+    assert bool(_flow_findings(_handler_source(statement), Language.PYTHON)) is reported
+
+
+def test_python_failure_flag_read_after_module_try_is_propagating() -> None:
+    code = "try:\n    work()\nexcept Exception:\n    failed = True\nprint(failed)\n"
+    assert _flow_findings(code, Language.PYTHON) == ()
+
+
+def test_python_failure_flag_read_in_later_if_is_propagating() -> None:
+    code = (
+        "try:\n    work()\nexcept Exception:\n    failed = True\nif failed:\n    print('failed')\n"
+    )
+    assert _flow_findings(code, Language.PYTHON) == ()
+
+
+def test_python_failure_flag_read_only_in_else_is_reported() -> None:
+    code = "try:\n    work()\nexcept Exception:\n    failed = True\nelse:\n    print(failed)\n"
+    assert bool(_flow_findings(code, Language.PYTHON)) is True
+
+
+def test_python_failure_flag_read_in_finally_is_propagating() -> None:
+    code = "try:\n    work()\nexcept Exception:\n    failed = True\nfinally:\n    print(failed)\n"
+    assert _flow_findings(code, Language.PYTHON) == ()
+
+
+def test_python_failure_flag_exception_check_in_finally_is_propagating() -> None:
+    code = (
+        "try:\n"
+        "    work()\n"
+        "except Exception:\n"
+        "    failed = True\n"
+        "finally:\n"
+        "    if failed:\n"
+        "        raise\n"
+    )
+    assert _flow_findings(code, Language.PYTHON) == ()
+
+
+def test_python_failure_flag_conditional_return_in_finally_is_propagating() -> None:
+    code = (
+        "def run():\n"
+        "    try:\n"
+        "        work()\n"
+        "    except Exception:\n"
+        "        failed = True\n"
+        "    finally:\n"
+        "        return 1 if failed else 0\n"
+    )
+    assert _flow_findings(code, Language.PYTHON) == ()
+
+
+def test_python_failure_flag_read_outside_nearest_block_is_reported() -> None:
+    code = (
+        "def run():\n"
+        "    if ready:\n"
+        "        try:\n"
+        "            work()\n"
+        "        except Exception:\n"
+        "            failed = True\n"
+        "    print(failed)\n"
+    )
+    assert bool(_flow_findings(code, Language.PYTHON)) is True
+
+
+def test_python_annotated_true_flag_is_observed_after_try() -> None:
+    code = "try:\n    work()\nexcept Exception:\n    failed: bool = True\nprint(failed)\n"
+    assert _flow_findings(code, Language.PYTHON) == ()
+
+
+@pytest.mark.parametrize("name", ["failed", "other"])
+def test_python_chained_true_assignment_is_observed(name: str) -> None:
+    code = f"try:\n    work()\nexcept Exception:\n    failed = other = True\nprint({name})\n"
+    assert _flow_findings(code, Language.PYTHON) == ()
+
+
+def test_python_attribute_true_assignment_is_reported() -> None:
+    code = (
+        "class Worker:\n"
+        "    def run(self):\n"
+        "        try:\n"
+        "            work()\n"
+        "        except Exception:\n"
+        "            self.failed = True\n"
+        "        print(self.failed)\n"
+    )
+    assert bool(_flow_findings(code, Language.PYTHON)) is True
+
+
+def test_python_augmented_failure_assignment_is_reported() -> None:
+    code = _handler_source("failed += 1", after="print(failed)")
+    assert bool(_flow_findings(code, Language.PYTHON)) is True
+
+
+def test_python_walrus_true_assignment_is_reported() -> None:
+    code = _handler_source("(failed := True)", after="print(failed)")
+    assert bool(_flow_findings(code, Language.PYTHON)) is True
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "failed, other = True, True",
+        "[failed] = [True]",
+        "failed[0] = True",
+    ],
+)
+def test_python_unpacked_or_subscript_true_assignment_is_reported(statement: str) -> None:
+    code = _handler_source(statement, after="print(failed)")
+    assert bool(_flow_findings(code, Language.PYTHON)) is True
+
+
+def test_python_rewritten_failure_flag_still_counts_as_read_after_try() -> None:
+    code = _handler_source("failed = True", after="failed = False\nprint(failed)")
+    assert _flow_findings(code, Language.PYTHON) == ()
+
+
+@pytest.mark.parametrize(
+    ("assignment", "observation"),
+    [
+        ("ok = False", "if not ok:\n    print('failed')"),
+        ("failed = 1", "print(failed)"),
+        ("failed = bool(value)", "print(failed)"),
+    ],
+)
+def test_python_non_true_assignment_is_not_a_failure_flag(
+    assignment: str, observation: str
+) -> None:
+    code = _handler_source(assignment, after=observation)
+    assert bool(_flow_findings(code, Language.PYTHON)) is True
+
+
+def test_python_nested_handler_reports_only_the_inner_swallow() -> None:
+    code = (
+        "def run():\n"
+        "    try:\n"
+        "        work()\n"
+        "    except Exception:\n"
+        "        try:\n"
+        "            retry()\n"
+        "        except Exception:\n"
+        "            pass\n"
+        "        raise\n"
+    )
+    assert _summary(_flow_findings(code, Language.PYTHON)) == [("flow.swallow", 7, "error")]
+
+
+@pytest.mark.parametrize(
+    ("body", "after"),
+    [
+        ("if should_stop():\n    return 2", ""),
+        ("if should_stop():\n    sys.exit(1)", ""),
+        ("if should_stop():\n    failed = True", "return failed"),
+    ],
+)
+def test_python_nested_control_flow_propagation_is_recognized(body: str, after: str) -> None:
+    code = _handler_source(body, after=after)
+    assert _flow_findings(code, Language.PYTHON) == ()
+
+
+def test_python_sibling_handler_without_failure_flag_is_reported() -> None:
+    code = (
+        "def run():\n"
+        "    try:\n"
+        "        work()\n"
+        "    except Exception:\n"
+        "        failed = True\n"
+        "    except BaseException:\n"
+        "        log(error)\n"
+        "    print(failed)\n"
+    )
+    assert _summary(_flow_findings(code, Language.PYTHON)) == [("flow.swallow", 6, "error")]
+
+
+def test_python_sibling_handlers_with_same_failure_flag_are_both_propagating() -> None:
+    code = (
+        "def run():\n"
+        "    try:\n"
+        "        work()\n"
+        "    except Exception:\n"
+        "        failed = True\n"
+        "    except BaseException:\n"
+        "        failed = True\n"
+        "    print(failed)\n"
+    )
+    assert _flow_findings(code, Language.PYTHON) == ()
+
+
+@pytest.mark.parametrize("statement", ["raise SystemExit(0)", "raise SystemExit"])
+def test_python_system_exit_raise_remains_unreported(statement: str) -> None:
+    assert _flow_findings(_handler_source(statement), Language.PYTHON) == ()
+
+
+def test_python_malformed_integer_return_is_reported_without_crashing() -> None:
+    code = _handler_source("return 09")
+    assert bool(_flow_findings(code, Language.PYTHON)) is True
+
+
+@pytest.mark.parametrize(
+    "after",
+    [
+        "outcomes[failed] = result",
+        "counters[failed] += 1",
+        "outcomes[encode(failed)] = result",
+        "for queue[failed] in items:\n    pass",
+        "values = [1 for results[failed] in items]",
+        "with open(path) as results[failed]:\n    pass",
+        "del pending[failed]",
+    ],
+)
+def test_python_failure_flag_read_in_subscript_or_target_base_is_propagating(
+    after: str,
+) -> None:
+    code = _handler_source("failed = True", after=after)
+    assert _flow_findings(code, Language.PYTHON) == ()
+
+
+@pytest.mark.parametrize(
+    "after",
+    [
+        "failed = compute()",
+        "failed, other = compute(), 1",
+        "[failed] = [compute()]",
+        "del failed",
+    ],
+)
+def test_python_failure_flag_in_binding_target_is_not_read(after: str) -> None:
+    code = _handler_source("failed = True", after=after)
+    assert bool(_flow_findings(code, Language.PYTHON)) is True
+
+
+def _failure_flag_handler() -> str:
+    return (
+        "from contextlib import nullcontext\n"
+        "failed = False\n"
+        "other = 0\n"
+        "cache = {True: 1}\n"
+        "try:\n"
+        '    int("bad")\n'
+        "except Exception:\n"
+        "    failed = True\n"
+    )
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "del failed, other",
+        "del (failed)",
+        "del (failed, other)",
+        "del [failed, other]",
+    ],
+)
+def test_python_failure_flag_in_delete_target_is_not_read(statement: str) -> None:
+    code = _failure_flag_handler() + f"{statement}\n"
+    assert _summary(_flow_findings(code, Language.PYTHON)) == [("flow.swallow", 7, "error")]
+
+
+def test_python_failure_flag_read_in_deleted_subscript_is_propagating() -> None:
+    code = _failure_flag_handler() + "del cache[failed], other\n"
+    assert _flow_findings(code, Language.PYTHON) == ()
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "with nullcontext((1, 2)) as (other, *failed):\n    pass",
+        "with nullcontext((1, 2)) as [other, *failed]:\n    pass",
+        "for other, *failed in items:\n    pass",
+        "other, *failed = items",
+    ],
+)
+def test_python_failure_flag_in_star_unpack_target_is_not_read(statement: str) -> None:
+    code = _failure_flag_handler() + f"{statement}\n"
+    assert _summary(_flow_findings(code, Language.PYTHON)) == [("flow.swallow", 7, "error")]
+
+
+def test_python_failure_flag_read_in_star_unpack_subscript_is_propagating() -> None:
+    code = (
+        _failure_flag_handler() + "with nullcontext((1, 2)) as (other, *cache[failed]):\n    pass\n"
+    )
+    assert _flow_findings(code, Language.PYTHON) == ()
+
+
+@pytest.mark.parametrize(
+    ("after", "reported"),
+    [
+        ("match x:\n    case failed:\n        pass", True),
+        ('match x:\n    case {"failure": failed}:\n        pass', True),
+        ("match x:\n    case [*failed]:\n        pass", True),
+        ("match x:\n    case _ as failed:\n        pass", True),
+        ("match x:\n    case State.failed:\n        pass", True),
+        ("match x:\n    case State(failed=True):\n        pass", True),
+        ("match failed:\n    case _:\n        pass", False),
+        ("match x:\n    case _ if failed:\n        pass", False),
+    ],
+)
+def test_python_failure_flag_match_pattern_bindings_are_not_reads(
+    after: str, reported: bool
+) -> None:
+    code = _handler_source("failed = True", after=after)
+    assert bool(_flow_findings(code, Language.PYTHON)) is reported
+
+
+@pytest.mark.parametrize(
+    ("statement", "reported"),
+    [
+        ("return \\\n        2", False),
+        ("sys.exit(\\\n        2)", False),
+        ("return (2)", True),
+    ],
+)
+def test_python_line_continuations_preserve_failure_propagation_evidence(
+    statement: str, reported: bool
+) -> None:
+    code = _handler_source(statement)
+    assert bool(_flow_findings(code, Language.PYTHON)) is reported
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "try:\n    work()\nexcept \\\n    Exception:\n    pass\n",
+        "try:\n    work()\nexcept Exception \\\n    as error:\n    pass\n",
+    ],
+)
+def test_python_line_continuations_in_handler_headers_preserve_wide_capture(
+    code: str,
+) -> None:
+    assert _summary(_flow_findings(code, Language.PYTHON)) == [("flow.swallow", 3, "error")]
+
+
+@pytest.mark.parametrize(
+    "statement",
+    ["return " + "-" * 1100 + "1", "sys.exit(" + "-" * 1100 + "1)"],
+)
+def test_python_long_unary_chain_completes_analysis_without_reporting_the_handler(
+    statement: str,
+) -> None:
+    code = (
+        "def run():\n"
+        "    try:\n"
+        "        work()\n"
+        "    except Exception:\n"
+        f"        {statement}\n"
+        "try:\n"
+        "    work()\n"
+        "except Exception:\n"
+        "    pass\n"
+    )
+    findings = _flow_findings(code, Language.PYTHON, _flow_only_policy())
+    assert _summary(findings) == [("flow.swallow", 8, "error")]
+
+
+@pytest.mark.parametrize(
+    "after",
+    [
+        "print(obj.failed)",
+        "print(failed=1)",
+        "import failed",
+        "global failed",
+        "value: failed = 0",
+    ],
+)
+def test_python_failure_flag_in_non_value_name_position_is_not_read(after: str) -> None:
+    code = _handler_source("failed = True", after=after)
+    assert bool(_flow_findings(code, Language.PYTHON)) is True
 
 
 @pytest.mark.parametrize(
