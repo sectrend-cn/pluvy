@@ -9,6 +9,8 @@ import pytest
 from pluvy.analysis.context import TreeContext
 from pluvy.cli import main
 from pluvy.diagnostics import GateError, ParseWarning, Report, SyntaxFailure
+from pluvy.languages.go.plugin import GoLanguage
+from pluvy.languages.go.test_syntax import GoTestSyntax
 from pluvy.languages.javascript.test_syntax import JavaScriptTestSyntax
 from pluvy.languages.python.test_syntax import PythonTestSyntax
 from pluvy.plugins.builtins import (
@@ -454,6 +456,87 @@ def test_erosion_message_reports_flat_or_rising_assertions(
     assert [finding.rule for finding in findings] == ["test.deletion"]
     assert "'test_beta'" in findings[0].message
     assert expected in findings[0].message
+
+
+def _go_gate() -> _TestDeletionGate:
+    return _TestDeletionGate(
+        _Bindings({Language.GO: _TestBinding(GoLanguage().parser, GoTestSyntax())})
+    )
+
+
+def test_go_assertion_erosion_ignores_non_testing_error_calls() -> None:
+    gate = _go_gate()
+    baseline = Source(
+        "sample_test.go",
+        (
+            b"package sample\n\n"
+            b'import "testing"\n\n'
+            b"func TestX(t *testing.T) {\n"
+            b'    t.Fatalf("one")\n'
+            b'    t.Fatalf("two")\n'
+            b'    t.Fatalf("three")\n'
+            b'    t.Fatalf("four")\n'
+            b"}\n"
+        ),
+        Language.GO,
+    )
+    current = Source(
+        "sample_test.go",
+        (
+            b"package sample\n\n"
+            b'import "testing"\n\n'
+            b"type fakeErr struct{}\n\n"
+            b'func (fakeErr) Error() string { return "boom" }\n\n'
+            b"func TestX(t *testing.T) {\n"
+            b"    var err fakeErr\n"
+            b"    _ = err.Error()\n"
+            b"    _ = err.Error()\n"
+            b"    _ = err.Error()\n"
+            b"    _ = err.Error()\n"
+            b"}\n"
+        ),
+        Language.GO,
+    )
+    findings = gate.evaluate((), (baseline,), (current,), ("sample_test.go",), Policy())
+    assert [finding.rule for finding in findings] == ["test.deletion"]
+    assert "Assertion count fell by 4" in findings[0].message
+
+
+def test_go_non_testing_error_calls_do_not_change_assertion_counts() -> None:
+    gate = _go_gate()
+    without_calls = Source(
+        "sample_test.go",
+        (
+            b"package sample\n\n"
+            b'import "testing"\n\n'
+            b"func TestX(t *testing.T) {\n"
+            b'    t.Fatalf("boom")\n'
+            b"}\n"
+        ),
+        Language.GO,
+    )
+    with_calls = Source(
+        "sample_test.go",
+        (
+            b"package sample\n\n"
+            b'import "testing"\n\n'
+            b"func TestX(t *testing.T) {\n"
+            b'    t.Fatalf("boom")\n'
+            b"    var err error\n"
+            b"    _ = err.Error()\n"
+            b"    _ = err.Error()\n"
+            b"    _ = err.Error()\n"
+            b"    _ = err.Error()\n"
+            b'    logger.Error("x")\n'
+            b'    logger.Error("x")\n'
+            b'    logger.Error("x")\n'
+            b'    logger.Error("x")\n'
+            b"}\n"
+        ),
+        Language.GO,
+    )
+    assert gate.evaluate((), (with_calls,), (without_calls,), ("sample_test.go",), Policy()) == ()
+    assert gate.evaluate((), (without_calls,), (with_calls,), ("sample_test.go",), Policy()) == ()
 
 
 def test_duplicate_declaration_multiset_reports_removal() -> None:

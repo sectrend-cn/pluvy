@@ -396,15 +396,118 @@ def test_python_stdout_write_suppresses_empty_body_signal() -> None:
     assert _findings(code, Language.PYTHON) == ()
 
 
-def test_go_error_call_suppresses_empty_body_signal() -> None:
+def test_go_error_call_does_not_suppress_empty_body_signal() -> None:
     code = (
         "package sample\n\n"
         'import "testing"\n\n'
-        "func TestStatus(t *testing.T) {\n"
-        "    var err error\n"
+        "type fakeErr struct{}\n\n"
+        'func (fakeErr) Error() string { return "boom" }\n\n'
+        "func TestNoAssertionAtAll(t *testing.T) {\n"
+        "    var err fakeErr\n"
         "    _ = err.Error()\n"
         "}\n"
     )
+    assert _summary(_findings(code, Language.GO)) == [("test.vacuous", 9, "error")]
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        'logger.Error("x")',
+        'logger.Fatal("x")',
+        'log.Fatal("x")',
+    ],
+)
+def test_go_log_assertion_named_calls_are_not_test_assertions(statement: str) -> None:
+    code = (
+        f'package sample\n\nimport "testing"\n\nfunc TestX(t *testing.T) {{\n    {statement}\n}}\n'
+    )
+    assert _summary(_findings(code, Language.GO)) == [("test.vacuous", 5, "error")]
+
+
+@pytest.mark.parametrize(
+    ("parameters", "calls"),
+    [
+        ("t *testing.T", ('t.Errorf("bad")',)),
+        ("tt *testing.T", ('tt.Error("bad")',)),
+        ("t1, t2 *testing.T", ('t1.Error("bad")', 't2.Error("bad")')),
+        ("b *testing.B", ('b.Fatal("bad")',)),
+        ("f *testing.F", ('f.Fatal("bad")',)),
+        ("tb testing.TB", ('tb.Error("bad")',)),
+    ],
+)
+def test_go_testing_parameter_receivers_are_assertions(
+    parameters: str, calls: tuple[str, ...]
+) -> None:
+    body = "".join(f"    {call}\n" for call in calls)
+    code = f'package sample\n\nimport "testing"\n\nfunc TestX({parameters}) {{\n{body}}}\n'
+    root = _root(GoLanguage().parser, Language.GO, "sample_test.go", code)
+    assert _assertion_kinds(GoTestSyntax(), root) == ("fatal",) * len(calls)
+    assert _findings(code, Language.GO) == ()
+
+
+@pytest.mark.parametrize(
+    ("parameters", "statement"),
+    [
+        (
+            "t *testing.T",
+            't.Run("sub", func(t *testing.T) {\n        t.Error("bad")\n    })',
+        ),
+        (
+            "t *testing.T",
+            't.Run("sub", func(st *testing.T) {\n        st.Error("bad")\n    })',
+        ),
+        (
+            "b *testing.B",
+            'b.Run("sub", func(st *testing.B) {\n        st.Fatal("bad")\n    })',
+        ),
+        (
+            "f *testing.F",
+            'f.Fuzz(func(st *testing.T, data []byte) {\n        st.Error("bad")\n    })',
+        ),
+    ],
+)
+def test_go_function_literal_testing_parameters_count_as_assertions(
+    parameters: str, statement: str
+) -> None:
+    code = (
+        f'package sample\n\nimport "testing"\n\nfunc TestX({parameters}) {{\n    {statement}\n}}\n'
+    )
+    root = _root(GoLanguage().parser, Language.GO, "sample_test.go", code)
+    assert _assertion_kinds(GoTestSyntax(), root) == ("fatal",)
+    assert _findings(code, Language.GO) == ()
+
+
+def test_go_non_testing_error_call_is_ignored_beside_an_assertion() -> None:
+    code = (
+        "package sample\n\n"
+        'import "testing"\n\n'
+        "func TestX(t *testing.T) {\n"
+        "    var err error\n"
+        "    _ = err.Error()\n"
+        '    t.Errorf("bad")\n'
+        "}\n"
+    )
+    root = _root(GoLanguage().parser, Language.GO, "sample_test.go", code)
+    assert _assertion_kinds(GoTestSyntax(), root) == ("fatal",)
+    assert _findings(code, Language.GO) == ()
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "assert.Equal(t, a, b)",
+        "requireNoError(t, err)",
+        'getT().Fatal("bad")',
+        's.field.Fatal("bad")',
+    ],
+)
+def test_go_unrecognized_calls_still_suppress_empty_body_signal(statement: str) -> None:
+    code = (
+        f'package sample\n\nimport "testing"\n\nfunc TestX(t *testing.T) {{\n    {statement}\n}}\n'
+    )
+    root = _root(GoLanguage().parser, Language.GO, "sample_test.go", code)
+    assert _assertion_kinds(GoTestSyntax(), root) == ()
     assert _findings(code, Language.GO) == ()
 
 
