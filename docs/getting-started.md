@@ -84,13 +84,16 @@ it when you need them. Below, `/path/to/pluvy` refers to that local checkout. Re
 ### Verification
 
 ```sh
+pluvy --version
 pluvy --help
 pluvy --root /path/to/project --all
 ```
 
-`pluvy --help` confirms the installation and lists the supported flags: `--root` (default `.`),
-`--config` (default `.pluvy/pluvy.json`), `--format` (`text` or `json`), and one required mode from
-`--all`, `--staged` or `--base`. The second command audits `/path/to/project`. If that repository
+`pluvy --version` (or `-V`) prints the installed `pluvy` version from package metadata and exits
+`0` without requiring a mode flag or policy file. `pluvy --help` confirms the installation and
+lists the supported flags: `--root` (default `.`), `--config` (default `.pluvy/pluvy.json`),
+`--format` (`text` or `json`), `-V, --version`, and one required audit mode from `--all`,
+`--staged` or `--base`. The third command audits `/path/to/project`. If that repository
 does not have a policy file yet, the command exits `2` and reports the missing file—create the
 policy as shown in [Configuration](#configuration) and run the check again.
 
@@ -106,7 +109,7 @@ See [Agent integration](#agent-integration) for supported layouts.
 Every target repository commits its own `.pluvy/pluvy.json` (resolved relative to `--root` in all
 modes). Pluvy has no subcommand that generates or initializes a policy; write and commit the file
 directly. The CLI defines only `--all`, `--staged`, `--base`, `--root`, `--config` and `--format`,
-plus `-h, --help`.
+plus `-h, --help` and `-V, --version`.
 
 Derive the policy from the repository's business domains and the objects that own their state and
 behavior, not from top-level technical directories. An empty (or omitted) `checkers` object leaves
@@ -280,7 +283,10 @@ analysis limits.
 
 ## Running
 
-Pass exactly one of the three mutually exclusive modes (`--all`, `--staged` or `--base <commit>`):
+Pass `-V` or `--version` to print the installed `pluvy` version from package metadata and exit `0`;
+no mode flag or policy file is required, and missing package metadata fails without a fallback
+version string. For an audit, pass exactly one of the three mutually exclusive modes (`--all`,
+`--staged` or `--base <commit>`):
 
 - `--all`: audits every working-tree file matched by the policy, **including** Git-ignored files,
   exposing all existing debt.
@@ -292,6 +298,7 @@ Pass exactly one of the three mutually exclusive modes (`--all`, `--staged` or `
 Canonical commands:
 
 ```sh
+pluvy --version
 pluvy --all
 pluvy --staged
 pluvy --base <commit>

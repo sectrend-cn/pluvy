@@ -1,6 +1,8 @@
 """Verify fail-closed CLI behavior and exact Git snapshot selection in isolated repos."""
 
+import importlib.metadata
 import subprocess
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -827,3 +829,24 @@ def test_directive_marker_in_diff_filename_does_not_expand_scope(
     source.write_text("type Old = any;\nexport const changed = 2;\n")
     assert main(["--root", str(repository), "--base", "HEAD", "--format", "json"]) == 0
     assert Report.model_validate_json(capsys.readouterr().out).findings == ()
+
+
+@pytest.mark.parametrize("option", ["--version", "-V"])
+def test_version_prints_installed_version_without_a_mode(
+    option: str, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("COLUMNS", "28")
+    with pytest.raises(SystemExit) as excinfo:
+        sys.exit(main([option]))
+    assert excinfo.value.code == 0
+    assert capsys.readouterr().out == f"pluvy {importlib.metadata.version('pluvy')}\n"
+
+
+def test_help_lists_version_option(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("NO_COLOR", "1")
+    with pytest.raises(SystemExit) as excinfo:
+        sys.exit(main(["--help"]))
+    assert excinfo.value.code == 0
+    assert "-V, --version" in capsys.readouterr().out

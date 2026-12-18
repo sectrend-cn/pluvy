@@ -112,7 +112,7 @@ export async function buildLlmsIndex(site: URL | undefined): Promise<string> {
     '',
     'Key CLI facts:',
     '- Modes (mutually exclusive): `pluvy --all`, `pluvy --base <commit>`, `pluvy --staged`',
-    '- Options: `--root <dir>` (default `.`), `--config <path>` (default `.pluvy/pluvy.json`), `--format text|json`',
+    '- Options: `--root <dir>` (default `.`), `--config <path>` (default `.pluvy/pluvy.json`), `--format text|json`, `-V` / `--version`',
     '- Exit codes: `0` pass (warnings allowed), `1` error findings present, `2` configuration/filesystem/Git failure',
     '- Read-only guarantee: Pluvy never edits, stages, stashes, restores, or deletes files, and never modifies Git configuration.',
     '',

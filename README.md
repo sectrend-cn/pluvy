@@ -78,12 +78,13 @@ mkdir -p .pluvy
 echo '{"version": 2, "include": ["src/*", "tests/*"], "checkers": {}}' > .pluvy/pluvy.json
 ```
 
-Then run one of the three modes:
+Then run one of the three audit modes (or `--version` to check the installed version):
 
 ```sh
 pluvy --all                 # audit every selected file, including existing debt
 pluvy --base origin/main    # audit only what changed since a commit
 pluvy --staged              # audit the Git index before committing
+pluvy --version             # show the installed pluvy version and exit
 ```
 
 Add `--root /path/to/project` to run from another directory and
