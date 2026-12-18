@@ -102,6 +102,7 @@ def _bad_manifest(
     line: int = 1,
     pair: str = "imports.wildcard",
     rule: str = "imports.wildcard",
+    severity: str = "error",
 ) -> str:
     return (
         '{"version": 1, "kind": "bad", "pair": "'
@@ -112,7 +113,9 @@ def _bad_manifest(
         + str(line)
         + ', "rule": "'
         + _json_text(rule)
-        + '", "severity": "error"}]}'
+        + '", "severity": "'
+        + _json_text(severity)
+        + '"}]}'
     )
 
 
@@ -205,6 +208,37 @@ def test_corpus_rejects_unknown_diagnostic_id(tmp_path: Path) -> None:
     _write_case(tmp_path, "case", _bad_manifest(rule="checker.not.registered"))
 
     _reject_corpus(tmp_path, "unknown diagnostic id")
+
+
+def test_corpus_accepts_policy_file_warnings(tmp_path: Path) -> None:
+    _write_case(
+        tmp_path,
+        "include",
+        _bad_manifest(path=".pluvy/pluvy.json", rule="policy.include", severity="warning"),
+        policy='{"version": 2, "include": ["src/*", "gone/*"]}',
+    )
+    _write_case(
+        tmp_path,
+        "boundary",
+        _bad_manifest(path=".pluvy/pluvy.json", rule="architecture.import", severity="warning"),
+        policy='{"version": 2, "include": ["src/*"], "checkers": {"architecture.import": '
+        '{"boundaries": [{"name": "old", "sources": ["gone/*"], '
+        '"forbidden_imports": ["example/*"]}]}}}',
+    )
+
+    cases = corpus_cases(tmp_path)
+
+    assert [case.case_id for case in cases] == ["boundary", "include"]
+    assert cases[0].expected == (
+        ExpectedFinding(
+            path=".pluvy/pluvy.json", line=1, rule="architecture.import", severity="warning"
+        ),
+    )
+    assert cases[1].expected == (
+        ExpectedFinding(
+            path=".pluvy/pluvy.json", line=1, rule="policy.include", severity="warning"
+        ),
+    )
 
 
 @pytest.mark.parametrize(
@@ -592,6 +626,21 @@ def test_repository_corpus_executes_every_case() -> None:
     assert report.complete
     assert [case.case for case in report.cases] == sorted(case.case_id for case in cases)
     assert [case.error for case in report.cases] == [None] * len(cases)
+
+
+def test_policy_include_warning_case_scores_as_match() -> None:
+    case = next(case for case in corpus_cases(_CORPUS) if case.case_id == "policy.include/bad")
+    outcomes = execute_corpus((case,))
+    outcome = outcomes[0]
+    if not isinstance(outcome, CaseRun):
+        pytest.fail(outcome.detail)
+
+    scored = score_case(case, outcome.report)
+
+    assert scored.result is CaseResult.POSITIVE_HIT
+    assert [(item.path, item.line, item.rule, item.severity) for item in scored.matched] == [
+        (".pluvy/pluvy.json", 1, "policy.include", "warning")
+    ]
 
 
 def test_report_orders_case_ids_independently_of_directory_discovery(tmp_path: Path) -> None:
