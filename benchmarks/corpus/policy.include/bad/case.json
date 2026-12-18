@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "kind": "bad",
+  "pair": "policy.include",
+  "expected": [
+    {
+      "path": ".pluvy/pluvy.json",
+      "line": 1,
+      "rule": "policy.include",
+      "severity": "warning"
+    }
+  ]
+}

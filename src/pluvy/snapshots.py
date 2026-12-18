@@ -92,24 +92,6 @@ def _disk_paths(root: Path, policy: Policy, analyzers: AnalyzerRegistry) -> tupl
     return tuple(sorted(result))
 
 
-def repository_paths(
-    selection: Selection, policy: Policy, analyzers: AnalyzerRegistry
-) -> tuple[str, ...]:
-    """List supported source paths an --all selection can consider, before include."""
-    result: list[str] = []
-    for directory, children, filenames in os.walk(selection.root, onerror=_walk_error):
-        children[:] = _retained_children(selection.root, directory, children, policy)
-        for filename in filenames:
-            path = (Path(directory) / filename).relative_to(selection.root).as_posix()
-            if (
-                analyzers.language_for(path) is not None
-                and not _ENVIRONMENT.intersection(Path(path).parts)
-                and not matches(path, policy.exclude)
-            ):
-                result.append(path)
-    return tuple(sorted(result))
-
-
 def _walk_error(error: OSError) -> None:
     raise GateError(f"Cannot enumerate source files: {error}") from error
 

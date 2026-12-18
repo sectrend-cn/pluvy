@@ -9,6 +9,10 @@ from pluvy.policy.paths import matches
 
 _INCLUDE_RULE = "policy.include"
 
+POLICY_WARNING_RULES: frozenset[str] = frozenset(
+    {_INCLUDE_RULE, IMPORTS.name, STRUCTURE.name, OBJECT_MODEL.name}
+)
+
 
 @dataclass(frozen=True)
 class _ValidationScope:
@@ -16,24 +20,23 @@ class _ValidationScope:
 
     policy_path: str
     selected: tuple[str, ...]
-    supported: tuple[str, ...]
 
 
 def pattern_warnings(
     policy: Policy,
     policy_path: str,
     selected: tuple[str, ...],
-    supported: tuple[str, ...],
 ) -> tuple[Finding, ...]:
     """Report configured patterns that select no repository source files."""
-    scope = _ValidationScope(policy_path, selected, supported)
+    scope = _ValidationScope(policy_path, selected)
+    disabled = policy.checkers.disabled_rules()
     findings = [
         *_include_warnings(policy, scope),
         *_boundary_warnings(policy, scope),
         *_structure_warnings(policy, scope),
         *_object_model_warnings(policy, scope),
     ]
-    return tuple(findings)
+    return tuple(finding for finding in findings if finding.rule not in disabled)
 
 
 def _unmatched(patterns: tuple[str, ...], paths: tuple[str, ...]) -> tuple[str, ...]:
@@ -64,7 +67,7 @@ def _include_warnings(policy: Policy, scope: _ValidationScope) -> tuple[Finding,
             _INCLUDE_RULE,
             f"include pattern {pattern!r} matches no supported source files",
         )
-        for pattern in _unmatched(policy.include, scope.supported)
+        for pattern in _unmatched(policy.include, scope.selected)
     )
 
 

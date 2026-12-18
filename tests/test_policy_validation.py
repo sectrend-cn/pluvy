@@ -97,3 +97,43 @@ def test_matching_patterns_do_not_emit_warnings(
     assert main(["--root", str(tmp_path), "--all", "--format", "json"]) == 0
     report = Report.model_validate_json(capsys.readouterr().out)
     assert report.findings == ()
+
+
+@pytest.mark.parametrize(
+    ("checker", "checker_policy"),
+    [
+        (
+            "architecture.import",
+            '{"enabled": false, "boundaries": [{"name": "old", "sources": ["gone/*"], '
+            '"forbidden_imports": ["example/*"]}]}',
+        ),
+        (
+            "architecture.structure",
+            '{"enabled": false, "placements": [{"name": "old", "paths": ["gone/*"], '
+            '"allowed_paths": ["app.py"]}]}',
+        ),
+        ("architecture.object_model", '{"enabled": false, "paths": ["gone/*"]}'),
+    ],
+)
+def test_disabled_architecture_checkers_do_not_warn_but_include_does(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    checker: str,
+    checker_policy: str,
+) -> None:
+    _write_policy(
+        tmp_path,
+        '{"include": ["app.py", "gone/*"], "checkers": {"'
+        + checker
+        + '": '
+        + checker_policy
+        + "}}",
+    )
+    (tmp_path / "app.py").write_text("def run() -> int:\n    return 1\n")
+
+    assert main(["--root", str(tmp_path), "--all", "--format", "json"]) == 0
+    report = Report.model_validate_json(capsys.readouterr().out)
+    assert checker in report.disabled_checkers
+    assert [finding.rule for finding in report.findings] == ["policy.include"]
+    assert all(finding.severity == "warning" for finding in report.findings)
+    assert "gone/*" in report.findings[0].message

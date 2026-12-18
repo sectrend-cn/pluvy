@@ -17,6 +17,7 @@ from pluvy.benchmark.corpus import (
     evaluable_rules,
     registered_rules,
 )
+from pluvy.policy.validation import POLICY_WARNING_RULES
 
 _CORPUS = Path(__file__).resolve().parents[1] / "benchmarks" / "corpus"
 _MANIFEST_NAME = "case.json"
@@ -71,7 +72,7 @@ def test_every_evaluable_diagnostic_has_one_complete_bad_and_good_case() -> None
 
 def test_run_level_diagnostics_are_evaluated_as_change_cases() -> None:
     for case in _cases():
-        if case.pair in registered_rules():
+        if case.pair in registered_rules() or case.pair in POLICY_WARNING_RULES:
             assert case.baseline is None, case.case_id
             assert case.root == _case_directory(case)
         else:

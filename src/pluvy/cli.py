@@ -21,7 +21,6 @@ from pluvy.snapshots import (
     git,
     read_disk,
     read_index,
-    repository_paths,
     sources,
     usage_sources,
 )
@@ -110,7 +109,7 @@ def main(arguments: list[str] | None = None, analyzers: AnalyzerRegistry | None 
         if not inputs and mode == "all":
             raise GateError("No supported source files selected; check root and policy scope")
         evidence = _usage_evidence(selection, inputs, policy, analyzers)
-        validation = _validation_findings(selection, inputs, policy, options.config, analyzers)
+        validation = _validation_findings(selection, inputs, policy, options.config)
         findings = tuple(
             sorted(
                 (
@@ -141,7 +140,6 @@ def _validation_findings(
     inputs: tuple[Source, ...],
     policy: Policy,
     config_path: str,
-    analyzers: AnalyzerRegistry,
 ) -> tuple[Finding, ...]:
     if selection.mode != "all":
         return ()
@@ -149,7 +147,6 @@ def _validation_findings(
         policy,
         config_path,
         tuple(source.path for source in inputs),
-        repository_paths(selection, policy, analyzers),
     )
 
 

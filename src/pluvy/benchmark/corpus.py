@@ -14,6 +14,7 @@ from pluvy.engine import registry
 from pluvy.plugins.builtins import builtin_analyzers, builtin_deletion_gate
 from pluvy.plugins.registry import AnalyzerRegistry
 from pluvy.policy.models import Policy
+from pluvy.policy.validation import POLICY_WARNING_RULES
 from pluvy.snapshots import read_disk, selected
 
 MANIFEST_NAME = "case.json"
@@ -118,7 +119,7 @@ def run_level_rules() -> frozenset[str]:
 
 def evaluable_rules() -> frozenset[str]:
     """Every diagnostic identity a corpus case can label in some audit mode."""
-    return registered_rules() | run_level_rules()
+    return registered_rules() | run_level_rules() | POLICY_WARNING_RULES
 
 
 @dataclass(frozen=True)
@@ -141,6 +142,15 @@ class CaseSources:
         if self.baseline is not None and expected.rule in run_level_rules():
             tree = _label_tree(self.case_id, (self.root, self.baseline), expected.path)
             _validate_line(self.case_id, tree, expected)
+            return expected
+        if (
+            self.baseline is None
+            and expected.rule in POLICY_WARNING_RULES
+            and expected.path == POLICY_PATH.as_posix()
+            and expected.severity == "warning"
+        ):
+            _validate_path(self.case_id, self.root, expected.path)
+            _validate_line(self.case_id, self.root, expected)
             return expected
         if expected.rule not in registered_rules():
             raise CorpusError(f"{self.case_id}: unknown diagnostic id {expected.rule!r}")
