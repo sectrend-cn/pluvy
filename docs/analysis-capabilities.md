@@ -48,7 +48,12 @@ and retain ownership of their combined `type.broad` diagnostics; JavaScript
 registers that rule directly. This keeps diagnostic ownership unique. Custom
 construction of `PythonTypeRule`, `GoTypeRule`, `JavaTypeRule`, `RustTypeRule` or
 `TypeScriptTypeRule` must supply the encoding rule explicitly. They reuse the
-session's existing context and boundary index.
+session's existing context and boundary index. Both boundary and encoding
+analysis retain cross-file project linking (`ProjectUsage.link()`) for active
+semantic languages even when no enabled consumer requests usage evidence: in
+that case the session omits only usage-specific preparation (`ProjectUsage.prepare()`,
+`evidence()` aggregation and `usage_evidence` attachment), leaving cross-file
+boundary and converter resolution intact.
 
 Current serializer adapters cover Python `json.dumps` plus pydantic
 `dump_json`/`model_dump_json` member names, JavaScript/TypeScript/TSX

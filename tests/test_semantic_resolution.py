@@ -23,7 +23,7 @@ from pluvy.policy.models import Policy
 from pluvy.semantics.boundaries import BoundaryEvidence, BoundaryRule
 from pluvy.semantics.encoding import EncodingRule
 from pluvy.semantics.index import SemanticIndex
-from pluvy.semantics.model import Symbol
+from pluvy.semantics.model import Symbol, UsageEvidence
 from pluvy.semantics.project import ProjectUsage
 from pluvy.semantics.usage import UsageRule
 from pluvy.source import Language, Source
@@ -79,6 +79,73 @@ def test_project_preparation_preserves_cross_file_reads_and_unique_bases() -> No
     )
     assert not any(finding.rule == "unused.parameter" for finding in findings)
     assert tuple((tuple(symbol.reads), tuple(symbol.writes)) for symbol in declarations) == before
+
+
+def _project_usage() -> ProjectUsage:
+    base = _index(
+        "class Base:\n    def value(self, used: int) -> int:\n        return used\n", "base.py"
+    )
+    child = _index(
+        "from base import Base\n"
+        "class Child(Base):\n"
+        "    def value(self, used: int) -> int:\n"
+        "        return 0\n",
+        "child.py",
+    )
+    return ProjectUsage((base, child))
+
+
+def test_project_link_is_idempotent_before_usage_preparation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Repeated linking refreshes once and still rejects unprepared usage evidence."""
+    project = _project_usage()
+    refresh_calls = 0
+    original_refresh = SemanticIndex.refresh
+
+    def counted_refresh(self: SemanticIndex) -> None:
+        nonlocal refresh_calls
+        refresh_calls += 1
+        original_refresh(self)
+
+    monkeypatch.setattr(SemanticIndex, "refresh", counted_refresh)
+    project.link()
+    assert refresh_calls == 4
+    assert project.prepared is False
+    with pytest.raises(AnalysisError, match="must be prepared"):
+        assert project.evidence().unresolved == {}
+    project.link()
+    assert refresh_calls == 4
+    assert project.prepared is False
+    with pytest.raises(AnalysisError, match="must be prepared"):
+        assert project.evidence().unresolved == {}
+
+
+def test_project_prepare_implies_linked_and_exposes_evidence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Preparing links once, marks usage ready, and keeps repeated calls side-effect free."""
+    project = _project_usage()
+    refresh_calls = 0
+    original_refresh = SemanticIndex.refresh
+
+    def counted_refresh(self: SemanticIndex) -> None:
+        nonlocal refresh_calls
+        refresh_calls += 1
+        original_refresh(self)
+
+    monkeypatch.setattr(SemanticIndex, "refresh", counted_refresh)
+    project.prepare()
+    assert refresh_calls == 4
+    assert project.prepared is True
+    first = project.evidence()
+    assert isinstance(first, UsageEvidence)
+    project.link()
+    assert refresh_calls == 4
+    project.prepare()
+    assert refresh_calls == 4
+    assert project.prepared is True
+    assert project.evidence() == first
 
 
 def test_project_rejects_evaluation_without_preparation() -> None:

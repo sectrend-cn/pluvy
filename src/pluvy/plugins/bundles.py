@@ -2,6 +2,7 @@
 
 from pluvy.analysis.context import TreeContext
 from pluvy.analysis.contracts import RuleBundle
+from pluvy.analysis.requirements import RuleRequirements
 from pluvy.diagnostics import AnalysisError, Finding
 
 
@@ -14,14 +15,22 @@ class BundleRegistry:
 
     @property
     def requires_semantics(self) -> bool:
-        return any(bundle.requirements.semantic_evidence for bundle in self._bundles.values())
+        return any(bundle.requirements.requires_semantics for bundle in self._bundles.values())
 
     def needs_semantics(self, disabled: frozenset[str]) -> bool:
         """Request evidence only for enabled consumers while retaining required capabilities."""
-        return any(
-            bundle.requirements.semantic_evidence
-            and any(rule not in disabled for rule in bundle.rule_ids)
+        return self.requirements(disabled).requires_semantics
+
+    def requirements(self, disabled: frozenset[str]) -> RuleRequirements:
+        """Aggregate semantic and usage needs of bundles with at least one enabled rule."""
+        active = tuple(
+            bundle.requirements
             for bundle in self._bundles.values()
+            if any(rule not in disabled for rule in bundle.rule_ids)
+        )
+        return RuleRequirements(
+            semantic_evidence=any(item.semantic_evidence for item in active),
+            usage_evidence=any(item.usage_evidence for item in active),
         )
 
     @property

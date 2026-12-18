@@ -54,19 +54,43 @@ class AnalysisSession:
             raise AnalysisError(f"Parser failed for {source.path}: {error}") from error
 
     def prepare(
-        self, sources: tuple[Source, ...], bindings: dict[Language, SemanticBinding]
+        self,
+        sources: tuple[Source, ...],
+        bindings: dict[Language, SemanticBinding],
+        prepare_usage: bool = True,
     ) -> None:
         """Resolve the complete snapshot set before exposing evidence to any rule."""
         try:
-            self._prepare(sources, bindings)
+            self._prepare(sources, bindings, prepare_usage)
         except AnalysisError:
             raise
         except Exception as error:
             raise AnalysisError(f"Semantic preparation failed: {error}") from error
 
     def _prepare(
-        self, sources: tuple[Source, ...], bindings: dict[Language, SemanticBinding]
+        self,
+        sources: tuple[Source, ...],
+        bindings: dict[Language, SemanticBinding],
+        prepare_usage: bool,
     ) -> None:
+        indexes = self._indexes(sources, bindings)
+        if not indexes:
+            return
+        self._project = ProjectUsage(self._complete_indexes(indexes))
+        if prepare_usage:
+            self._project.prepare()
+        else:
+            self._project.link()
+        for index in indexes:
+            index.context.boundary_evidence = BoundaryEvidence(index)
+        if prepare_usage:
+            usage = self._project.evidence()
+            for index in indexes:
+                index.context.usage_evidence = usage
+
+    def _indexes(
+        self, sources: tuple[Source, ...], bindings: dict[Language, SemanticBinding]
+    ) -> list[SemanticIndex]:
         indexes: list[SemanticIndex] = []
         for source in dict.fromkeys(sources):
             binding = bindings.get(source.language)
@@ -79,14 +103,10 @@ class AnalysisSession:
             if context.semantic_index is None:
                 context.semantic_index = SemanticIndex(context, self._syntax(binding.syntax))
             indexes.append(context.semantic_index)
-        complete = tuple(index for index in indexes if not index.context.root.has_error)
-        self._project = ProjectUsage(complete)
-        self._project.prepare()
-        for index in indexes:
-            index.context.boundary_evidence = BoundaryEvidence(index)
-        usage = self._project.evidence()
-        for index in indexes:
-            index.context.usage_evidence = usage
+        return indexes
+
+    def _complete_indexes(self, indexes: list[SemanticIndex]) -> tuple[SemanticIndex, ...]:
+        return tuple(index for index in indexes if not index.context.root.has_error)
 
     def _syntax(self, syntax: SemanticSyntax) -> SemanticSyntax:
         """Own one session-scoped instance of each composed semantic syntax.

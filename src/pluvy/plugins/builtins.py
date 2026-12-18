@@ -47,7 +47,7 @@ from pluvy.languages.python import PythonLanguage
 from pluvy.languages.python.encoding import PythonEncodingSyntax
 from pluvy.languages.python.failure import PythonFailureSyntax
 from pluvy.languages.python.projection import PythonProjection
-from pluvy.languages.python.rules import PythonTypeRule
+from pluvy.languages.python.rules import PythonImportRule, PythonTypeRule
 from pluvy.languages.python.syntax import PythonImports, PythonMetrics, PythonSuppressions
 from pluvy.languages.python.test_syntax import PythonTestSyntax
 from pluvy.languages.rust import RustLanguage
@@ -230,6 +230,7 @@ def _python_analyzer(plugin: LanguagePlugin) -> TypedAnalyzer:
     directives = comments.DirectiveSyntax(frozenset({"comment"}), "#")
     rules = (
         PythonTypeRule(EncodingRule(PythonEncodingSyntax())),
+        PythonImportRule(),
         SuppressionRule(PythonSuppressions(), directives=directives),
         FailureFlowRule(PythonFailureSyntax(), rule_ids=(SWALLOW,)),
     )

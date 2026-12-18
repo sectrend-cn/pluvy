@@ -7,6 +7,7 @@ from pluvy.languages.semantic_nodes import SemanticNodes
 from pluvy.parsing.treesitter import field, spelling, walk
 from pluvy.semantics.model import ImportedName, Symbol
 from pluvy.semantics.results import ResultKind, ResultResolver
+from pluvy.source import Language
 
 
 def _names(node: Node) -> tuple[Node, ...]:
@@ -351,3 +352,7 @@ class JavaScriptSemanticSyntax(SemanticNodes):
             ImportedName(spelling(binding, context.source), module, binding)
             for binding in _names(name)
         )
+
+    def semantic_peers(self) -> frozenset[Language]:
+        """Declare the JavaScript, TypeScript and TSX family sharing one module namespace."""
+        return frozenset({Language.JAVASCRIPT, Language.TYPESCRIPT, Language.TSX})

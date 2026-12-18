@@ -8,12 +8,15 @@ exactly what the Rust-only and six-language sessions report, whatever the snapsh
 from dataclasses import dataclass
 
 import pytest
+from test_language_adapters import _only_policy
 
 from pluvy.analysis.analyzer import TypedAnalyzer
+from pluvy.analysis.context import TreeContext
 from pluvy.analysis.session import AnalysisSession, SemanticBinding
-from pluvy.plugins.builtins import builtin_analyzers
+from pluvy.plugins.builtins import builtin_analyzers, builtin_registry
 from pluvy.policy.models import Policy
-from pluvy.semantics.model import UsageEvidence
+from pluvy.semantics.index import SemanticIndex
+from pluvy.semantics.model import SemanticSyntax, UsageEvidence
 from pluvy.source import Language, Source
 
 _Findings = tuple[tuple[str, int, int, str], ...]
@@ -331,3 +334,44 @@ def test_usage_evidence_scopes_member_names_by_group() -> None:
     assert evidence.uncertain("rust") == frozenset({"_pending"})
     assert evidence.uncertain("go") == frozenset()
     assert evidence.contract_reads == frozenset({4, 9})
+
+
+def test_typescript_semantic_peers_include_javascript_family(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A TypeScript-only semantic requirement still indexes its JavaScript family."""
+    indexed: list[Language] = []
+    original = SemanticIndex.__init__
+
+    def counted_index(self: SemanticIndex, context: TreeContext, syntax: SemanticSyntax) -> None:
+        indexed.append(context.source.language)
+        original(self, context, syntax)
+
+    monkeypatch.setattr(SemanticIndex, "__init__", counted_index)
+    policy = _only_policy("type.assertion")
+    sources = (
+        Source(
+            "app.ts",
+            b"export function convert(value: unknown): number {\n  return value as number;\n}\n",
+            Language.TYPESCRIPT,
+        ),
+        Source(
+            "view.tsx",
+            b"export function convert(value: unknown): number {\n  return value as number;\n}\n",
+            Language.TSX,
+        ),
+        Source(
+            "web.js", b"export function run(value) {\n  return value;\n}\n", Language.JAVASCRIPT
+        ),
+        Source(
+            "meter.go",
+            b"package demo\n\nfunc Run(value int) int {\n\treturn value\n}\n",
+            Language.GO,
+        ),
+    )
+    findings = builtin_registry().analyze_sources(sources, policy)
+    assert sorted(language.value for language in indexed) == ["javascript", "tsx", "typescript"]
+    assert {(finding.path, finding.rule) for finding in findings} == {
+        ("app.ts", "type.assertion"),
+        ("view.tsx", "type.assertion"),
+    }

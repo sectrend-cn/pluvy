@@ -13,6 +13,7 @@ from pluvy.analysis.context import TreeContext
 from pluvy.parsing.treesitter import field, spelling, walk
 from pluvy.semantics.model import ImportedName, ParameterSlot, SemanticSyntax, Symbol
 from pluvy.semantics.results import ResultKind, ResultResolver
+from pluvy.source import Language
 
 
 class SemanticNodes(ABC):
@@ -515,6 +516,10 @@ class SemanticNodes(ABC):
     def interop_group(self) -> str:
         """Name the languages whose snapshots may import and read each other."""
         return ""
+
+    def semantic_peers(self) -> frozenset[Language]:
+        """Declare sibling languages that share the same semantic index family."""
+        return frozenset()
 
     def for_session(self) -> Self:
         """Stateless grammar interpretation is shared by every analysis session."""

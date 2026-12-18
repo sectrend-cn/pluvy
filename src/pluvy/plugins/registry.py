@@ -1,10 +1,15 @@
 """Validated analyzer registration and source-discovery ownership."""
 
+from collections.abc import Callable
+from types import FunctionType, MethodType
+
 from pluvy.analysis.contracts import Analyzer
+from pluvy.analysis.requirements import RuleRequirements
 from pluvy.analysis.session import AnalysisSession, SemanticBinding
 from pluvy.diagnostics import AnalysisError, Finding
 from pluvy.plugins.languages import LanguageRegistry
 from pluvy.policy.models import Policy
+from pluvy.semantics.model import SemanticSyntax
 from pluvy.source import Language, Source
 
 
@@ -32,9 +37,51 @@ class AnalyzerRegistry:
             raise AnalysisError(f"Duplicate or empty analyzer identity: {analyzer.name!r}")
         if analyzer.api_version != 2:
             raise AnalysisError(f"Unsupported analyzer API version: {analyzer.api_version}")
+        self._validate_capabilities(analyzer)
         self._languages.validate(analyzer.definition)
         self._validate_rules(analyzer)
         analyzer.validate()
+
+    def _validate_capabilities(self, analyzer: Analyzer) -> None:
+        """Reject registered extension objects that lack required runtime capabilities."""
+        try:
+            requirements = analyzer.requirements
+        except AttributeError as error:
+            raise AnalysisError(
+                f"Analyzer {analyzer.name} is missing required capability: requirements(policy)"
+            ) from error
+        if self._is_requirements_stub(requirements):
+            raise AnalysisError(
+                f"Analyzer {analyzer.name} is missing required capability: requirements(policy)"
+            )
+        binding = analyzer.semantic_binding
+        if binding is not None:
+            try:
+                semantic_peers = binding.syntax.semantic_peers
+            except AttributeError as error:
+                raise AnalysisError(
+                    f"Analyzer {analyzer.name} semantic syntax is missing required capability: "
+                    "semantic_peers()"
+                ) from error
+            if self._is_semantic_peers_stub(semantic_peers):
+                raise AnalysisError(
+                    f"Analyzer {analyzer.name} semantic syntax is missing required capability: "
+                    "semantic_peers()"
+                )
+
+    @staticmethod
+    def _is_requirements_stub(
+        member: Callable[[Policy], RuleRequirements],
+    ) -> bool:
+        return (isinstance(member, FunctionType) and member is Analyzer.requirements) or (
+            isinstance(member, MethodType) and member.__func__ is Analyzer.requirements
+        )
+
+    @staticmethod
+    def _is_semantic_peers_stub(member: Callable[[], frozenset[Language]]) -> bool:
+        return (isinstance(member, FunctionType) and member is SemanticSyntax.semantic_peers) or (
+            isinstance(member, MethodType) and member.__func__ is SemanticSyntax.semantic_peers
+        )
 
     def _validate_rules(self, analyzer: Analyzer) -> None:
         rules = analyzer.rule_ids
@@ -78,15 +125,75 @@ class AnalyzerRegistry:
         for analyzer in self._analyzers.values():
             analyzer.validate()
         session = AnalysisSession(policy)
-        needs_semantics = any(
-            self._analyzers[source.language].needs_semantics(policy)
-            for source in sources
-            if source.language in self._analyzers
+        requirements = self._requirements(sources, policy)
+        prepare_usage = any(item.usage_evidence for item in requirements.values())
+        references = self._unselected_references(sources, references)
+        bindings = self._semantic_bindings(
+            self._binding_requirements(requirements, references, policy)
         )
-        bindings = self._semantics if needs_semantics else {}
         snapshots = self._snapshots(sources, references, bindings)
-        session.prepare(snapshots, bindings)
+        session.prepare(snapshots, bindings, prepare_usage=prepare_usage)
         return tuple(f for source in sources for f in self.analyze(source, policy, session))
+
+    def needs_usage(self, sources: tuple[Source, ...], policy: Policy) -> bool:
+        """Report whether any selected source language enables a usage evidence consumer."""
+        return any(item.usage_evidence for item in self._requirements(sources, policy).values())
+
+    def _requirements(
+        self, sources: tuple[Source, ...], policy: Policy
+    ) -> dict[Language, RuleRequirements]:
+        requirements: dict[Language, RuleRequirements] = {}
+        for source in sources:
+            if source.language in requirements or source.language not in self._analyzers:
+                continue
+            requirements[source.language] = self._analyzers[source.language].requirements(policy)
+        return requirements
+
+    def _binding_requirements(
+        self,
+        requirements: dict[Language, RuleRequirements],
+        references: tuple[Source, ...],
+        policy: Policy,
+    ) -> dict[Language, RuleRequirements]:
+        """Add usage-consuming reference languages when sources need usage evidence."""
+        if not any(item.usage_evidence for item in requirements.values()):
+            return requirements
+        reference_requirements = self._requirements(references, policy)
+        return {
+            **requirements,
+            **{
+                language: item
+                for language, item in reference_requirements.items()
+                if language not in requirements and item.usage_evidence
+            },
+        }
+
+    def _semantic_bindings(
+        self, requirements: dict[Language, RuleRequirements]
+    ) -> dict[Language, SemanticBinding]:
+        pending = [language for language, item in requirements.items() if item.requires_semantics]
+        selected: set[Language] = set()
+        while pending:
+            language = pending.pop()
+            if language in selected:
+                continue
+            selected.add(language)
+            binding = self._semantics.get(language)
+            if binding is not None:
+                pending.extend(binding.syntax.semantic_peers() - selected)
+        return {
+            language: binding
+            for language, binding in self._semantics.items()
+            if language in selected
+        }
+
+    def _unselected_references(
+        self, sources: tuple[Source, ...], references: tuple[Source, ...]
+    ) -> tuple[Source, ...]:
+        selected = {(source.language, source.path) for source in sources}
+        return tuple(
+            source for source in references if (source.language, source.path) not in selected
+        )
 
     def _snapshots(
         self,
@@ -94,11 +201,7 @@ class AnalyzerRegistry:
         references: tuple[Source, ...],
         bindings: dict[Language, SemanticBinding],
     ) -> tuple[Source, ...]:
-        selected = {(source.language, source.path) for source in sources}
-        peers = tuple(
-            source for source in references if (source.language, source.path) not in selected
-        )
-        unique = tuple(dict.fromkeys((*sources, *peers)))
+        unique = tuple(dict.fromkeys((*sources, *references)))
         seen: dict[tuple[Language, str], Source] = {}
         for source in unique:
             key = source.language, source.path

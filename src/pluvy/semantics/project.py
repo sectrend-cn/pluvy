@@ -18,15 +18,16 @@ class ProjectUsage:
     def __init__(self, indexes: tuple[SemanticIndex, ...]) -> None:
         self.indexes = indexes
         self.prepared = False
+        self._linked = False
         self.modules: dict[tuple[str, str], SemanticIndex] = {}
         for index in indexes:
             group = index.syntax.interop_group()
             for name in index.syntax.module_names(index.context):
                 self.modules[(group, name)] = index
 
-    def prepare(self) -> None:
-        """Own project linking and reference refresh before rule evaluation."""
-        if self.prepared:
+    def link(self) -> None:
+        """Connect imports, packages and refreshed references without usage evidence."""
+        if self._linked:
             return
         snapshots = {index.context.root.id: index for index in self.indexes}
         for index in self.indexes:
@@ -37,6 +38,11 @@ class ProjectUsage:
             index.refresh()
         for index in self.indexes:
             index.refresh()
+        self._linked = True
+
+    def prepare(self) -> None:
+        """Own project linking and reference refresh before rule evaluation."""
+        self.link()
         self.prepared = True
 
     def evidence(self) -> UsageEvidence:
