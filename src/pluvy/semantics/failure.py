@@ -13,7 +13,7 @@ from pluvy.semantics.failure_options import FALLBACK, FLOW_HANDLING, SWALLOW
 
 @dataclass(frozen=True)
 class SwallowedHandler:
-    """One wide capture whose handler subtree contains no re-throw."""
+    """One wide capture without language-recognized failure propagation."""
 
     node: Node
     handler: str
@@ -46,7 +46,10 @@ class FailureSyntax(Protocol):
 
 @dataclass(frozen=True)
 class FailureFlowRule:
-    """Report wide captures without re-throws and over-long literal coalescing."""
+    (
+        """Report wide captures without recognized failure propagation and over-long """
+        "literal coalescing."
+    )
 
     syntax: FailureSyntax
     name: str = "builtin.failure"

@@ -259,7 +259,7 @@ Approvals granted in other projects do not transfer here.
 | `test.tautology` | Mirrored positive-equality assertion operands and literal-true assertions (negative and inequality assertions such as `assertNotEqual`, `assert_ne!` and `debug_assert_ne!` are excluded) |
 | `test.vacuous` | Always-true matchers, assertion-free test bodies and snapshot-only tests (snapshot-only warnings) |
 | `test.deletion` | Changed-audit baseline comparison: deleted test-file baseline parsing, test declaration multisets, assertion counts against `removed_assertions`, and snapshot path globs |
-| `flow.swallow` | Wide catch/except handler or `.catch` callback whose subtree contains no re-throw |
+| `flow.swallow` | Wide catch/except handler or `.catch` callback without language-recognized failure propagation (re-throw in all supported languages, plus in Python a current-scope nonzero integer `return`, exact `sys.exit` with a nonzero integer or string argument, or a bare-name `= True` flag read in `finally` or later direct statements) |
 | `flow.fallback` | `??` chain whose operator count exceeds `max_chain` while every direct default is a bare non-nullish literal |
 | `type.assertion` | Python typing casts, TS assertions except `as const`, TS non-null assertions, Java reference casts, Rust pointer `as` casts and `std::mem`/`core::mem` `transmute`/`transmute_copy` call sites |
 | `type.suppression` | Recognized suppression comments, Python no-type-check markers and Rust `#[allow]`/`#[expect]` attributes (including `cfg_attr` forms) |
