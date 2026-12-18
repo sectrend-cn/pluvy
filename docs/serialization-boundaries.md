@@ -77,10 +77,14 @@ resolved reads of those properties as usage of the exact constructor parameter
 declaration. Initialization and writes alone remain insufficient, and ordinary
 parameters or unrelated declarations with the same name remain reportable.
 
-`--all` links all selected snapshots. Changed audits read unchanged reference
-files from the same view: working files for `--base`, index blobs for `--staged`.
+`--all` links selected snapshots for languages whose enabled rules require
+semantic evidence. When a registered analyzer enables a usage-evidence consumer
+for a selected source language, changed audits read unchanged reference files
+from the same view: working files for `--base`, index blobs for `--staged`.
 Only the originally selected files receive findings; JSON `files` retains that
-scope and `usage_files` discloses the reference scope. These reads do not modify
+scope and `usage_files` discloses the reference scope determined by the
+registry's usage requirements (`0` when no selected source language enables a
+usage consumer). These reads do not modify
 source or the index. In-process callers can use `AnalyzerRegistry.analyze_sources`
 with the built-in registry to obtain the same cross-file resolution; `engine.check`
 checks one snapshot. Custom registries can register a `SemanticParser` explicitly.

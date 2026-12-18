@@ -2,13 +2,23 @@
 
 import os
 import subprocess
+from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
 
+from pluvy.analysis.analyzer import TypedAnalyzer
+from pluvy.analysis.context import TreeContext
+from pluvy.analysis.requirements import RuleRequirements
 from pluvy.cli import main
+from pluvy.diagnostics import Finding
 from pluvy.engine import registry
+from pluvy.languages.python import PythonLanguage
+from pluvy.languages.python.semantic_syntax import PythonSemanticSyntax
 from pluvy.models import Policy, Report
+from pluvy.plugins.bundles import BundleRegistry
+from pluvy.plugins.profiles import AnalysisProfile
+from pluvy.plugins.registry import AnalyzerRegistry
 from pluvy.policy import paths
 from pluvy.snapshots import _disk_paths
 
@@ -429,3 +439,74 @@ def test_fnmatch_special_directory_names_keep_the_selected_set(
     policy = Policy.model_validate_json(policy_text)
 
     assert _disk_paths(tmp_path, policy, registry()) == expected
+
+
+@dataclass(frozen=True)
+class _UsageProbeBundle:
+    """Declare a synthetic usage requirement without emitting findings."""
+
+    requirements: RuleRequirements = RuleRequirements()
+    name: str = "test.usage_probe"
+    api_version: int = 2
+    rule_ids: tuple[str, ...] = ("test.custom_usage",)
+
+    def check(self, context: TreeContext) -> tuple[Finding, ...]:
+        """Accept the concrete context and report no findings."""
+        assert (context.usage_evidence is not None) == self.requirements.usage_evidence
+        return ()
+
+
+@dataclass(frozen=True)
+class _UsageWalkCase:
+    """Describe one CLI usage-walk fixture and its expected reference count."""
+
+    policy_text: str
+    requirements: RuleRequirements
+    semantics: PythonSemanticSyntax | None
+    usage_files: int
+
+
+def _usage_probe_registry(
+    requirements: RuleRequirements, semantics: PythonSemanticSyntax | None
+) -> AnalyzerRegistry:
+    """Compose one synthetic Python analyzer with the requested evidence requirement."""
+    python = PythonLanguage()
+    bundles = BundleRegistry()
+    bundles.register(_UsageProbeBundle(requirements))
+    analyzers = AnalyzerRegistry()
+    analyzers.register(
+        TypedAnalyzer(
+            name="test.usage_probe",
+            definition=python.definition,
+            parser=python.parser,
+            bundles=bundles,
+            profile=AnalysisProfile(("test.custom_usage",)),
+            semantics=semantics,
+        )
+    )
+    return analyzers
+
+
+@pytest.mark.parametrize(
+    "case",
+    (
+        _UsageWalkCase(
+            _USAGE_RULES_DISABLED, RuleRequirements(usage_evidence=True), PythonSemanticSyntax(), 1
+        ),
+        _UsageWalkCase('{"include": ["src/*"]}', RuleRequirements(), None, 0),
+    ),
+    ids=("registered-usage-consumer", "no-usage-consumer"),
+)
+def test_usage_walk_follows_registered_usage_consumers(
+    repository: Path,
+    capsys: pytest.CaptureFixture[str],
+    case: _UsageWalkCase,
+) -> None:
+    _policy(repository, case.policy_text)
+    analyzers = _usage_probe_registry(case.requirements, case.semantics)
+
+    exit_code = main(["--root", str(repository), "--all", "--format", "json"], analyzers=analyzers)
+    report = Report.model_validate_json(capsys.readouterr().out)
+    assert exit_code == 0
+    assert report.files == 1
+    assert report.usage_files == case.usage_files

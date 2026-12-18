@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 
 from pluvy.analysis.context import TreeContext
 from pluvy.analysis.contracts import Analyzer, ContextParser
+from pluvy.analysis.requirements import RuleRequirements
 from pluvy.analysis.scopes import AffectedScopes, ScopeSyntax
 from pluvy.analysis.session import AnalysisSession, SemanticBinding
 from pluvy.diagnostics import AnalysisError, Finding, SyntaxFailure
@@ -39,9 +40,13 @@ class TypedAnalyzer(Analyzer):
         if self.bundles.requires_semantics and self.semantics is None:
             raise AnalysisError("Required semantic capability is unavailable")
 
+    def requirements(self, policy: Policy) -> RuleRequirements:
+        """Collect semantic and usage needs from enabled rule consumers."""
+        return self.bundles.requirements(policy.checkers.disabled_rules())
+
     def needs_semantics(self, policy: Policy) -> bool:
         """Select evidence work using enabled consumer requirements."""
-        return self.bundles.needs_semantics(policy.checkers.disabled_rules())
+        return self.requirements(policy).requires_semantics
 
     @property
     def semantic_binding(self) -> SemanticBinding | None:
@@ -101,9 +106,12 @@ class TypedAnalyzer(Analyzer):
         self, source: Source, policy: Policy, session: AnalysisSession | None
     ) -> TreeContext:
         active = session or AnalysisSession(policy)
-        if session is None and self.semantics is not None and self.needs_semantics(policy):
+        requirements = self.requirements(policy)
+        if session is None and self.semantics is not None and requirements.requires_semantics:
             active.prepare(
-                (source,), {source.language: SemanticBinding(self.parser, self.semantics)}
+                (source,),
+                {source.language: SemanticBinding(self.parser, self.semantics)},
+                prepare_usage=requirements.usage_evidence,
             )
         return active.context(source, self.parser)
 

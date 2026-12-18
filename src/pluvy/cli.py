@@ -13,7 +13,6 @@ from pluvy.plugins.builtins import builtin_deletion_gate
 from pluvy.plugins.registry import AnalyzerRegistry
 from pluvy.policy.models import Policy
 from pluvy.policy.validation import pattern_warnings
-from pluvy.semantics.usage import USAGE_RULES
 from pluvy.snapshots import (
     Selection,
     baseline_sources,
@@ -163,7 +162,7 @@ def _validation_findings(
 def _usage_evidence(
     selection: Selection, inputs: tuple[Source, ...], policy: Policy, analyzers: AnalyzerRegistry
 ) -> tuple[Source, ...]:
-    if not inputs or all(rule in policy.checkers.disabled_rules() for rule in USAGE_RULES):
+    if not inputs or not analyzers.needs_usage(inputs, policy):
         return ()
     return inputs if selection.mode == "all" else usage_sources(selection, policy, analyzers)
 

@@ -415,8 +415,10 @@ The skill bundle lives under `.agents/skills/pluvy/` in a repository checkout (`
      Neither `--all` nor `--base` usage traversal consults `.gitignore` ([Running](#running)), so a
      Git-ignored in-scope directory symlink still fails with exit code `2`; `--staged` never walks
      the disk. `--base` walks the disk for usage evidence only when at least one selected changed
-     or untracked current source is present (deletions alone do not count) and an `unused.*`
-     checker is enabled; a `0 files` run skips that walk, and an exit-`0` `0 files` report does not
+     or untracked current source is present (deletions alone do not count) and a registered
+     analyzer declares an enabled usage-evidence consumer for a selected source language (for
+     built-in analyzers, at least one `unused.*` checker); a `0 files` run skips that walk, and an
+     exit-`0` `0 files` report does not
      validate expected changes ([Per-task gating](#per-task-gating)). See the agent integration
      notes for exact pruning rules.
    - **Outside `--root`** (such as a user-level skills directory): a symlink works cleanly and keeps

@@ -20,7 +20,7 @@ class UsageRule:
 
     name: str = "builtin.usage"
     api_version: int = 2
-    requirements: RuleRequirements = RuleRequirements(semantic_evidence=True)
+    requirements: RuleRequirements = RuleRequirements(usage_evidence=True)
     rule_ids: tuple[str, ...] = USAGE_RULES
 
     def check(self, context: TreeContext) -> tuple[Finding, ...]:

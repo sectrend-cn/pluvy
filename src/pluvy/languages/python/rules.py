@@ -220,10 +220,6 @@ def _escape_findings(source: Source, node: Node, aliases: dict[str, str]) -> tup
             return (_finding(source, node, ASSERTION.name, f"Do not bypass typing with {name}"),)
     if node.type in {"identifier", "attribute"} and _expression_name(node):
         return _marker_findings(source, node, _name(node, aliases))
-    if node.type == "import_from_statement" and any(
-        child.type == "wildcard_import" for child in node.named_children
-    ):
-        return (_finding(source, node, WILDCARD.name, "Import explicit supported names"),)
     return ()
 
 
@@ -246,7 +242,6 @@ class PythonTypeRule:
         SIGNATURE.name,
         ASSERTION.name,
         BROAD_TYPE.name,
-        WILDCARD.name,
     )
 
     def check(self, context: TreeContext) -> tuple[Finding, ...]:
@@ -264,3 +259,21 @@ class PythonTypeRule:
                 findings.extend(_escape_findings(context.source, node, aliases))
         findings.extend(self.encoding.check(context))
         return tuple(findings)
+
+
+@dataclass(frozen=True)
+class PythonImportRule:
+    """Own Python wildcard-import policy over pure syntax evidence."""
+
+    name: str = "builtin.imports.python"
+    api_version: int = 2
+    requirements: RuleRequirements = RuleRequirements()
+    rule_ids: tuple[str, ...] = (WILDCARD.name,)
+
+    def check(self, context: TreeContext) -> tuple[Finding, ...]:
+        return tuple(
+            _finding(context.source, node, WILDCARD.name, "Import explicit supported names")
+            for node in walk(context.root)
+            if node.type == "import_from_statement"
+            and any(child.type == "wildcard_import" for child in node.named_children)
+        )

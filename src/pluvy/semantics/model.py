@@ -7,6 +7,7 @@ from tree_sitter import Node
 
 from pluvy.analysis.context import TreeContext
 from pluvy.semantics.results import ResultKind, ResultResolver
+from pluvy.source import Language
 
 if TYPE_CHECKING:
     from pluvy.semantics.index import SemanticIndex
@@ -204,6 +205,8 @@ class SemanticSyntax(BindingSyntax, UsageSyntax, BoundarySyntax, Protocol):
     def configured_import(self, entry: ImportedName, context: TreeContext) -> bool: ...
 
     def interop_group(self) -> str: ...
+
+    def semantic_peers(self) -> frozenset[Language]: ...
 
     def for_session(self) -> "SemanticSyntax": ...
 

@@ -23,8 +23,12 @@ compatibility behavior.
 Checker configuration and its compatibility contract are described in
 [Checker-owned registration](#checker-owned-registration).
 
-Required capabilities are explicit. A rule that consumes semantic evidence
-requires it through `RuleRequirements`; metrics and architecture rules receive
+Required capabilities are explicit. A rule declares its evidence needs through
+`RuleRequirements` at two levels: `semantic_evidence` (semantic indexes, project
+linking and boundary evidence) and `usage_evidence` (project-wide usage
+evidence, which implies semantic indexing and linking), exposed together via the
+derived `requires_semantics` property (`semantic_evidence or usage_evidence`).
+Metrics and architecture rules receive
 their grammar contracts through typed construction. Registration and execution
 validate availability without inspecting rule identities or concrete rule classes.
 Validation runs before enable flags can skip analysis, and rules added after
@@ -131,7 +135,7 @@ items, attributed items, trait and trait-impl methods, root `fn main` outside
 `_`-prefixed names, matching rustc's dead-code conventions. Rust registers no
 failure-flow rule because it has no exception handlers.
 
-Shared semantic analysis exposes eight narrow adapter hooks with safe defaults
+Shared semantic analysis exposes nine narrow adapter hooks with safe defaults
 on `SemanticNodes` so existing languages retain unchanged behavior:
 `BindingSyntax.sequential_scope(node)` defaults to `False` (when `True`, a
 declaration, `let` condition/chain with binding leaves, or `match_pattern`
@@ -169,7 +173,15 @@ auxiliary indexing (constructed per `interop_group()` only for groups that
 have a `parameter_property_syntax()` provider, namely the default `""` group
 when a TypeScript/TSX snapshot is present, while skipping `"rust"`) never cross between
 Rust and any other language (`tests/test_interop_groups.py` guards this
-isolation); and `BindingSyntax.result_type(node, declared)` separates a
+isolation); `SemanticSyntax.semantic_peers()` defaults to `frozenset()` and
+declares sibling languages that must join the selected semantic-binding closure
+whenever one language in the family requires semantics—distinct from
+`interop_group()`, which partitions cross-snapshot module namespaces,
+same-package lookup, `UsageEvidence.unresolved` and parameter-property auxiliary
+indexing (so `JavaScriptSemanticSyntax.semantic_peers()` returns JavaScript,
+TypeScript and TSX, inherited by TypeScript and TSX, keeping binding selection
+language-scoped without pulling unrelated languages from the shared `""` interop
+group); and `BindingSyntax.result_type(node, declared)` separates a
 function's declared result from its type evidence.
 
 `BindingSyntax.result_type(node, declared)` defaults to returning `declared`
@@ -234,6 +246,32 @@ execution; `cli.main(arguments, analyzers=registry)` provides that integration.
 Rules do not declare a list of language identities. Applicability and grammar
 capability bindings belong to application composition.
 
+`AnalyzerRegistry.analyze_sources()` scopes semantic preparation by language
+rather than activating every registered semantic adapter when one rule needs
+semantics. It aggregates per-language `RuleRequirements` from selected source
+files, uses those source requirements alone to decide whether full usage
+evidence is needed (`prepare_usage`), and seeds semantic bindings from languages
+with `requires_semantics`. In incremental runs where at least one selected
+source language enables a usage consumer, any unselected reference language not
+already in the source requirements that itself declares `usage_evidence=True`
+also enters the binding seeds so cross-language unresolved member reads remain
+accurate; when no selected source language consumes usage evidence, references
+do not expand semantic bindings. From those seeds, `AnalyzerRegistry` expands
+only through each binding's `semantic_peers()` closure. `AnalysisSession.prepare`
+then executes in two phases: if no selected bindings produce indexes, it returns
+immediately without constructing `ProjectUsage`; when `prepare_usage=False`, it
+calls `ProjectUsage.link()` (connecting imports, packages and refreshed
+references) and attaches `BoundaryEvidence` while skipping full
+`ProjectUsage.prepare()`, `evidence()` aggregation and `usage_evidence`
+attachment; when `prepare_usage=True`, it runs `ProjectUsage.prepare()`,
+attaches `BoundaryEvidence`, computes `evidence()` and attaches `usage_evidence`.
+The CLI reuses `AnalyzerRegistry.needs_usage(sources, policy)` (which inspects
+selected sources only) to decide whether to read unchanged usage reference
+snapshots. In built-in composition, Python registers `imports.wildcard` as the
+separate pure-syntax `PythonImportRule` bundle (`RuleRequirements()`) alongside
+the semantic `PythonTypeRule` bundle, so enabling only `imports.wildcard`
+triggers no semantic indexing.
+
 For a new language, declare its identity, suffixes, grammar and adapters; build an
 application profile and compatible rule bundle registry; then compose and register
 its analyzer. The count-dialect
@@ -254,15 +292,26 @@ language-specific one:
 - Language plugins do not assemble analyzers; built-in assembly is
   application-owned.
 - `AnalysisProfile.required_rules` declares required diagnostic coverage.
-- Custom analyzers provide `validate()`, `needs_semantics(policy)` and accept an
-  optional execution session; they expose a typed optional `semantic_binding`,
-  which registration attaches automatically, and remain responsible for their
-  declared contract and failures.
+- Custom analyzers provide `validate()`, `requirements(policy)`,
+  `needs_semantics(policy)` and accept an optional execution session; they
+  expose a typed optional `semantic_binding` whose `syntax` must provide
+  `semantic_peers()`, which registration attaches automatically, and remain
+  responsible for their declared contract and failures.
 
 The configuration schema and the extension API are separate compatibility
-boundaries. Registration rejects legacy-shaped extension objects, ambiguous
-suffixes, invalid identities, missing required coverage and conflicting rule
-ownership.
+boundaries. Registration resolves required capabilities (`requirements(policy)`
+on the analyzer, and `semantic_peers()` on `semantic_binding.syntax` when a
+semantic binding is present) directly on the registered instance—accepting
+instance-bound callables and class-level methods equally, without invoking those
+methods during registration. Missing attributes, inherited protocol stubs (both
+explicit aliases and unoverridden empty protocol bodies), and directly exposed
+unbound or bound protocol stubs are all rejected at registration with
+`AnalysisError`, before any analyzer name, language definition, suffix or
+semantic binding state is published. Registration does not fabricate default
+capabilities, and declaring `api_version = 2` does not substitute for capability
+validation: legacy-shaped extension objects that omit required capabilities are
+still rejected alongside ambiguous suffixes, invalid identities, missing
+required coverage and conflicting rule ownership.
 Undeclared findings and executing plugin failures still fail closed. Disabled
 bundles do not execute; disabling all rules avoids parsing after composition
 validation. Required coverage remains independent of checker enable flags.
