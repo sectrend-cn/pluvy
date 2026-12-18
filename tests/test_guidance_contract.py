@@ -162,11 +162,14 @@ def _arguments_for(command: str) -> list[str]:
 
 
 def _accepts(arguments: list[str]) -> bool:
-    """Report whether the parser accepts exactly one mode; bare --help is the sole exit."""
+    """Report whether the parser accepts exactly one mode.
+
+    Bare --help, -V and --version are the sole exits.
+    """
     try:
         options = _arguments(arguments)
     except SystemExit as exit_error:
-        return arguments == ["--help"] and exit_error.code == 0
+        return arguments in (["--help"], ["-V"], ["--version"]) and exit_error.code == 0
     return sum((options.all_files, options.staged, options.base is not None)) == 1
 
 

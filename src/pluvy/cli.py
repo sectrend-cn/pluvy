@@ -1,6 +1,7 @@
 """Read-only command-line gate; 0 means pass, 1 findings, 2 input/tool failure."""
 
 import argparse
+import importlib.metadata
 import sys
 from pathlib import Path
 
@@ -36,7 +37,9 @@ class _Arguments(argparse.Namespace):
 
 
 def _arguments(arguments: list[str] | None) -> _Arguments:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     parser.add_argument("--root", default=".", help="Source root (repository root for Git modes)")
     parser.add_argument(
         "--config",
@@ -55,6 +58,13 @@ def _arguments(arguments: list[str] | None) -> _Arguments:
     )
     mode.add_argument(
         "--base", help="Audit affected definitions/statements plus complete untracked sources"
+    )
+    parser.add_argument(
+        "-V",
+        "--version",
+        action="version",
+        version=f"pluvy {importlib.metadata.version('pluvy')}",
+        help="Show the installed pluvy version and exit",
     )
     options = _Arguments()
     parser.parse_args(arguments, namespace=options)

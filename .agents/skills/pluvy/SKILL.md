@@ -51,6 +51,7 @@ neither requires a gate run nor authorizes creating a project policy.
 Canonical commands:
 
 ```sh
+pluvy --version
 pluvy --all
 pluvy --staged
 pluvy --base <commit>
