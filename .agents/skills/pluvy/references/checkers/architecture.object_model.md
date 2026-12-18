@@ -43,7 +43,11 @@ and `exclude`, and both are resolved against the repository root rather than
 against `paths`. A `*` also matches `/`, so the pattern `src/*` covers
 `src/domain/rules.py` as well as `src/rules.py`; use a narrower pattern when a
 directory level must not be crossed. `exclude` only narrows this checker: it does
-not remove files from the audit, and other checkers still report them.
+not remove files from the audit, and other checkers still report them. During
+non-empty `--all` audits while `architecture.object_model` is enabled, any
+pattern in `paths` matching zero final selected source files emits a
+`policy warning:` on `stderr` without changing the exit code; `exclude` is not
+checked for zero matches.
 
 Correct — inspect extension modules but skip the test and entry-point files:
 

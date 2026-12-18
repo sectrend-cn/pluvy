@@ -299,7 +299,15 @@ Malformed configuration and tool failures fail closed. Syntax rejection emits a
 warning on stderr and permits best-effort checks on the recovered tree. Results
 may be inaccurate; analyses requiring complete syntax must disclose or qualify
 unavailable evidence. Python type and import checks use the same recovered tree. Syntax warnings are not defects or configurable checkers and
-do not change the exit status. Parsing is skipped if all analyzer rules are disabled.
+do not change the exit status. During non-empty `--all` audits, configured path
+patterns in `include` (always) or in enabled `architecture.import`
+(`boundaries[].sources`), `architecture.structure` (`placements[].paths`),
+`architecture.object_model` (`paths`) and `architecture.owner`
+(`owners[].paths`) that match zero final selected source files likewise emit
+`policy warning:` lines on stderr without entering reports or changing the exit
+status (`exclude`, `architecture.object_model.exclude`, `allowed_paths` and
+`forbidden_imports` are not checked, empty `--all` audits still fail first with
+exit code 2, and `--base`/`--staged` do not emit policy warnings). Parsing is skipped if all analyzer rules are disabled.
 Changed modes analyze complete snapshots but report affected definitions and
 module statements. Function edits include signatures, decorators and bodies;
 class-header edits select the class. Deletion anchors participate in expansion.

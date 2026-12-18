@@ -24,7 +24,10 @@ non-empty `paths` list. Each pattern is a case-sensitive shell pattern where `*`
 spans `/`, and paths are relative to the source root. Validation requires at
 least one path entry; it does not require each entry to be non-empty, so an empty
 string pattern is accepted by the configuration and matches no file, which
-contributes no ownership.
+contributes no ownership. During non-empty `--all` audits while
+`architecture.owner` is enabled, any pattern in `owners[].paths` matching zero
+final selected source files emits a `policy warning:` on `stderr` without
+changing the exit code.
 
 Correct:
 

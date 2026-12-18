@@ -185,7 +185,13 @@ outside `checkers`. They use case-sensitive shell matching of root-relative
 paths, with `*` spanning `/`. Architecture-specific paths, including
 `architecture.object_model.exclude`, select where that one check applies; they
 do not remove files from other checkers, and `object_model.exclude` is not a
-global selector.
+global selector. During non-empty `--all` audits, patterns in `include` (always)
+and in enabled `architecture.import.boundaries[].sources`,
+`architecture.structure.placements[].paths`, `architecture.object_model.paths`
+and `architecture.owner.owners[].paths` that match zero final selected source
+files emit `policy warning:` lines on `stderr`; `exclude`,
+`architecture.object_model.exclude`, `placements[].allowed_paths` and
+`boundaries[].forbidden_imports` are not checked for zero matches.
 
 `test.integrity.paths` selects which files the test-integrity checker analyzes.
 `test.deletion.paths` shares the same default and dialect for changed test files.
@@ -337,6 +343,20 @@ skipped.
 `syntax.invalid` has been removed from the checker schema and rule declarations.
 Remove any `checkers["syntax.invalid"]` entry from existing policies; it is now
 rejected as an unknown checker. Parser warnings have no enable/disable option.
+
+During non-empty `--all` audits, dead-path checks evaluate configured path
+patterns against the final selected source set and emit `policy warning:` lines
+on stderr (including when `--format json` is selected): `policy warning: <field>
+pattern '<pattern>' matches 0 selected source files`. Top-level `include` is
+always checked; `architecture.import.boundaries[].sources`,
+`architecture.structure.placements[].paths`, `architecture.object_model.paths`
+and `architecture.owner.owners[].paths` are checked only when their checker is
+enabled; `exclude`, `architecture.object_model.exclude`,
+`placements[].allowed_paths` and `boundaries[].forbidden_imports` are not
+checked. An empty `--all` audit still fails first with exit code 2 without
+emitting policy warnings, and `--base`/`--staged` runs never emit them. Like
+parser warnings, policy warnings are not diagnostic IDs or configurable
+checkers, do not enter JSON reports, and never change the exit status.
 
 Changing enable flags is a policy change subject to the same full-audit and review
 requirements as changing thresholds or boundaries. Staged-policy changes remain

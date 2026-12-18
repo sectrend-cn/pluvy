@@ -40,7 +40,11 @@ selection follow
 empty). Each boundary is `{"name": ..., "sources": [...], "forbidden_imports":
 [...]}` with a non-empty name and at least one source and one forbidden pattern.
 Ownership does not infer dependency permissions, and an empty boundary list
-provides no project-specific facts to enforce.
+provides no project-specific facts to enforce. During non-empty `--all` audits
+while `architecture.import` is enabled, any pattern in `boundaries[].sources`
+matching zero final selected source files emits a `policy warning:` on `stderr`
+without changing the exit code; `forbidden_imports` is not checked for zero
+matches because it matches normalized import names rather than file paths.
 
 Correct:
 

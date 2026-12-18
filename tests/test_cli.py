@@ -1,6 +1,8 @@
 """Verify fail-closed CLI behavior and exact Git snapshot selection in isolated repos."""
 
+import logging
 import subprocess
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -827,3 +829,139 @@ def test_directive_marker_in_diff_filename_does_not_expand_scope(
     source.write_text("type Old = any;\nexport const changed = 2;\n")
     assert main(["--root", str(repository), "--base", "HEAD", "--format", "json"]) == 0
     assert Report.model_validate_json(capsys.readouterr().out).findings == ()
+
+
+_ISSUE_54_POLICY = """
+{
+  "version": 2,
+  "include": ["pkg/*", "pkg/nonexistent/*"],
+  "checkers": {
+    "flow.handling": {"enabled": false},
+    "test.integrity": {"enabled": false},
+    "test.deletion": {"enabled": false},
+    "structure.guarded_projection": {"enabled": false},
+    "type.annotation": {"enabled": false},
+    "type.signature": {"enabled": false},
+    "type.assertion": {"enabled": false},
+    "type.suppression": {"enabled": false},
+    "imports.wildcard": {"enabled": false},
+    "type.contract": {"enabled": false},
+    "type.boundary": {"enabled": false},
+    "unused.parameter": {"enabled": false},
+    "unused.function": {"enabled": false},
+    "unused.field": {"enabled": false},
+    "unused.return": {"enabled": false},
+    "type.broad": {"enabled": false},
+    "architecture.owner": {"enabled": false},
+    "architecture.structure": {"enabled": false},
+    "architecture.dispatch": {"enabled": false},
+    "architecture.object_model": {"enabled": false},
+    "function_size": {"enabled": false},
+    "architecture.import": {
+      "boundaries": [
+        {
+          "name": "old core does not depend on old ui",
+          "sources": ["pkg/deleted_core/*"],
+          "forbidden_imports": ["example/pkg/deleted_ui/*"]
+        }
+      ]
+    }
+  }
+}
+"""
+
+
+@pytest.mark.parametrize("output", ["text", "json"])
+def test_issue_54_dead_policy_patterns_warn_in_full_audit(tmp_path: Path, output: str) -> None:
+    config = tmp_path / ".pluvy/pluvy.json"
+    config.parent.mkdir()
+    config.write_text(_ISSUE_54_POLICY)
+    source = tmp_path / "pkg/core/a.go"
+    source.parent.mkdir(parents=True)
+    source.write_text('package core\n\nimport _ "example/pkg/ui"\n')
+    result = subprocess.run(
+        (
+            sys.executable,
+            "-m",
+            "pluvy",
+            "--root",
+            str(tmp_path),
+            "--all",
+            "--format",
+            output,
+        ),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0
+    assert result.stderr.count("policy warning:") == 2
+    assert (
+        "policy warning: include pattern 'pkg/nonexistent/*' matches 0 selected source files"
+        in result.stderr
+    )
+    assert (
+        "policy warning: architecture.import.boundaries[].sources pattern "
+        "'pkg/deleted_core/*' matches 0 selected source files"
+    ) in result.stderr
+    assert "syntax warning:" not in result.stderr
+    assert "policy warning" not in result.stdout
+    if output == "json":
+        report = Report.model_validate_json(result.stdout)
+        assert report.findings == ()
+        assert report.files == 1
+    else:
+        assert "Architecture all: 1 files; 0 findings." in result.stdout
+
+
+@pytest.mark.parametrize("output", ["text", "json"])
+def test_policy_warnings_do_not_mask_findings(
+    repository: Path,
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+    output: str,
+) -> None:
+    caplog.set_level(logging.WARNING, logger="pluvy.diagnostics")
+    (repository / ".pluvy/pluvy.json").write_text('{"include": ["*.ts", "pkg/missing/*"]}\n')
+    (repository / "payload.ts").write_text("type Payload = any;\n")
+    assert main(["--root", str(repository), "--all", "--format", output]) == 1
+    out = capsys.readouterr().out
+    assert "policy warning" not in out
+    if output == "json":
+        report = Report.model_validate_json(out)
+        assert len(report.findings) >= 1
+        assert "type.broad" in {finding.rule for finding in report.findings}
+    else:
+        assert "type.broad" in out
+    assert "policy warning: include pattern 'pkg/missing/*'" in caplog.text
+
+
+def test_policy_warnings_only_apply_to_full_audits(
+    repository: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.WARNING, logger="pluvy.diagnostics")
+    (repository / ".pluvy/pluvy.json").write_text('{"include": ["app.py", "missing/*"]}\n')
+    assert _git(repository, "add", ".pluvy/pluvy.json") == ""
+    assert _git(repository, "commit", "-qm", "dead include pattern") == ""
+    (repository / "app.py").write_text("def run() -> int:\n    return 2\n")
+    assert main(["--root", str(repository), "--base", "HEAD"]) == 0
+    assert "policy warning:" not in caplog.text
+    assert _git(repository, "add", "app.py") == ""
+    assert main(["--root", str(repository), "--staged"]) == 0
+    assert "policy warning:" not in caplog.text
+    caplog.clear()
+    assert main(["--root", str(repository), "--all"]) == 0
+    assert caplog.text.count("policy warning:") == 1
+    assert "policy warning: include pattern 'missing/*'" in caplog.text
+
+
+def test_empty_full_audit_reports_gate_error_without_policy_warnings(
+    repository: Path,
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.WARNING, logger="pluvy.diagnostics")
+    (repository / ".pluvy/pluvy.json").write_text('{"include": ["missing/*"]}\n')
+    assert main(["--root", str(repository), "--all"]) == 2
+    assert "No supported source files selected" in capsys.readouterr().err
+    assert "policy warning:" not in caplog.text

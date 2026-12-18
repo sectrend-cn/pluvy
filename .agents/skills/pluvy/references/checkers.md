@@ -36,6 +36,15 @@ five `size.*` IDs. Fully disabled bundles skip parsing, and a disabled checker
 never permits broken plugin registration. Changing an enable flag is a policy
 change subject to the same full audit and review as changing a threshold.
 
+During non-empty `--all` audits, configured path patterns that match zero final
+selected source files emit `policy warning:` lines on `stderr` for top-level
+`include` (always) and for enabled `architecture.import` (`boundaries[].sources`),
+`architecture.structure` (`placements[].paths`), `architecture.object_model`
+(`paths`) and `architecture.owner` (`owners[].paths`). Policy warnings are not
+diagnostic IDs or configurable checkers, never enter JSON reports, and never
+change the exit code; `--base` and `--staged` do not emit them, and an empty
+`--all` audit fails with exit code 2 before any policy warning is emitted.
+
 The equivalent facts appear in `docs/checker-configuration.md`, the user-facing
 configuration reference published in the documentation, while
 [comment suppressions](comment-suppressions.md) covers suppression directives in

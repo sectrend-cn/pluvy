@@ -70,6 +70,13 @@ root.
 | `1` | Error-severity findings are present |
 | `2` | Configuration/encoding/filesystem/Git failure (including `--staged` while a policy change is staged) |
 
+During non-empty `--all` audits, policy path patterns that match zero final
+selected source files emit `policy warning:` lines on `stderr` only (never in
+JSON reports). Policy warnings are not diagnostic IDs, have no enable/disable
+switch, and never change the exit code; `--base` and `--staged` do not emit
+them, and an empty `--all` audit still exits `2` before any policy warning is
+emitted.
+
 ## Post-run checks
 
 1. The gate output ends with a line like `Architecture base: N files; M findings.`.
@@ -166,6 +173,14 @@ Selection and enablement:
 - `owners` is not a file selector: once owners are configured and the checker
   is enabled, every selected file must match exactly one owner, so an unmatched
   or doubly matched file is a finding.
+- During non-empty `--all` audits, unmatched patterns against the final
+  selected source set emit `policy warning:` lines on `stderr` for top-level
+  `include` (always) and for `architecture.import.boundaries[].sources`,
+  `architecture.structure.placements[].paths`, `architecture.object_model.paths`
+  and `architecture.owner.owners[].paths` (only when the corresponding checker
+  is enabled). `exclude`, `architecture.object_model.exclude`,
+  `placements[].allowed_paths` and `boundaries[].forbidden_imports` are not
+  checked for zero matches.
 
 Coverage does not promise complete evidence for every construct: resolution
 limits for boundaries, usage, encodings and guarded projections are recorded on

@@ -27,6 +27,27 @@ class ParseWarning(BaseModel):
         )
 
 
+class PolicyWarning(BaseModel):
+    """Policy path patterns that match no source file in a full audit.
+
+    Reported on stderr only; it does not change the gate status or enter
+    ``Report``.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    field: str
+    pattern: str
+
+    def emit(self) -> None:
+        """Warn on stderr by default without changing the gate's defect status."""
+        logging.getLogger(__name__).warning(
+            "policy warning: %s pattern %r matches 0 selected source files",
+            self.field,
+            self.pattern,
+        )
+
+
 class Finding(BaseModel):
     """One stable, one-based diagnostic suitable for terminal or JSON output."""
 

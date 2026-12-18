@@ -18,6 +18,10 @@ a file's domain from its name.
 **Options**: `enabled` (boolean, default `true`); `placements` (list, default
 empty). Each placement is `{"name": ..., "paths": [...], "allowed_paths": [...]}`
 with a non-empty name, at least one selector path and at least one allowed path.
+During non-empty `--all` audits while `architecture.structure` is enabled, any
+pattern in `placements[].paths` matching zero final selected source files emits
+a `policy warning:` on `stderr` without changing the exit code; `allowed_paths`
+is not checked for zero matches.
 
 Correct:
 

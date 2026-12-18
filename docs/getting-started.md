@@ -325,6 +325,17 @@ Additional runtime rules:
   reports `0` files and exits `0`.
 - Syntax errors emit a warning on `stderr` without changing the exit code; enabled rules continue on
   the recovered tree, so results on broken syntax may be incomplete.
+- During non-empty `--all` audits, configured path patterns matching zero final selected source
+  files emit `policy warning: <field> pattern '<pattern>' matches 0 selected source files` on
+  `stderr` (including under `--format json`, keeping stdout valid JSON). Top-level `include` is
+  always checked; `architecture.import.boundaries[].sources`,
+  `architecture.structure.placements[].paths`, `architecture.object_model.paths` and
+  `architecture.owner.owners[].paths` are checked only when their checker is enabled; `exclude`,
+  `architecture.object_model.exclude`, `placements[].allowed_paths` and
+  `boundaries[].forbidden_imports` are not checked. An empty `--all` run still fails first with
+  exit `2` before any policy warning is emitted, and `--base`/`--staged` runs never emit policy
+  warnings. Policy warnings are not diagnostic IDs, do not enter JSON reports, and never change the
+  exit code.
 - `--format json` outputs `mode`, `scope`, `files`, `usage_files`, `disabled_checkers` and
   `findings` (each with `severity`). Treat the JSON fields as implementation-defined across minor
   upgrades rather than a frozen external schema.
@@ -337,6 +348,7 @@ Additional runtime rules:
 | `Architecture gate error: fatal: Needed a single revision` | The `--base` commit does not exist (for example `--base HEAD` before the first commit) | Create an initial commit first, or run `--all` |
 | `Architecture gate error: Policy changed in index; review it and run --all before adoption` | `--staged` ran with a staged policy edit | Commit the reviewed policy separately per [Discipline for changing the policy](#discipline-for-changing-the-policy) |
 | `Architecture base: 0 files; 0 findings.` with exit `0` | No diff against the chosen base (for example `--base HEAD` after committing task changes) | Not a valid pass: rerun against the parent of the task's first commit |
+| `policy warning: <field> pattern '...' matches 0 selected source files` on `stderr` | During `--all`, a configured `include` or enabled architecture path pattern matched no final selected source file | Check whether the path moved, was mistyped, or is shadowed by `exclude`, and review any policy edit with `--all`; policy warnings never change the exit code |
 
 ## Triage
 

@@ -10,6 +10,7 @@ from pluvy.diagnostics import AnalysisError, Finding, GateError, Report
 from pluvy.engine import registry
 from pluvy.plugins.builtins import builtin_deletion_gate
 from pluvy.plugins.registry import AnalyzerRegistry
+from pluvy.policy.dead_paths import DeadPathAudit
 from pluvy.policy.models import Policy
 from pluvy.semantics.usage import USAGE_RULES
 from pluvy.snapshots import (
@@ -107,6 +108,7 @@ def main(arguments: list[str] | None = None, analyzers: AnalyzerRegistry | None 
         inputs = sources(selection, policy, analyzers)
         if not inputs and mode == "all":
             raise GateError("No supported source files selected; check root and policy scope")
+        _warn_dead_paths(mode, inputs, policy)
         evidence = _usage_evidence(selection, inputs, policy, analyzers)
         findings = tuple(
             sorted(
@@ -130,6 +132,15 @@ def main(arguments: list[str] | None = None, analyzers: AnalyzerRegistry | None 
         return 2
     _report(report, options.format)
     return int(any(finding.severity == "error" for finding in report.findings))
+
+
+def _warn_dead_paths(mode: str, inputs: tuple[Source, ...], policy: Policy) -> None:
+    """Emit policy path patterns that select no file; only a full audit knows the whole tree."""
+    if mode != "all":
+        return
+    audit = DeadPathAudit(policy, tuple(source.path for source in inputs))
+    for warning in audit.warnings():
+        warning.emit()
 
 
 def _usage_evidence(
