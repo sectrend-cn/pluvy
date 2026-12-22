@@ -229,6 +229,84 @@ def test_java_configured_selector_dispatch(expression: str) -> None:
     assert [f.rule for f in _check(content, policy)] == ["architecture.dispatch"]
 
 
+@pytest.mark.parametrize(
+    "body",
+    [
+        'assert language == "java";',
+        'assert language.equals("java");',
+        'assert language.equals("java") : "language";',
+        'assertTrue(language.equals("java"));',
+        'assertFalse(language.equals("java"));',
+        'assertEquals(language.equals("java"), true);',
+    ],
+)
+def test_java_assertion_predicates_are_not_identity_dispatch(body: str) -> None:
+    content = "class E { void run(String language) { " + body + " } }"
+    assert _check(content) == ()
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        (
+            'assertThrows(Exception.class, () -> { if (language.equals("java")) '
+            "throw new Exception(); });"
+        ),
+        'assertEquals(1, switch(language) { case "java" -> 1; default -> 2; });',
+    ],
+)
+def test_java_assertion_context_does_not_exempt_control_flow(body: str) -> None:
+    content = "class E { void run(String language) { " + body + " } }"
+    findings = _check(content)
+    assert [finding.rule for finding in findings if finding.rule == "architecture.dispatch"] == [
+        "architecture.dispatch"
+    ]
+
+
+def test_java_control_flow_comparisons_stay_identity_dispatch() -> None:
+    content = (
+        'class E { boolean run(String language) { if (language.equals("java")) '
+        "{ return true; } return false; } }"
+    )
+    findings = _check(content)
+    assert [finding.rule for finding in findings if finding.rule == "architecture.dispatch"] == [
+        "architecture.dispatch"
+    ]
+
+
+def test_java_returned_assertion_predicate_is_identity_dispatch() -> None:
+    content = (
+        'class E { boolean run(String language) { return assertTrue(language.equals("java")); } }'
+    )
+    findings = _check(content)
+    assert [finding.rule for finding in findings if finding.rule == "architecture.dispatch"] == [
+        "architecture.dispatch"
+    ]
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        'provider == ("local")',
+        'provider.equals(("local"))',
+        '("local").equals(provider)',
+        '(provider) == "local"',
+        '(provider).equals("local")',
+        'provider == (/* default */ "local")',
+        '(/* selected */ provider) == "local"',
+        'provider.equals((/* default */ "local"))',
+        '(/* selected */ provider).equals("local")',
+        'provider.equals(/* default */ "local")',
+    ],
+)
+def test_java_parenthesized_identity_comparisons_are_dispatch(expression: str) -> None:
+    content = "class E { boolean run(String provider) { return " + expression + "; } }"
+    policy = Policy(
+        checkers=Checkers(architecture_dispatch=DispatchOptions(selectors=("provider",)))
+    )
+    assert [f.rule for f in _check(content, policy)] == ["architecture.dispatch"]
+
+
 def test_java_configured_selectors_replace_the_default_identities() -> None:
     content = 'class E { boolean select(String language) { return language.equals("java"); } }'
     policy = Policy(checkers=Checkers(architecture_dispatch=DispatchOptions(selectors=("kind",))))

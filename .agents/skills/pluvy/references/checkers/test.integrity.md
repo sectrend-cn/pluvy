@@ -11,11 +11,11 @@ test whose only assertions are snapshot matchers reports `test.vacuous` as a
 warning.
 
 **Languages**: every analyzer; recognized test declarations, assertions and
-control-flow statements differ:
+failable statements differ:
 
-| Language | Test declarations and recognized assertions | Control-flow, context-manager and abort statements |
+| Language | Test declarations and recognized assertions | Failable statements other than assertions |
 | --- | --- | --- |
-| Python | Module-level and class-level `def test_*` functions, excluding a function whose decorator base name is `fixture` (`@pytest.fixture`, `@pytest.fixture(...)` or `@fixture`); `assert` statements and `assert*`/`_assert*` calls, with `pytest.raises` and `assertRaises` counted as assertions. Tautology detection covers `assert` statements and the positive-equality calls `assertEqual`, `assertEquals` and `assertIs`. | `with`/`async with`, `for`, `while`, `if`, `try`, `match` and `raise`. |
+| Python | Module-level and class-level `def test_*` functions, excluding a function whose decorator base name is `fixture` (`@pytest.fixture`, `@pytest.fixture(...)` or `@fixture`); `assert` statements and `assert*`/`_assert*` calls, with `pytest.raises` and `assertRaises` counted as assertions. Tautology detection covers `assert` statements and the positive-equality calls `assertEqual`, `assertEquals` and `assertIs`. | `with`/`async with`, `for`, `while`, `if`, `try`, `match`, `raise`, `import`, `from … import` and `from __future__ import` statements; imports are not counted as assertions. |
 | JavaScript, TypeScript, TSX | `it(...)` and `test(...)` callbacks; `expect(...).matcher(...)` chains and `assert*`/`_assert*` calls. Tautology detection covers `expect(...).toBe`/`toEqual`/`toStrictEqual`, single-argument literal-`true` assertions, and `assert`/`_assert` members `equal`, `strictEqual`, `deepEqual` and `deepStrictEqual`. | `if`, `for`, `for...in`/`for...of`, `while`, `do`, `try`, `switch`, `with` and `throw`. |
 | Go | `func Test*` functions; `Error`, `Errorf`, `Fatal`, `Fatalf` and `Fail*` calls whose receiver is a parameter typed `*testing.T`, `*testing.B`, `*testing.F` or `testing.TB` on the test function or a nested function literal inside its body. | `if`, `for`, `switch` and `select`. |
 | Java | `@Test` methods; `Assertions.assert*` and inherited `assert*` calls plus `assert` statements. Tautology detection covers literal-`true` and `==`-mirrored `assert` statements, `assertTrue(true)`, and the positive-equality calls `assertEquals` and `assertSame`. | `if`, `for`, enhanced `for`, `while`, `do`, `try`, try-with-resources, `switch`, `synchronized` and `throw`. |
@@ -34,9 +34,9 @@ forms. Each assertion site produces at most one diagnostic, and a test containin
 both kinds reports each defective site separately.
 
 A test with no recognized assertion is vacuous only when its body also has no
-unrecognized call and no control-flow, context-manager or abort statement listed
-for its language. This is the conservative confirmed-no-assertion standard: only a
-body made of literals, assignments and print calls is reported. Calls to the language
+unrecognized call and no failable statement recognized for its language.
+This is the conservative confirmed-no-assertion standard: a body made only of
+literals, assignments and print calls is reported. Calls to the language
 print family are exempt from that conservative check: Python `print`,
 JavaScript-family `console.*`, Go `fmt.Print*`/`log.Print*`, Java
 `System.out.print*`/`System.err.print*` and Rust `println!`/`print!`/`eprintln!`/

@@ -341,6 +341,7 @@ def _changed_sources(selection: Selection, inputs: tuple[Source, ...]) -> tuple[
                 "--no-ext-diff",
                 "--no-textconv",
                 "--no-renames",
+                "--text",
                 "--unified=0",
                 "--",
                 f":(literal){source.path}",

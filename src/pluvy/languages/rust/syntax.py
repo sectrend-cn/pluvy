@@ -325,19 +325,26 @@ class RustImports(TreeImports):
 class RustDesignSyntax(GrammarDesignSyntax):
     """Interpret Rust match subjects and identity comparisons with enum variants."""
 
-    def dispatch(self, node: Node, source: Source, selectors: tuple[DispatchSelector, ...]) -> bool:
+    def _dispatch_syntax(
+        self, node: Node, source: Source, selectors: tuple[DispatchSelector, ...]
+    ) -> bool:
         if node.type == "match_expression":
             subject = field(node, "value")
             return subject is not None and self._selector(subject, source, selectors)
-        return super().dispatch(node, source, selectors)
+        return super()._dispatch_syntax(node, source, selectors)
+
+    def _subject_dispatch(self, node: Node) -> bool:
+        return node.type == "match_expression" or super()._subject_dispatch(node)
 
     def _selector(
         self, node: Node, source: Source, selectors: tuple[DispatchSelector, ...]
     ) -> bool:
+        node = self._unwrapped_operand(node)
         text = spelling(node, source)
         return text.rsplit("::", 1)[-1].rsplit(".", 1)[-1] in selectors
 
     def _identity(self, node: Node, source: Source) -> bool:
+        node = self._unwrapped_operand(node)
         if node.type in {"string_literal", "raw_string_literal"}:
             return True
         if node.type in {"scoped_identifier", "field_expression"}:
