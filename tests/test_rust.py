@@ -257,11 +257,48 @@ def test_rust_configured_selectors_replace_the_default_identities() -> None:
     "selection",
     [
         'fn select(language: &str) -> bool { (language) == "rust" }',
+        'fn select(language: &str) -> bool { language == ("rust") }',
+        'fn select(language: &str) -> bool { (language) == ("rust") }',
         "fn select(language: &str) -> i32 { match (language) { _ => 1 } }",
     ],
 )
-def test_rust_parenthesized_selectors_are_not_unwrapped(selection: str) -> None:
-    assert _rules(selection + "\n", Policy(), "architecture.dispatch") == []
+def test_rust_parenthesized_operands_are_unwrapped(selection: str) -> None:
+    findings = _rules(selection + "\n", Policy(), "architecture.dispatch")
+    assert [finding.rule for finding in findings] == ["architecture.dispatch"]
+
+
+@pytest.mark.parametrize(
+    "selection",
+    [
+        'fn select(provider: &str) -> bool { provider == ("local") }',
+        'fn select(provider: &str) -> bool { (provider) == "local" }',
+        'fn select(provider: &str) -> bool { ("local") == provider }',
+        'fn select(provider: &str) -> bool { (("local")) == provider }',
+        'fn select(provider: &str) -> bool { provider == (r"local") }',
+        "fn select(provider: &str) -> bool { provider == (Lang::RUST) }",
+        'fn select(provider: &str) -> bool { provider == (\n // default\n "local"\n) }',
+        'fn select(provider: &str) -> bool { (\n // selected\n provider\n) == "local" }',
+    ],
+)
+def test_rust_parenthesized_identity_comparisons_are_dispatch(selection: str) -> None:
+    policy = Policy(
+        checkers=Checkers(architecture_dispatch=DispatchOptions(selectors=("provider",)))
+    )
+    content = selection + "\n"
+    assert _rules(content, Policy(), "architecture.dispatch") == []
+    assert len(_rules(content, policy, "architecture.dispatch")) == 1
+
+
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        ('fn check(language: &str) { assert(language == "rust"); }', 0),
+        ('fn check(language: &str) { check(language == "rust"); }', 1),
+        ('fn check(language: &str) { expect(language == "rust"); }', 1),
+    ],
+)
+def test_rust_assertion_prefixed_function_calls(content: str, expected: int) -> None:
+    assert len(_rules(content + "\n", Policy(), "architecture.dispatch")) == expected
 
 
 @pytest.mark.parametrize(

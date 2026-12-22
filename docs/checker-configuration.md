@@ -20,8 +20,8 @@ Per-checker configuration examples are also bundled in the agent skill under
 
 `--config` selects the policy path; it stays relative to `--root` in every mode and
 must name a path inside the root. There is no automatic fallback to a root-level
-policy file. Staged checks read that exact path from the index and reject staged
-policy changes pending a full audit and review.
+policy file. Staged checks read that normalized path from the index and reject
+staged policy changes pending a full audit and review.
 
 Checker settings belong under `checkers`; top-level checker settings are rejected.
 
@@ -153,8 +153,22 @@ reported. Whole-file deletion is not subject to this threshold.
 It defaults to `["language", "rule_id"]`; a configured array replaces that
 default as a whole instead of appending to it, must be non-empty, and every entry
 must match `^[A-Za-z_$][A-Za-z0-9_$]*$`. Matching compares the text after the
-last dot of the compared operand or `match`/`switch` subject and is
-case-sensitive. To keep Pluvy's own defaults and add a business field, write
+last dot of the compared operand or `match`/`switch` subject (after the last
+`::` or `.` in Rust) and is case-sensitive; parenthesized operands are unwrapped
+symmetrically in every analyzer. Assertion calls exempt comparisons in their
+arguments only when the call is a standalone statement whose direct parent is
+an expression statement: Python `assert` statements and unittest `assert*`
+methods including `self.assertTrue(...)`, Java `assert` statements and `assert*`
+methods, JavaScript, TypeScript and TSX `assert*` calls and `expect(...)`
+matcher chains such as `expect(...).toBe(...)` and `expect(...).not.toBe(...)`,
+Go testify `assert.*`/`require.*` calls, and `assert`/`_assert`-prefixed
+ordinary function calls in every supported grammar. A bare `expect(...)` call
+without a matcher chain is not an assertion. When an assertion call's result
+drives a branch or value—`if`/`return`/assignment/conditional expression—its
+comparisons remain findings; Rust assertion macros form no comparison
+candidates. Control flow in callbacks or branches and `match`/`switch` subjects
+also remain findings, as do non-assertion comparisons in test files. To keep
+Pluvy's own defaults and add a business field, write
 `["language", "rule_id", "provider"]`. See
 [its checker page](../.agents/skills/pluvy/references/checkers/architecture.dispatch.md).
 

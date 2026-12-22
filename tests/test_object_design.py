@@ -288,6 +288,320 @@ def test_uppercase_selector_detects_a_constant_on_the_other_operand(language: La
     assert [finding.rule for finding in findings] == ["architecture.dispatch"]
 
 
+@pytest.mark.parametrize(
+    ("language", "code", "selectors"),
+    [
+        (Language.PYTHON, 'if provider == "local":\n    run()\n', ("provider",)),
+        (
+            Language.PYTHON,
+            'def supports(provider: str) -> bool:\n    return provider == "local"\n',
+            ("provider",),
+        ),
+        (
+            Language.PYTHON,
+            'match source.language:\n    case "cpp":\n        run()\n',
+            ("language",),
+        ),
+        (
+            Language.GO,
+            'package demo\nfunc Run(provider string) { if provider == "local" { run() } }',
+            ("provider",),
+        ),
+        (
+            Language.GO,
+            'package demo\nfunc Run(language string) { switch language { case "go": run() } }',
+            ("language",),
+        ),
+        (Language.JAVASCRIPT, 'if (provider === "local") { run(); }', ("provider",)),
+        (Language.TYPESCRIPT, 'if (provider === "local") { run(); }', ("provider",)),
+        (
+            Language.TYPESCRIPT,
+            'switch (source.language) { case "python": run(); }',
+            ("language",),
+        ),
+        (Language.TSX, 'if (provider === "local") { run(); }', ("provider",)),
+    ],
+)
+def test_non_assertion_comparisons_and_switches_stay_dispatch(
+    language: Language, code: str, selectors: tuple[str, ...]
+) -> None:
+    policy = Policy(checkers=Checkers(architecture_dispatch=DispatchOptions(selectors=selectors)))
+    findings = check(Source("extension", code.encode(), language), policy)
+    assert [finding.rule for finding in findings if finding.rule == "architecture.dispatch"] == [
+        "architecture.dispatch"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("language", "code"),
+    [
+        (Language.PYTHON, 'assert info.language == "cpp"\nassert contract.rule_id == "r"\n'),
+        (
+            Language.PYTHON,
+            'assert len(values) == 1 and values[0].rule_id == "r", "values"\n',
+        ),
+        (Language.PYTHON, 'assert not (language == "go")\n'),
+        (
+            Language.PYTHON,
+            'def test_values() -> None:\n    self.assertTrue(language == "python")\n',
+        ),
+        (
+            Language.GO,
+            'package demo\nfunc Run(info Info) { assert.True(t, info.language == "cpp") }\n',
+        ),
+        (
+            Language.GO,
+            'package demo\nfunc Run(info Info) { require.False(t, info.language == "cpp") }\n',
+        ),
+        (
+            Language.GO,
+            'package demo\nfunc Run(info Info) { assert(info.language == "cpp") }\n',
+        ),
+        (Language.JAVASCRIPT, 'assert(info.language === "cpp");\n'),
+        (Language.JAVASCRIPT, 'assert.ok(info.language === "cpp");\n'),
+        (Language.JAVASCRIPT, 'assert.equal(info.language === "cpp", true);\n'),
+        (Language.TYPESCRIPT, 'assert(info.language === "cpp");\n'),
+        (Language.TYPESCRIPT, 'assert.ok(info.language === "cpp");\n'),
+        (Language.TSX, 'assert(info.language === "cpp");\n'),
+        (Language.TSX, 'assert.ok(info.language === "cpp");\n'),
+    ],
+)
+def test_assertion_predicates_are_not_identity_dispatch(language: Language, code: str) -> None:
+    assert check(Source("extension", code.encode(), language), Policy()) == ()
+
+
+@pytest.mark.parametrize("language", [Language.JAVASCRIPT, Language.TYPESCRIPT, Language.TSX])
+@pytest.mark.parametrize(
+    "code",
+    [
+        'expect(language === "go").toBe(true);\n',
+        'expect(language !== "go").not.toBe(false);\n',
+        'expect(enabled).toBe(language === "go");\n',
+    ],
+)
+def test_expect_matcher_predicates_are_not_identity_dispatch(language: Language, code: str) -> None:
+    assert check(Source("extension", code.encode(), language), Policy()) == ()
+
+
+@pytest.mark.parametrize(
+    ("language", "code", "expected"),
+    [
+        (
+            Language.PYTHON,
+            'def check(language: str) -> bool:\n    self.assertTrue(language == "go")\n',
+            0,
+        ),
+        (
+            Language.PYTHON,
+            'def check(language: str) -> bool:\n    return self.assertTrue(language == "go")\n',
+            1,
+        ),
+        (
+            Language.GO,
+            'package demo\nfunc Run(t T, language string) { assert.True(t, language == "go") }\n',
+            0,
+        ),
+        (
+            Language.GO,
+            "package demo\nfunc Run(t T, language string) "
+            '{ if assert.True(t, language == "go") { run() } }\n',
+            1,
+        ),
+        (
+            Language.GO,
+            "package demo\nfunc Run(t T, language string) "
+            '{ if !assert.False(t, language == "go") { run() } }\n',
+            1,
+        ),
+        (
+            Language.GO,
+            'package demo\nfunc Run(language string) { expect(language == "go") }\n',
+            1,
+        ),
+        *(
+            (language, code, 1)
+            for language in (Language.JAVASCRIPT, Language.TYPESCRIPT, Language.TSX)
+            for code in (
+                'expect(language === "go");\n',
+                'if (expect(language === "go").toBe(true)) { run(); }\n',
+            )
+        ),
+    ],
+)
+def test_assertion_calls_only_exempt_standalone_statements(
+    language: Language, code: str, expected: int
+) -> None:
+    findings = check(Source("extension", code.encode(), language), Policy())
+    rules = [finding.rule for finding in findings if finding.rule == "architecture.dispatch"]
+    assert len(rules) == expected
+
+
+@pytest.mark.parametrize(
+    ("language", "code"),
+    [
+        (Language.PYTHON, 'check(language == "go")\n'),
+        (Language.GO, 'package demo\nfunc Run(language string) { check(language == "go") }\n'),
+        (Language.JAVASCRIPT, 'foo.assert(language === "go");\n'),
+        (Language.JAVASCRIPT, 'check(language === "go");\n'),
+        (
+            Language.JAVASCRIPT,
+            'expect(() => { if (language === "go") run(); }).not.toThrow();\n',
+        ),
+        (Language.TYPESCRIPT, 'foo.assert(language === "go");\n'),
+        (Language.TSX, 'foo.assert(language === "go");\n'),
+    ],
+)
+def test_non_assertion_helpers_and_callbacks_stay_dispatch(language: Language, code: str) -> None:
+    findings = check(Source("extension", code.encode(), language), Policy())
+    assert [finding.rule for finding in findings if finding.rule == "architecture.dispatch"] == [
+        "architecture.dispatch"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("language", "code"),
+    [
+        (
+            Language.JAVASCRIPT,
+            'assert.throws(() => { if (language === "go") throw new Error(); });\n',
+        ),
+        (
+            Language.TYPESCRIPT,
+            'assert.doesNotThrow(() => { switch (language) { case "go": run(); } });\n',
+        ),
+        (Language.PYTHON, 'assert (go() if language == "go" else java())\n'),
+    ],
+)
+def test_assertion_context_does_not_exempt_control_flow(language: Language, code: str) -> None:
+    findings = check(Source("extension", code.encode(), language), Policy())
+    assert [finding.rule for finding in findings if finding.rule == "architecture.dispatch"] == [
+        "architecture.dispatch"
+    ]
+
+
+def test_test_file_control_flow_is_still_dispatch() -> None:
+    code = 'def test_language() -> None:\n    if language == "go":\n        run()\n'
+    findings = check(Source("tests/test_sample.py", code.encode(), Language.PYTHON), Policy())
+    assert [finding.rule for finding in findings if finding.rule == "architecture.dispatch"] == [
+        "architecture.dispatch"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("language", "code"),
+    [
+        (Language.PYTHON, 'if provider == ("local"):\n    run()\n'),
+        (Language.PYTHON, 'if (provider) == "local":\n    run()\n'),
+        (
+            Language.PYTHON,
+            'def supports(provider: str) -> bool:\n    return provider == ("local")\n',
+        ),
+        (
+            Language.GO,
+            'package demo\nfunc Run(provider string) { if provider == ("local") { run() } }',
+        ),
+        (
+            Language.GO,
+            'package demo\nfunc Run(provider string) { if (provider) == "local" { run() } }',
+        ),
+        (
+            Language.GO,
+            'package demo\nfunc Enabled(provider string) bool { return provider == ("local") }',
+        ),
+        (Language.JAVASCRIPT, 'if (provider === ("local")) { run(); }'),
+        (Language.JAVASCRIPT, 'if ((provider) === "local") { run(); }'),
+        (
+            Language.JAVASCRIPT,
+            'export function enabled(provider) { return provider === ("local"); }',
+        ),
+        (Language.TYPESCRIPT, 'if (provider === ("local")) { run(); }'),
+        (Language.TYPESCRIPT, 'if ((provider) === "local") { run(); }'),
+        (
+            Language.TYPESCRIPT,
+            'export function enabled(provider: string) { return provider === ("local"); }',
+        ),
+        (Language.TSX, 'if (provider === ("local")) { run(); }'),
+        (Language.TSX, 'if ((provider) === "local") { run(); }'),
+        (Language.TSX, 'if ((("local")) === provider) { run(); }'),
+        (
+            Language.TSX,
+            'export function enabled(provider: string): boolean { return provider === ("local"); }',
+        ),
+    ],
+)
+def test_parenthesized_identity_comparisons_are_dispatch(language: Language, code: str) -> None:
+    policy = Policy(
+        checkers=Checkers(architecture_dispatch=DispatchOptions(selectors=("provider",)))
+    )
+    findings = check(Source("extension", code.encode(), language), policy)
+    assert [finding.rule for finding in findings] == ["architecture.dispatch"]
+
+
+@pytest.mark.parametrize(
+    ("language", "code"),
+    [
+        (
+            Language.PYTHON,
+            "def supports(provider: str) -> bool:\n"
+            '    return provider == (\n        # default\n        "local"\n    )\n',
+        ),
+        (
+            Language.PYTHON,
+            "def supports(provider: str) -> bool:\n"
+            '    return (\n        # selected\n        provider\n    ) == "local"\n',
+        ),
+        (
+            Language.GO,
+            "package demo\n"
+            "func Enabled(provider string) bool { return provider == (\n"
+            ' // default\n "local"\n) }\n',
+        ),
+        (
+            Language.GO,
+            "package demo\n"
+            "func Enabled(provider string) bool { return (\n"
+            ' // selected\n provider\n) == "local" }\n',
+        ),
+        (
+            Language.JAVASCRIPT,
+            "export function enabled(provider) { return provider === (\n"
+            ' // default\n "local"\n); }\n',
+        ),
+        (
+            Language.JAVASCRIPT,
+            "export function enabled(provider) { return (\n"
+            ' // selected\n provider\n) === "local"; }\n',
+        ),
+        (
+            Language.TYPESCRIPT,
+            "export function enabled(provider: string) "
+            '{ return provider === (/* default */ "local"); }\n',
+        ),
+        (
+            Language.TYPESCRIPT,
+            "export function enabled(provider: string) "
+            '{ return (/* selected */ provider) === "local"; }\n',
+        ),
+        (
+            Language.TSX,
+            "export function enabled(provider: string): boolean "
+            '{ return provider === (/* default */ "local"); }\n',
+        ),
+        (
+            Language.TSX,
+            "export function enabled(provider: string): boolean "
+            '{ return (/* selected */ provider) === "local"; }\n',
+        ),
+    ],
+)
+def test_parenthesized_operands_with_comments_are_dispatch(language: Language, code: str) -> None:
+    policy = Policy(
+        checkers=Checkers(architecture_dispatch=DispatchOptions(selectors=("provider",)))
+    )
+    findings = check(Source("extension", code.encode(), language), policy)
+    assert [finding.rule for finding in findings] == ["architecture.dispatch"]
+
+
 def test_object_model_exclude_skips_matching_paths() -> None:
     policy = Policy(checkers=Checkers(architecture_object_model=EXTENSIONS_WITHOUT_ENTRY_POINT))
     code = "def run() -> None:\n    pass\n"

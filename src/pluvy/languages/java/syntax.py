@@ -84,13 +84,18 @@ class JavaImports(TreeImports):
 class JavaDesignSyntax(GrammarDesignSyntax):
     """Interpret Java switches, enum constants and string identity comparisons."""
 
-    def dispatch(self, node: Node, source: Source, selectors: tuple[DispatchSelector, ...]) -> bool:
+    def _dispatch_syntax(
+        self, node: Node, source: Source, selectors: tuple[DispatchSelector, ...]
+    ) -> bool:
         if node.type == "method_invocation":
             return self._equals_dispatch(node, source, selectors)
         if node.type == "switch_expression":
             subject = field(node, "condition")
             return subject is not None and self._selector(subject, source, selectors)
-        return super().dispatch(node, source, selectors)
+        return super()._dispatch_syntax(node, source, selectors)
+
+    def _subject_dispatch(self, node: Node) -> bool:
+        return node.type == "switch_expression" or super()._subject_dispatch(node)
 
     def _equals_dispatch(
         self, node: Node, source: Source, selectors: tuple[DispatchSelector, ...]
@@ -100,12 +105,16 @@ class JavaDesignSyntax(GrammarDesignSyntax):
         arguments = field(node, "arguments")
         if name is None or receiver is None or arguments is None:
             return False
-        if spelling(name, source) != "equals" or len(arguments.named_children) != 1:
+        if spelling(name, source) != "equals":
             return False
-        operands = (receiver, arguments.named_children[0])
+        values = tuple(child for child in arguments.named_children if not child.is_extra)
+        if len(values) != 1:
+            return False
+        operands = (receiver, values[0])
         return self._comparison_dispatch(operands, source, selectors)
 
     def _identity(self, node: Node, source: Source) -> bool:
+        node = self._unwrapped_operand(node)
         if node.type == "string_literal":
             return True
         if node.type == "field_access":
