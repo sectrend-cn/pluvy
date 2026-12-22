@@ -74,6 +74,7 @@ def _arguments(arguments: list[str] | None) -> _Arguments:
 def _policy(selection: Selection, path: str) -> Policy:
     if Path(path).is_absolute() or ".." in Path(path).parts:
         raise GateError("Policy must be a path inside --root")
+    path = Path(path).as_posix()
     if selection.mode == "staged":
         policy = read_index(selection.root, path)
         changes = git(selection.root, ("diff", "--cached", "--name-only", "-z", "--", path))

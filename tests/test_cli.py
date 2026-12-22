@@ -108,6 +108,60 @@ def test_empty_audit_and_outside_config_are_errors(repository: Path) -> None:
     assert main(["--root", str(repository), "--all", "--config", "../policy.json"]) == 2
 
 
+@pytest.mark.parametrize("mode", ["--base", "--staged"])
+@pytest.mark.parametrize(
+    "config", [".pluvy/pluvy.json", "./.pluvy/pluvy.json", ".pluvy//pluvy.json"]
+)
+def test_incremental_modes_accept_equivalent_policy_paths(
+    repository: Path,
+    capsys: pytest.CaptureFixture[str],
+    mode: str,
+    config: str,
+) -> None:
+    source = repository / "app.py"
+    source.write_text("def run(value):\n    return value\n")
+    options = ["HEAD"] if mode == "--base" else []
+    if mode == "--staged":
+        assert _git(repository, "add", "app.py") == ""
+    canonical_exit = main(["--root", str(repository), mode, *options, "--format", "json"])
+    canonical = Report.model_validate_json(capsys.readouterr().out)
+    assert canonical.findings
+    exit_code = main(
+        [
+            "--root",
+            str(repository),
+            mode,
+            *options,
+            "--config",
+            config,
+            "--format",
+            "json",
+        ]
+    )
+    equivalent = Report.model_validate_json(capsys.readouterr().out)
+    assert exit_code == canonical_exit
+    assert equivalent == canonical
+
+
+def test_staged_policy_change_rejects_equivalent_policy_path(
+    repository: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (repository / ".pluvy/pluvy.json").write_text('{"include": []}')
+    assert _git(repository, "add", ".pluvy/pluvy.json") == ""
+    assert main(["--root", str(repository), "--staged", "--config", "./.pluvy/pluvy.json"]) == 2
+    assert "Policy changed in index" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("mode", ["--base", "--staged"])
+@pytest.mark.parametrize("outside", ["absolute", "parent"])
+def test_incremental_modes_reject_outside_policy_paths(
+    repository: Path, mode: str, outside: str
+) -> None:
+    config = str(repository / ".pluvy/pluvy.json") if outside == "absolute" else "../policy.json"
+    options = ["HEAD"] if mode == "--base" else []
+    assert main(["--root", str(repository), mode, *options, "--config", config]) == 2
+
+
 def test_symlink_sources_are_rejected(repository: Path) -> None:
     (repository / "link.py").symlink_to(repository / "app.py")
     assert main(["--root", str(repository), "--all"]) == 2
@@ -304,6 +358,56 @@ def test_changed_modes_report_affected_definitions(
     report = Report.model_validate_json(capsys.readouterr().out)
     assert report.scope == "affected_definitions_and_statements"
     assert {f.line for f in report.findings if f.rule == "type.signature"} == expected_lines
+
+
+@pytest.mark.parametrize("mode", ["--base", "--staged"])
+def test_changed_modes_audit_sources_marked_binary_by_attributes(
+    repository: Path,
+    capsys: pytest.CaptureFixture[str],
+    mode: str,
+) -> None:
+    (repository / ".gitattributes").write_text("*.py -diff\n")
+    assert _git(repository, "add", ".gitattributes") == ""
+    assert _git(repository, "commit", "-qm", "binary source attributes") == ""
+    source = repository / "app.py"
+    source.write_text("def run(value):\n    return value\n")
+    options = ["HEAD"] if mode == "--base" else []
+    if mode == "--staged":
+        assert _git(repository, "add", "app.py") == ""
+    assert main(["--root", str(repository), mode, *options, "--format", "json"]) == 1
+    changed = Report.model_validate_json(capsys.readouterr().out)
+    assert main(["--root", str(repository), "--all", "--format", "json"]) == 1
+    full = Report.model_validate_json(capsys.readouterr().out)
+    expected = {
+        (finding.line, finding.rule) for finding in full.findings if finding.path == "app.py"
+    }
+    assert expected
+    assert {
+        (finding.line, finding.rule) for finding in changed.findings if finding.path == "app.py"
+    } == expected
+
+
+@pytest.mark.parametrize("mode", ["--base", "--staged"])
+def test_permission_only_changes_keep_an_empty_scope(
+    repository: Path,
+    capsys: pytest.CaptureFixture[str],
+    mode: str,
+) -> None:
+    source = repository / "app.py"
+    source.write_text("def run(value):\n    return value\n")
+    assert _git(repository, "add", "app.py") == ""
+    assert _git(repository, "commit", "-qm", "violating baseline") == ""
+    assert main(["--root", str(repository), "--all"]) == 1
+    assert "type.signature" in capsys.readouterr().out
+    if mode == "--staged":
+        assert _git(repository, "update-index", "--chmod=+x", "app.py") == ""
+        options = ["--staged"]
+    else:
+        source.chmod(0o755)
+        options = ["--base", "HEAD"]
+    assert main(["--root", str(repository), *options, "--format", "json"]) == 0
+    report = Report.model_validate_json(capsys.readouterr().out)
+    assert report.findings == ()
 
 
 def test_changed_module_statement_expands_multiline_expression(
