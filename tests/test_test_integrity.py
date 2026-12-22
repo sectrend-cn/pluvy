@@ -144,6 +144,44 @@ def test_python_unrecognized_call_keeps_body_signal_conservative() -> None:
     assert _findings(code, Language.PYTHON) == ()
 
 
+def test_python_import_only_body_is_not_vacuous() -> None:
+    imported = "def test_import():\n    import json\n"
+    exported = "def test_exports():\n    from json import loads\n"
+    assert _findings(imported, Language.PYTHON) == ()
+    assert _findings(exported, Language.PYTHON) == ()
+
+
+def test_python_annotated_import_only_body_is_not_vacuous() -> None:
+    code = (
+        "def test_breaking_imports():\n"
+        "    from aegis.tools.indexer import CodeIndexer  # noqa: F401\n"
+    )
+    assert _findings(code, Language.PYTHON) == ()
+
+
+@pytest.mark.parametrize("body", ["pass", "x = 1"])
+def test_python_pass_and_assignment_bodies_remain_vacuous(body: str) -> None:
+    code = f"def test_x():\n    {body}\n"
+    assert _summary(_findings(code, Language.PYTHON)) == [("test.vacuous", 1, "error")]
+
+
+def test_python_import_statements_are_failure_capable_but_not_assertions() -> None:
+    code = (
+        "def test_imports():\n"
+        "    import json\n"
+        "    from json import loads\n"
+        "    from __future__ import annotations\n"
+    )
+    root = _root(PythonLanguage().parser, Language.PYTHON, "tests/test_sample.py", code)
+    (declaration,) = PythonTestSyntax().declarations(root)
+    assert PythonTestSyntax().assertions(declaration.node) == ()
+    assert _control_types(PythonTestSyntax(), root) == (
+        "import_statement",
+        "import_from_statement",
+        "future_import_statement",
+    )
+
+
 def test_javascript_assignment_and_console_body_is_vacuous() -> None:
     code = 'it("empty", () => {\n  const values = [1, 2];\n  console.log(values);\n});\n'
     assert _summary(_findings(code, Language.JAVASCRIPT)) == [("test.vacuous", 1, "error")]

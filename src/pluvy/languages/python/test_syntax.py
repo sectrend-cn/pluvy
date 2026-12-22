@@ -13,7 +13,7 @@ _ASSERTION_PREFIXES = ("assert", "_assert")
 _RAISES_NAMES = frozenset({"assertRaises", "raises"})
 _PRINT_NAME = "print"
 _FIXTURE_NAME = "fixture"
-_CONTROL_STATEMENTS = frozenset(
+_FAILABLE_STATEMENTS = frozenset(
     {
         "with_statement",
         "for_statement",
@@ -22,6 +22,9 @@ _CONTROL_STATEMENTS = frozenset(
         "try_statement",
         "match_statement",
         "raise_statement",
+        "import_statement",
+        "import_from_statement",
+        "future_import_statement",
     }
 )
 
@@ -174,7 +177,8 @@ class PythonTestSyntax:
         )
 
     def control_statements(self, declaration: Node) -> tuple[Node, ...]:
+        """Return body statements that can fail without an explicit assertion."""
         body = field(declaration, "body")
         if body is None:
             return ()
-        return tuple(node for node in walk(body) if node.type in _CONTROL_STATEMENTS)
+        return tuple(node for node in walk(body) if node.type in _FAILABLE_STATEMENTS)
