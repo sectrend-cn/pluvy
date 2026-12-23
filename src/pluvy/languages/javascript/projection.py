@@ -9,7 +9,10 @@ from pluvy.semantics.projection.contracts import FieldKey, Guard, Primitive, Pro
 
 
 class JavaScriptProjection(GrammarProjection):
-    """Keep undefined absence, loose nullish checks and strict literals distinct."""
+    """Keep undefined absence, loose nullish checks and strict literals distinct.
+
+    Hoisted-shadow interpretation is owned by the evidence returned by ``for_file(index)``.
+    """
 
     blocks = frozenset({"statement_block"})
     members = frozenset({"member_expression"})
@@ -21,23 +24,9 @@ class JavaScriptProjection(GrammarProjection):
     unequal = frozenset({"!==", "!="})
     literal_equal = frozenset({"==="})
 
-    def primitive(self, node: Node, index: SemanticIndex) -> Primitive | None:
-        node = self.unwrap(node)
-        if node.type in self.absent and self._hoisted_shadow(node, index):
-            return None
-        return super().primitive(node, index)
-
-    def _hoisted_shadow(self, node: Node, index: SemanticIndex) -> bool:
-        owners: set[int] = set()
-        current: Node | None = node
-        while current is not None:
-            if index.syntax.function(current) or current == index.context.root:
-                owners.add(current.id)
-            current = current.parent
-        return any(
-            symbol.name == index.text(node) and self._variable_owner(symbol.node, index) in owners
-            for symbol in index.symbols()
-        )
+    def for_file(self, index: SemanticIndex) -> "JavaScriptProjectionEvidence":
+        """Return one snapshot's indexed evidence for hoisted variable shadowing."""
+        return JavaScriptProjectionEvidence(index)
 
     def _variable_owner(self, node: Node, index: SemanticIndex) -> int | None:
         parent = node.parent
@@ -96,3 +85,37 @@ class JavaScriptProjection(GrammarProjection):
             and declaration.type == "lexical_declaration"
             and any(child.type == "const" for child in declaration.children)
         )
+
+
+class JavaScriptProjectionEvidence(JavaScriptProjection):
+    """One snapshot's hoisted variable declarations indexed by declared name."""
+
+    def __init__(self, index: SemanticIndex) -> None:
+        hoisted: dict[str, set[int]] = {}
+        for symbol in index.symbols():
+            owner = self._variable_owner(symbol.node, index)
+            if owner is not None:
+                hoisted.setdefault(symbol.name, set()).add(owner)
+        self._hoisted: dict[str, frozenset[int]] = {
+            name: frozenset(owners) for name, owners in hoisted.items()
+        }
+
+    def for_file(self, index: SemanticIndex) -> "JavaScriptProjectionEvidence":
+        """Reuse the evidence already bound to the snapshot being checked."""
+        return self
+
+    def primitive(self, node: Node, index: SemanticIndex) -> Primitive | None:
+        node = self.unwrap(node)
+        if node.type in self.absent and self._hoisted_shadow(node, index):
+            return None
+        return super().primitive(node, index)
+
+    def _hoisted_shadow(self, node: Node, index: SemanticIndex) -> bool:
+        owners: set[int] = set()
+        current: Node | None = node
+        while current is not None:
+            if index.syntax.function(current) or current == index.context.root:
+                owners.add(current.id)
+            current = current.parent
+        shadows = self._hoisted.get(index.text(node))
+        return shadows is not None and not shadows.isdisjoint(owners)
