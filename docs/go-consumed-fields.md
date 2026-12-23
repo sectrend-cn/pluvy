@@ -5,10 +5,18 @@ comparison rather than explicit `value.Field` expressions. To avoid false
 `unused.field` findings while still flagging genuinely unread fields, the Go
 semantic adapter contributes recognized implicit reads to shared
 `contract_reads`, keeping shared usage analysis independent of concrete language
-implementations. `GoConsumedFields` owns recognized consumers and
-visibility/tag/custom-marshaler rules; `GoValueOrigins` retains source ownership
-while following concrete values, package members, aliases and actual generic
-call arguments.
+implementations. `GoConsumedFields` (`languages/go/consumed_fields.py`) owns recognized
+consumers and visibility/tag/custom-marshaler rules; `GoProjectValues`
+(`languages/go/project_values.py`), cached per `AnalysisSession` on
+`GoSemanticSyntax.for_session()` by exact full-project root identity
+(`GoProjectValues.root_identity(index)`), owns the shared project-level
+ownership table (`snapshot_indexes`), per-file import tables reusing
+`SemanticIndex.import_entries()`, package-directory symbol tables with unique
+directory-suffix candidate lookup (`package_member`), and a lazily built
+call-site table bucketed by target function node id (`call_sites`); and
+`GoValueOrigins` (`languages/go/value_origins.py`) retains only recursive
+value-origin and structural-equality scope traversal (aliases, return results
+and generic parameter argument lookup through `GoProjectValues.call_sites`).
 
 Recognized consumers are imported JSON/XML `Marshal`, `MarshalIndent` and
 encoder `Encode`, `reflect.DeepEqual`, Kubernetes

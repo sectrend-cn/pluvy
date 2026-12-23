@@ -5,6 +5,7 @@ from typing import Literal
 from tree_sitter import Node
 
 from pluvy.languages.go.encoding import GoEncodingNames
+from pluvy.languages.go.project_values import GoProjectValues
 from pluvy.languages.go.serialization_fields import GoSerializationFields
 from pluvy.languages.go.value_origins import GoValueOrigins
 from pluvy.parsing.treesitter import field, walk
@@ -18,10 +19,10 @@ type Consumption = Literal["json", "xml", "deep", "equal"]
 class GoConsumedFields:
     """Apply library field contracts only to values reaching proven consumers."""
 
-    def __init__(self, index: SemanticIndex) -> None:
+    def __init__(self, index: SemanticIndex, values: GoProjectValues) -> None:
         self.index = index
         self.names = QualifiedNames(index, GoEncodingNames())
-        self.origins = GoValueOrigins(index)
+        self.origins = GoValueOrigins(index, values)
         self.reads: set[int] = set()
         self.visited: set[tuple[int, Consumption]] = set()
 

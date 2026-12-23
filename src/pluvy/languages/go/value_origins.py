@@ -1,10 +1,9 @@
 """Resolve Go value origins through concrete calls without expanding type constraints."""
 
-import posixpath
-
 from tree_sitter import Node
 
-from pluvy.parsing.treesitter import field, walk
+from pluvy.languages.go.project_values import GoProjectValues
+from pluvy.parsing.treesitter import field
 from pluvy.semantics.index import SemanticIndex
 from pluvy.semantics.model import Scope, Symbol
 
@@ -12,55 +11,15 @@ from pluvy.semantics.model import Scope, Symbol
 class GoValueOrigins:
     """Retain declaration ownership while walking aliases and actual argument bindings."""
 
-    def __init__(self, index: SemanticIndex) -> None:
+    def __init__(self, index: SemanticIndex, values: GoProjectValues) -> None:
         self.index = index
-        self.indexes = tuple(
-            peer
-            for peer in index.snapshot_indexes.values()
-            if peer.context.source.language == index.context.source.language
-        )
-        self.imports = {
-            peer.context.root.id: peer.syntax.imports(peer.context) for peer in self.indexes
-        }
+        self.values = values
 
     def owner(self, node: Node) -> SemanticIndex:
-        root = node
-        while root.parent is not None:
-            root = root.parent
-        return self.index.snapshot_indexes[root.id]
+        return self.values.owner(node)
 
     def resolve(self, node: Node) -> Symbol | None:
-        index = self.owner(node)
-        if node.type == "generic_type":
-            name = field(node, "type")
-            return self.resolve(name) if name is not None else None
-        symbol = index.resolve(node)
-        if symbol is not None:
-            return symbol
-        return self._imported(node)
-
-    def _imported(self, node: Node) -> Symbol | None:
-        index = self.owner(node)
-        receiver, member = index.syntax.member_parts(node)
-        if node.type == "qualified_type":
-            receiver, member = field(node, "package"), field(node, "name")
-        if receiver is None or member is None:
-            return None
-        binding = index.lookup(index.text(receiver), index.locations.get(receiver.id, 0))
-        for entry in self.imports[index.context.root.id]:
-            if binding is not None and binding.node.id == entry.node.id:
-                return self._package_member(entry.module, index.text(member))
-        return None
-
-    def _package_member(self, module: str, name: str) -> Symbol | None:
-        candidates = []
-        for index in self.indexes:
-            directory = posixpath.dirname(index.context.source.path)
-            if directory and (module == directory or module.endswith("/" + directory)):
-                symbol = index.scopes[0].symbols.get(name)
-                if symbol is not None:
-                    candidates.append(symbol)
-        return candidates[0] if len(candidates) == 1 else None
+        return self.values.resolve(node)
 
     def structural_scopes(
         self, node: Node, seen: frozenset[int] = frozenset()
@@ -194,7 +153,7 @@ class GoValueOrigins:
         )
 
     def arguments(self, parameter: Symbol) -> tuple[Node, ...]:
-        index = self.owner(parameter.node)
+        index = self.values.owner(parameter.node)
         function = index.scopes[parameter.scope].node
         parameters = index.syntax.parameters(function)
         positions = [slot for slot, name in enumerate(parameters) if name == parameter.node]
@@ -202,19 +161,12 @@ class GoValueOrigins:
             return ()
         return tuple(
             argument
-            for peer in self.indexes
-            for call in walk(peer.context.root)
-            if (argument := self._argument(call, function, positions[0])) is not None
+            for peer, call, target in self.values.call_sites(function)
+            if target.value == function
+            and (argument := self._argument(peer, call, positions[0])) is not None
         )
 
-    def _argument(self, call: Node, function: Node, position: int) -> Node | None:
-        peer = self.owner(call)
-        callee = peer.syntax.call(call)
-        if call.type == "type_conversion_expression":
-            callee = field(call, "type")
-        target = self.resolve(callee) if callee is not None else None
-        if target is None or target.value != function:
-            return None
+    def _argument(self, peer: SemanticIndex, call: Node, position: int) -> Node | None:
         if call.type == "type_conversion_expression":
             return field(call, "operand") if position == 0 else None
         arguments = peer.syntax.arguments(call)

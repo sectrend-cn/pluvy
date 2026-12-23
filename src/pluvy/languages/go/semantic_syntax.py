@@ -4,6 +4,7 @@ from tree_sitter import Node
 
 from pluvy.analysis.context import TreeContext
 from pluvy.languages.go.consumed_fields import GoConsumedFields
+from pluvy.languages.go.project_values import GoProjectValues
 from pluvy.languages.semantic_nodes import SemanticNodes
 from pluvy.parsing.treesitter import field, spelling, walk
 from pluvy.semantics.index import SemanticIndex
@@ -38,8 +39,20 @@ class GoSemanticSyntax(SemanticNodes):
 
     block_scopes = frozenset({"block"})
 
+    def __init__(self) -> None:
+        self._project: GoProjectValues | None = None
+
+    def for_session(self) -> "GoSemanticSyntax":
+        """Give each analysis session its own project-level Go evidence."""
+        return GoSemanticSyntax()
+
     def consumed_fields(self, index: SemanticIndex) -> frozenset[int]:
-        return GoConsumedFields(index).used_declarations()
+        roots = GoProjectValues.root_identity(index)
+        project = self._project
+        if project is None or project.roots != roots:
+            project = GoProjectValues(index)
+            self._project = project
+        return GoConsumedFields(index, project).used_declarations()
 
     def input_container(self, node: Node, parent: Node) -> bool:
         if parent.type == "expression_list":
