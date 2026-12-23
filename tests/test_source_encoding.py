@@ -119,6 +119,24 @@ def test_changed_audit_reads_declared_unchanged_and_baseline_sources(
     assert Report.model_validate_json(capsys.readouterr().out).findings == ()
 
 
+@pytest.mark.parametrize("output", ["text", "json"])
+@pytest.mark.parametrize(
+    "name",
+    ["invalid-\udcff.py", "clean-\udcff\x1b[2K\rFORGED\nnext.py"],
+)
+def test_unencodable_source_path_fails_closed(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], output: str, name: str
+) -> None:
+    _project(tmp_path, {name: b"value: object = 1\n"})
+
+    status = main(["--root", str(tmp_path), "--all", "--format", output])
+
+    captured = capsys.readouterr()
+    assert status == 2
+    assert captured.out == ""
+    assert captured.err == f"Architecture gate error: Source path is not valid UTF-8: {name!r}\n"
+
+
 def test_undeclared_non_utf8_sources_fail_closed_naming_the_path(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
