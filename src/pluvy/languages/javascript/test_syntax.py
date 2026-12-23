@@ -29,6 +29,17 @@ _CONTROL_STATEMENTS = frozenset(
 )
 
 
+def _unwrapped(node: Node) -> Node:
+    """Strip only transparent parentheses that wrap a single expression."""
+    current = node
+    while current.type == "parenthesized_expression":
+        children = tuple(child for child in current.named_children if not child.is_extra)
+        if len(children) != 1:
+            break
+        current = children[0]
+    return current
+
+
 def _arguments(call: Node) -> tuple[Node, ...]:
     arguments = field(call, "arguments")
     if arguments is None:
@@ -78,7 +89,9 @@ def _chain_has_not(function: Node) -> bool:
 
 def _pair_mirrored(call: Node) -> bool:
     arguments = _arguments(call)
-    return len(arguments) == 2 and node_text(arguments[0]) == node_text(arguments[1])
+    return len(arguments) == 2 and node_text(_unwrapped(arguments[0])) == node_text(
+        _unwrapped(arguments[1])
+    )
 
 
 def _negated(function: Node, name: str) -> bool:
@@ -91,7 +104,7 @@ def _assertion_mirrored(call: Node, function: Node, name: str) -> bool:
         return False
     arguments = _arguments(call)
     if len(arguments) == 1:
-        return arguments[0].type == "true"
+        return _unwrapped(arguments[0]).type == "true"
     return (
         function.type == "member_expression"
         and name in _EQUALITY_ASSERT_MEMBERS
@@ -112,7 +125,7 @@ def _equality_mirrored(call: Node, function: Node) -> bool:
         and node_text(callee) == "expect"
         and len(expected) == 1
         and len(actual) == 1
-        and node_text(expected[0]) == node_text(actual[0])
+        and node_text(_unwrapped(expected[0])) == node_text(_unwrapped(actual[0]))
     )
 
 

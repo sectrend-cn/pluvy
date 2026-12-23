@@ -36,6 +36,17 @@ def _arguments(call: Node) -> tuple[Node, ...]:
     return tuple(child for child in arguments.named_children if child.type != "comment")
 
 
+def _unwrapped(node: Node) -> Node:
+    """Strip only transparent parentheses that wrap a single expression."""
+    current = node
+    while current.type == "parenthesized_expression":
+        children = tuple(child for child in current.named_children if not child.is_extra)
+        if len(children) != 1:
+            break
+        current = children[0]
+    return current
+
+
 def _callee_name(call: Node) -> str:
     callee = field(call, "function")
     if callee is None:
@@ -53,7 +64,7 @@ def _comparison_mirrored(comparison: Node) -> bool:
         len(operators) == 1
         and operators[0].type in _EQUALITY_OPERATORS
         and len(operands) == 2
-        and node_text(operands[0]) == node_text(operands[1])
+        and node_text(_unwrapped(operands[0])) == node_text(_unwrapped(operands[1]))
     )
 
 
@@ -68,11 +79,11 @@ def _call_mirrored(call: Node) -> bool:
     name = _callee_name(call)
     arguments = _arguments(call)
     if name == "assertTrue" and len(arguments) == 1:
-        return arguments[0].type == "true"
+        return _unwrapped(arguments[0]).type == "true"
     return (
         name in _EQUALITY_CALLS
         and len(arguments) == 2
-        and node_text(arguments[0]) == node_text(arguments[1])
+        and node_text(_unwrapped(arguments[0])) == node_text(_unwrapped(arguments[1]))
     )
 
 
@@ -80,7 +91,7 @@ def _assert_statement_mirrored(statement: Node) -> bool:
     expressions = statement.named_children
     if not expressions:
         return False
-    expression = expressions[0]
+    expression = _unwrapped(expressions[0])
     if expression.type == "true":
         return True
     return expression.type == "comparison_operator" and _comparison_mirrored(expression)

@@ -76,12 +76,25 @@ def _outer_operator(tokens: tuple[Node, ...]) -> Node | None:
     return None
 
 
+def _parenthesized_expression(node: Node) -> bool:
+    """Report a parenthesized token tree without a top-level comma."""
+    if node.type != "token_tree":
+        return False
+    children = node.children
+    if not children or children[0].type != "(" or children[-1].type != ")":
+        return False
+    inner = [child for child in children[1:-1] if child.type not in _COMMENTS]
+    if inner and inner[-1].type == ",":
+        return False
+    return len(_token_groups(node)) == 1
+
+
 def _unwrapped(group: tuple[Node, ...]) -> tuple[Node, ...]:
-    """Reduce a parenthesized operand to the tokens it carries."""
+    """Reduce a single parenthesized expression operand to the tokens it carries."""
     tokens = group
-    while len(tokens) == 1 and tokens[0].type == "token_tree":
+    while len(tokens) == 1 and _parenthesized_expression(tokens[0]):
         groups = _token_groups(tokens[0])
-        if not groups or not groups[0]:
+        if len(groups) != 1 or not groups[0]:
             return tokens
         tokens = groups[0]
     return tokens
@@ -96,7 +109,7 @@ def _equality_mirrored(node: Node, group: tuple[Node, ...]) -> bool:
     index = next(position for position, token in enumerate(tokens) if token.id == operator.id)
     if index == 0 or index + 1 == len(tokens):
         return False
-    return _bytes(node, tokens[:index]) == _bytes(node, tokens[index + 1 :])
+    return _bytes(node, _unwrapped(tokens[:index])) == _bytes(node, _unwrapped(tokens[index + 1 :]))
 
 
 def _mirrored(node: Node) -> bool:
@@ -104,9 +117,11 @@ def _mirrored(node: Node) -> bool:
     if not groups:
         return False
     if name in _TRUTH:
-        return _bytes(node, groups[0]) == b"true" or _equality_mirrored(node, groups[0])
+        return _bytes(node, _unwrapped(groups[0])) == b"true" or _equality_mirrored(node, groups[0])
     if name in _TAUTOLOGY_EQUALITY:
-        return len(groups) >= 2 and _bytes(node, groups[0]) == _bytes(node, groups[1])
+        return len(groups) >= 2 and _bytes(node, _unwrapped(groups[0])) == _bytes(
+            node, _unwrapped(groups[1])
+        )
     return False
 
 

@@ -13,7 +13,9 @@ typing generics are reported, including `list`, `dict`, `set`, `tuple`,
 `frozenset`, `List`, `Dict`, `Set`, `Tuple`, `Mapping`, `MutableMapping`,
 `Sequence`, `Iterable`, `Iterator` and `Callable` without parameters. `Callable`
 with an ellipsis parameter list is reported as well. `Literal[...]` contents are
-not flagged, and `Annotated[T, ...]` checks only its payload type `T`. A forward
+not flagged, and `Annotated[T, ...]` checks only its payload type `T`.
+Standard-library `ast` node class names (`ast.List`, `from ast import List`
+and their aliases) are not reported as bare generics. A forward
 annotation given as a string is reported when it does not parse as a single valid
 annotation expression. A `typing.Any` reference also reports `type.broad`, so one
 annotation can produce a finding from each checker.

@@ -88,8 +88,17 @@ def _disk_paths(root: Path, policy: Policy, analyzers: AnalyzerRegistry) -> tupl
         for filename in filenames:
             path = (Path(directory) / filename).relative_to(root).as_posix()
             if selected(path, policy, analyzers):
-                result.append(path)
+                result.append(_utf8_source_path(path))
     return tuple(sorted(result))
+
+
+def _utf8_source_path(path: str) -> str:
+    """Return a selected disk path only when it can be reported as UTF-8."""
+    try:
+        path.encode("utf-8")
+    except UnicodeEncodeError as error:
+        raise GateError(f"Source path is not valid UTF-8: {path!r}") from error
+    return path
 
 
 def _walk_error(error: OSError) -> None:
@@ -342,6 +351,7 @@ def _changed_sources(selection: Selection, inputs: tuple[Source, ...]) -> tuple[
                 "--no-textconv",
                 "--no-renames",
                 "--text",
+                "--no-color",
                 "--unified=0",
                 "--",
                 f":(literal){source.path}",
