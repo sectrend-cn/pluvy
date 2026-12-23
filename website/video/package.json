@@ -4,7 +4,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "render": "node record.mjs"
+    "render": "node record.mjs",
+    "render:zh": "node zh/record.mjs"
   },
   "devDependencies": {
     "playwright-core": "1.65.2"
