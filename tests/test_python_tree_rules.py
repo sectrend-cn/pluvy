@@ -105,9 +105,177 @@ def test_parenthesized_annotation_reports_inner_expression_location() -> None:
     assert annotations[0].column == 9
 
 
+@pytest.mark.parametrize(
+    "code",
+    [
+        (
+            "import ast\n"
+            "from ast import Dict as D, Set as S\n"
+            'def f(values: ast.List | ast.Tuple, d: D, s: S, fw: "ast.List") -> None:\n'
+            "    print(values.elts)\n"
+        ),
+        "from ast import List\nvalue: List\n",
+    ],
+)
+def test_ast_node_class_annotations_are_not_bare_generics(code: str) -> None:
+    assert not any(finding.rule == "type.annotation" for finding in _findings(code))
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "from typing import List\nvalue: List\n",
+        "value: List\n",
+        "import typing\nvalue: typing.List\n",
+        "import other as ast\nvalue: ast.List\n",
+    ],
+)
+def test_bare_generic_names_outside_ast_remain_reported(code: str) -> None:
+    annotations = tuple(finding for finding in _findings(code) if finding.rule == "type.annotation")
+    assert [finding.message for finding in annotations] == [
+        "Supply concrete element types for List"
+    ]
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        (
+            "from typing import Annotated\n"
+            "value: Annotated[\n"
+            "    # the payload\n"
+            '    object, "metadata"\n'
+            "] = None\n"
+        ),
+        'from typing import Annotated\nvalue: Annotated[object, "metadata"] = None\n',
+    ],
+)
+def test_annotated_payload_checks_ignore_comments(code: str) -> None:
+    annotations = tuple(finding for finding in _findings(code) if finding.rule == "type.annotation")
+    assert len(annotations) == 1
+    assert annotations[0].message == "Preserve a concrete contract instead of object"
+    assert (annotations[0].line, annotations[0].column) == (2, 8)
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "value: dict[\n    # ignored\n    str, object\n]\n",
+        "value: dict[str, \\\n    object]\n",
+    ],
+)
+def test_generic_argument_checks_ignore_non_expression_nodes(code: str) -> None:
+    annotations = tuple(finding for finding in _findings(code) if finding.rule == "type.annotation")
+    assert [finding.message for finding in annotations] == [
+        "Preserve a concrete contract instead of object"
+    ]
+
+
+@pytest.mark.parametrize(
+    "annotation",
+    [
+        "Callable[[tuple[int, ...]], int]",
+        "Callable[[int], tuple[str, ...]]",
+        '"Callable[[tuple[int, ...]], int]"',
+    ],
+)
+def test_callable_variadic_tuple_types_are_not_ellipsis_parameters(annotation: str) -> None:
+    assert not any(
+        finding.rule == "type.annotation" for finding in _findings(f"value: {annotation}\n")
+    )
+
+
+@pytest.mark.parametrize(
+    "annotation",
+    [
+        "Callable[..., int]",
+        '"Callable[..., int]"',
+        "Callable[..., tuple[int, ...]]",
+        "Callable[\n    # parameters\n    ..., int\n]",
+        "Callable[[Callable[..., int]], int]",
+    ],
+)
+def test_callable_ellipsis_parameter_is_reported_once(annotation: str) -> None:
+    annotations = tuple(
+        finding
+        for finding in _findings(f"value: {annotation}\n")
+        if finding.rule == "type.annotation"
+    )
+    assert len(annotations) == 1
+    assert annotations[0].message == "Preserve Callable parameter types instead of ellipsis"
+
+
+@pytest.mark.parametrize(
+    ("annotation", "message"),
+    [
+        ("Data.Box[object].Item", "Preserve a concrete contract instead of object"),
+        ('"Data.Box[dict].Item"', "Supply concrete element types for dict"),
+        ("Any.foo", "Preserve a concrete contract instead of Any"),
+        ("typing.Any.foo", "Preserve a concrete contract instead of Any"),
+        ("list.foo", "Supply concrete element types for list"),
+        ("object.foo", "Preserve a concrete contract instead of object"),
+    ],
+)
+def test_attribute_annotations_check_receivers(annotation: str, message: str) -> None:
+    annotations = tuple(
+        finding
+        for finding in _findings(f"value: {annotation}\n")
+        if finding.rule == "type.annotation"
+    )
+    assert [finding.message for finding in annotations] == [message]
+
+
+@pytest.mark.parametrize(
+    "annotation",
+    [
+        "Callable[(  # parameters\n    ...\n), int]",
+        '"""Callable[(  # parameters\n    ...\n), int]"""',
+    ],
+)
+def test_callable_parenthesized_ellipsis_with_comments_is_reported(annotation: str) -> None:
+    annotations = tuple(
+        finding
+        for finding in _findings(f"value: {annotation}\n")
+        if finding.rule == "type.annotation"
+    )
+    assert [finding.message for finding in annotations] == [
+        "Preserve Callable parameter types instead of ellipsis"
+    ]
+
+
 def test_forward_comments_and_interpolated_annotations_preserve_checks() -> None:
     code = 'first: "# comment\\nobject"\nsecond: f"{object}"\n'
     assert {finding.line for finding in _findings(code) if finding.rule == "type.annotation"} == {
         1,
         2,
     }
+
+
+@pytest.mark.parametrize(
+    ("single_line", "continued"),
+    [
+        (
+            'value: Annotated[object, "meta"] = None\n',
+            'value: Annotated\\\n    [object, "meta"] = None\n',
+        ),
+        (
+            "value: list[object] = []\n",
+            "value: list\\\n    [object] = []\n",
+        ),
+    ],
+)
+def test_continued_generic_annotations_match_single_line(single_line: str, continued: str) -> None:
+    expected = tuple(
+        (finding.rule, finding.message, finding.line, finding.column)
+        for finding in _findings(single_line)
+        if finding.rule == "type.annotation"
+    )
+    assert (
+        tuple(
+            (finding.rule, finding.message, finding.line, finding.column)
+            for finding in _findings(continued)
+            if finding.rule == "type.annotation"
+        )
+        == expected
+        == (("type.annotation", "Preserve a concrete contract instead of object", 1, 8),)
+    )

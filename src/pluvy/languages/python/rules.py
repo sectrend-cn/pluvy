@@ -22,6 +22,7 @@ from pluvy.semantics.encoding import EncodingRule
 from pluvy.semantics.encoding_options import BROAD_TYPE
 from pluvy.source import Source
 
+_NON_EXPRESSION = frozenset({"comment", "line_continuation"})
 _BROAD = frozenset({"Any", "object", "JsonValue", "BaseModel"})
 _BARE = frozenset(
     {
@@ -114,15 +115,33 @@ def _forward_issues(annotation: str, aliases: dict[str, str]) -> tuple[str, ...]
     return _annotation_issues(expression, aliases)
 
 
+def _generic_arguments(arguments: list[Node]) -> list[Node]:
+    return [argument for argument in arguments if argument.type not in _NON_EXPRESSION]
+
+
 def _generic_parts(expression: Node) -> tuple[Node | None, list[Node]]:
     if expression.type == "generic_type":
-        base, parameters = expression.named_children
-        return base, parameters.named_children
-    return field(expression, "value"), expression.children_by_field_name("subscript")
+        base, parameters = _generic_arguments(expression.named_children)
+        return base, _generic_arguments(parameters.named_children)
+    return field(expression, "value"), _generic_arguments(
+        expression.children_by_field_name("subscript")
+    )
 
 
 def _has_ellipsis(arguments: list[Node]) -> bool:
-    return any(node.type == "ellipsis" for argument in arguments for node in walk(argument))
+    if not arguments:
+        return False
+    node = arguments[0]
+    while node.type in {"type", "parenthesized_expression"}:
+        children = _generic_arguments(node.named_children)
+        if len(children) != 1:
+            return False
+        node = children[0]
+    return node.type == "ellipsis"
+
+
+def _is_ast_reference(qualified: str) -> bool:
+    return qualified.startswith("ast.")
 
 
 def _generic_issues(expression: Node, aliases: dict[str, str]) -> tuple[str, ...]:
@@ -157,10 +176,13 @@ def _annotation_issues(expression: Node, aliases: dict[str, str]) -> tuple[str, 
         return _string_issues(expression, aliases)
     if expression.type in {"generic_type", "subscript"}:
         return _generic_issues(expression, aliases)
-    name = _name(expression, aliases).rsplit(".", 1)[-1]
+    qualified = _name(expression, aliases)
+    name = qualified.rsplit(".", 1)[-1]
     if name in _BROAD:
         return (f"Preserve a concrete contract instead of {name}",)
     if name in _BARE:
+        if _is_ast_reference(qualified):
+            return ()
         return (f"Supply concrete element types for {name}",)
     return tuple(
         issue for child in expression.named_children for issue in _annotation_issues(child, aliases)
