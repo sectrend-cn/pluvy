@@ -5,7 +5,9 @@ from tree_sitter import Node
 from pluvy.analysis.context import TreeContext
 from pluvy.parsing.treesitter import spelling, walk
 from pluvy.semantics.declarations import ScopeDeclarations
-from pluvy.semantics.model import Scope, SemanticSyntax, Symbol, SymbolKind
+from pluvy.semantics.model import ImportedName, Scope, SemanticSyntax, Symbol, SymbolKind
+from pluvy.semantics.packages import PackageSymbols
+from pluvy.semantics.resolution import ResolutionCache, SymbolResolution, ValueEvidence
 
 
 class SemanticIndex:
@@ -21,13 +23,19 @@ class SemanticIndex:
         self.classes: dict[str, int] = {}
         self.functions: dict[int, Symbol] = {}
         self.imported_classes: dict[str, Scope] = {}
-        self.peer_symbols: dict[str, Symbol] = {}
+        self._packages: PackageSymbols | None = None
         self.unresolved_reads: set[str] = set()
         self.attached_members: dict[int, Symbol] = {}
         self._roots: dict[int, Node] = {}
         self._annotated: dict[int, bool] = {}
-        self._resolution_cache: dict[int, Symbol | None] | None = None
+        self._import_entries: tuple[ImportedName, ...] = ()
+        self._symbols_cache: tuple[Symbol, ...] | None = None
+        self._cache = ResolutionCache()
+        self._resolver = SymbolResolution(self, self._cache)
+        self._evidence = ValueEvidence(self, self._resolver)
+        self._resolver.attach(self._evidence)
         ScopeDeclarations(self).declare(context.root, 0)
+        self._import_entries = syntax.imports(context)
         self._imports()
         self._receivers()
         self._inheritance()
@@ -39,12 +47,33 @@ class SemanticIndex:
         """Read a node's spelling from the snapshot that owns its syntax tree."""
         return spelling(node, self.owner_index(node).context.source)
 
+    def import_entries(self) -> tuple[ImportedName, ...]:
+        """Return the import entries cached once for this snapshot."""
+        return self._import_entries
+
+    def attach_packages(self, packages: PackageSymbols) -> None:
+        """Attach the project package-peer table shared by selected snapshots."""
+        self._packages = packages
+
+    def package_symbol(self, name: str) -> Symbol | None:
+        """Return the package peer symbol visible from this snapshot."""
+        packages = self._packages
+        return packages.symbol(self, name) if packages is not None else None
+
+    def package_class_scope(self, name: str) -> Scope | None:
+        """Return the package peer class scope visible from this snapshot."""
+        packages = self._packages
+        return packages.class_scope(self, name) if packages is not None else None
+
     def owner_index(self, node: Node) -> "SemanticIndex":
         """Locate the snapshot index that owns the node's syntax tree."""
         return self.snapshot_indexes.get(self._root(node).id, self)
 
     def symbols(self) -> tuple[Symbol, ...]:
         """Collect each declaration and attached method this snapshot owns once."""
+        cached = self._symbols_cache
+        if cached is not None:
+            return cached
         declarations: dict[int, Symbol] = {}
         for scope in self.scopes:
             for symbol in (*scope.symbols.values(), *scope.static_symbols.values()):
@@ -53,7 +82,9 @@ class SemanticIndex:
         for method in self.attached_members.values():
             if self.owns(method):
                 declarations[method.node.id] = method
-        return tuple(declarations.values())
+        result = tuple(declarations.values())
+        self._symbols_cache = result
+        return result
 
     def owns(self, symbol: Symbol) -> bool:
         """Report whether this index's snapshot owns the symbol's declaration."""
@@ -68,44 +99,11 @@ class SemanticIndex:
             if symbol is not None and not (value and not symbol.binds_value):
                 return symbol
             current = frame.parent
-        return self.peer_symbols.get(name)
+        return self.package_symbol(name)
 
     def resolve(self, node: Node) -> Symbol | None:
         """Resolve a node in its owning index, reusing results within one top-level query."""
-        owner = self.owner_index(node)
-        if owner is not self:
-            return owner.resolve(node)
-        cache = self._resolution_cache
-        top_level = cache is None
-        if cache is None:
-            cache = {}
-            self._resolution_cache = cache
-        try:
-            if node.id in cache:
-                return cache[node.id]
-            if self.syntax.reference(node):
-                symbol = self._resolved_reference(node)
-            elif self.syntax.member_expression(node):
-                symbol = self._member(node, cache)
-            else:
-                child = self.syntax.wrapped_value(node)
-                symbol = self.resolve(child) if child is not None else None
-            cache[node.id] = symbol
-            return symbol
-        finally:
-            if top_level:
-                self._resolution_cache = None
-
-    def _resolved_reference(self, node: Node) -> Symbol | None:
-        """Follow local declarations and import aliases inside one snapshot."""
-        symbol = self.lookup(
-            self.text(node), self.locations.get(node.id, 0), not self.in_annotation(node)
-        )
-        seen: set[int] = set()
-        while symbol is not None and symbol.target is not None and symbol.node.id not in seen:
-            seen.add(symbol.node.id)
-            symbol = symbol.target
-        return symbol
+        return self._resolver.resolve(node)
 
     def bind(self, name: Node, kind: SymbolKind, scope: int, static: bool = False) -> Symbol:
         """Declare a name in a scope, keeping static members apart where the language does."""
@@ -115,10 +113,11 @@ class SemanticIndex:
         declarations = frame.static_symbols if separate else frame.symbols
         declarations[symbol.name] = symbol
         self.declarations.add(name.id)
+        self._symbols_cache = None
         return symbol
 
     def _imports(self) -> None:
-        for entry in self.syntax.imports(self.context):
+        for entry in self.import_entries():
             scope = self.locations.get(entry.node.id, 0)
             existing = self.scopes[scope].symbols.get(entry.name)
             if existing is not None and existing.node.start_byte > entry.node.start_byte:
@@ -132,6 +131,7 @@ class SemanticIndex:
             self.scopes[scope].symbols[symbol.name] = symbol
 
     def _receivers(self) -> None:
+        self._symbols_cache = None
         self.attached_members.clear()
         for scope_id, scope in enumerate(self.scopes):
             self._implicit_receiver(scope_id, scope)
@@ -149,8 +149,8 @@ class SemanticIndex:
         """Evaluate a symbol's annotation in the snapshot that declares it."""
         owner = self.owner_index(symbol.node)
         evidence = symbol.type_evidence()
-        symbol.type_name = symbol.type_name or owner._declared_type(evidence)
-        symbol.class_scope = symbol.class_scope or owner._annotation_scope(evidence)
+        symbol.type_name = symbol.type_name or owner._evidence.declared_type(evidence)
+        symbol.class_scope = symbol.class_scope or owner._evidence.annotation_scope(evidence)
 
     def _implicit_receiver(self, scope_id: int, scope: Scope) -> None:
         parent = self.scopes[scope.parent] if scope.parent is not None else None
@@ -173,32 +173,11 @@ class SemanticIndex:
 
     def _attached_method(self, scope: Scope, annotation: Node | None) -> None:
         """Attach the declared method to the type its receiver names."""
-        owner = self.class_scope(self._declared_type(annotation))
+        owner = self.class_scope(self._evidence.declared_type(annotation))
         method = self.functions.get(scope.node.id)
         if owner is not None and method is not None:
             owner.symbols[method.name] = method
             self.attached_members[method.node.id] = method
-
-    def _annotation_scope(self, node: Node | None) -> Scope | None:
-        if node is not None and (owner := self.owner_index(node)) is not self:
-            return owner._annotation_scope(node)
-        if node is None:
-            return None
-        node = self.syntax.element_type(node) or node
-        for child in walk(node):
-            symbol = self.resolve(child)
-            if symbol is not None and symbol.kind == "class":
-                return symbol.class_scope
-        return self.class_scope(self._declared_type(node))
-
-    def _declared_type(self, node: Node | None) -> str:
-        if node is not None and (owner := self.owner_index(node)) is not self:
-            return owner._declared_type(node)
-        if node is None:
-            return ""
-        return next(
-            (self.text(n) for n in walk(node) if self.class_scope(self.text(n)) is not None), ""
-        )
 
     def _assignments(self) -> None:
         for node in walk(self.context.root):
@@ -223,8 +202,12 @@ class SemanticIndex:
                 symbol.value = value
                 symbol.annotation = annotation or symbol.annotation
             evidence = symbol.type_evidence()
-            symbol.type_name = self._declared_type(evidence) or self._value_type(value)
-            symbol.class_scope = self._annotation_scope(evidence) or self.value_scope(value)
+            symbol.type_name = self._evidence.declared_type(evidence) or self._evidence.value_type(
+                value
+            )
+            symbol.class_scope = self._evidence.annotation_scope(evidence) or self.value_scope(
+                value
+            )
             self._kept_element_conflict(symbol, value)
 
     def _element_write(self, symbol: Symbol, value: Node | None) -> None:
@@ -234,7 +217,7 @@ class SemanticIndex:
             return
         if not self.syntax.element_inferred(self.syntax.single_value(record)):
             return
-        written = self._value_type(value)
+        written = self._evidence.value_type(value)
         if written and written == symbol.type_name:
             return
         symbol.type_name = ""
@@ -324,143 +307,30 @@ class SemanticIndex:
             return local.kind == "import" and local.node != target
         return self.syntax.declares_local(target)
 
-    def _value_type(self, value: Node | None) -> str:
-        if value is not None and (owner := self.owner_index(value)) is not self:
-            return owner._value_type(value)
-        if value is None:
-            return ""
-        value = self.syntax.single_value(value)
-        node = self._spelled_value_type(value)
-        if node is not None:
-            return self._declared_type(self.syntax.element_type(node) or node)
-        callee = self.syntax.constructor(value)
-        if callee is not None:
-            return self._declared_type(callee)
-        symbol = self.resolve(value)
-        return symbol.type_name if symbol is not None else ""
-
-    def _spelled_value_type(self, value: Node) -> Node | None:
-        """Accept a spelled value type only where no declared binding stands behind it."""
-        node = self.syntax.value_type_node(value)
-        if node is None or self._shadowed_call(value) or self._shadowed_name(node):
-            return None
-        return node
-
-    def _shadowed_name(self, node: Node) -> bool:
-        """Report whether a declared non-class binding owns a spelled type name."""
-        symbol = self.resolve(node)
-        return symbol is not None and symbol.kind != "class"
-
-    def _shadowed_call(self, value: Node) -> bool:
-        """Report whether a real call target already owns this value's type."""
-        current: Node | None = value
-        while current is not None:
-            callee = self.syntax.constructor(current) if self.syntax.is_call(current) else None
-            if callee is not None:
-                return self._declared_call_target(callee)
-            current = self.syntax.wrapped_value(current)
-        return False
-
-    def _declared_call_target(self, callee: Node) -> bool:
-        """Outrank spelling whenever the call target resolves to a declared symbol."""
-        return self.resolve(callee) is not None or self._call_scope(callee) is not None
-
-    def _member(self, node: Node, cache: dict[int, Symbol | None]) -> Symbol | None:
-        """Resolve consecutive receivers inside out, retaining each prefix for value_scope."""
-        pending: list[tuple[Node, Node, Node]] = []
-        current = node
-        while current.id not in cache:
-            receiver, name = self.syntax.member_parts(current)
-            if receiver is None or name is None:
-                cache[current.id] = None
-                break
-            if self.syntax.base_receiver(receiver):
-                cache[current.id] = self._base_member(receiver, self.text(name))
-                break
-            pending.append((current, receiver, name))
-            if self.syntax.reference(receiver) or not self.syntax.member_expression(receiver):
-                break
-            current = receiver
-        for current, receiver_node, member_name in reversed(pending):
-            cache[current.id] = self._receiver_member(receiver_node, member_name)
-        return cache[node.id]
-
-    def _receiver_member(self, receiver: Node, name: Node) -> Symbol | None:
-        owner = self.resolve(receiver)
-        scope = owner.class_scope if owner is not None else None
-        if scope is None:
-            scope = self.value_scope(receiver)
-        static = owner is not None and (
-            owner.kind == "class" or self.syntax.static_member(owner.node)
-        )
-        return self.member(scope, self.text(name), static) if scope is not None else None
-
-    def _base_member(self, receiver: Node, name: str) -> Symbol | None:
-        callee = self.syntax.constructor(receiver)
-        if callee is not None and self.resolve(callee) is not None:
-            return None
-        current: int | None = self.locations.get(receiver.id, 0)
-        static = False
-        while current is not None:
-            scope = self.scopes[current]
-            if self.syntax.function(scope.node):
-                static = self.syntax.static_member(scope.node)
-            if scope.owner:
-                return next(
-                    (member for base in scope.bases if (member := self.member(base, name, static))),
-                    None,
-                )
-            current = scope.parent
-        return None
-
     def member(self, scope: Scope, name: str, static: bool = False) -> Symbol | None:
-        pending = [scope]
-        seen: set[int] = set()
-        while pending:
-            current = pending.pop()
-            if current.node.id in seen:
-                continue
-            seen.add(current.node.id)
-            symbol = current.static_symbols.get(name) if static else current.symbols.get(name)
-            if symbol is not None:
-                return symbol
-            pending.extend(current.bases)
-        return self.member(scope, name) if static else None
+        """Find a member through one scope and its resolved bases."""
+        return self._resolver.member(scope, name, static)
 
     def class_scope(self, name: str) -> Scope | None:
-        local = self.classes.get(name)
-        return self.scopes[local] if local is not None else self.imported_classes.get(name)
+        """Resolve a class name by local, package peer, then explicit import precedence."""
+        return self._resolver.class_scope(name)
 
     def value_scope(self, value: Node | None) -> Scope | None:
-        if value is not None and (owner := self.owner_index(value)) is not self:
-            return owner.value_scope(value)
-        if value is None:
-            return None
-        value = self.syntax.single_value(value)
-        node = self._spelled_value_type(value)
-        if node is not None:
-            return self._annotation_scope(node)
-        callee = self.syntax.constructor(value)
-        if callee is not None:
-            return self._call_scope(callee)
-        symbol = self.resolve(value)
-        return symbol.class_scope if symbol is not None else None
+        """Resolve the class scope carried by a value or its declared type."""
+        return self._evidence.value_scope(value)
 
-    def _call_scope(self, callee: Node) -> Scope | None:
-        symbol = self.resolve(callee)
-        if symbol is not None:
-            return symbol.class_scope
-        receiver, name = self.syntax.member_parts(callee)
-        if (
-            receiver is not None
-            and name is not None
-            and self.syntax.collection_values(self.text(name))
-        ):
-            return self.value_scope(receiver)
-        return None
+    def freeze_resolution(self) -> None:
+        """Reuse memoized resolutions across rule-stage reads until a refresh resets them."""
+        self._cache.freeze()
+
+    def clear_resolution(self) -> None:
+        """Discard preparation-probe resolutions while preserving frozen rule-stage resolution."""
+        self._cache.clear()
 
     def refresh(self) -> None:
         """Resolve references after peer declarations and imported types are connected."""
+        self._cache.reset()
+        self._symbols_cache = None
         self._receivers()
         self._inheritance()
         self._assignments()

@@ -22,7 +22,7 @@ class QualifiedNames:
     def __init__(self, index: SemanticIndex, syntax: NameSyntax) -> None:
         self.index = index
         self.syntax = syntax
-        self.imports = {entry.node.id: entry for entry in index.syntax.imports(index.context)}
+        self.imports = {entry.node.id: entry for entry in index.import_entries()}
 
     def qualified(self, node: Node, seen: frozenset[int] = frozenset()) -> str:
         owner = self.index.owner_index(node)

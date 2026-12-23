@@ -14,14 +14,45 @@ class OverrideUsage:
         self.parameters: dict[int, dict[ParameterSlot, Symbol]] = {}
         self.links: dict[int, set[int]] = {}
         self.members: dict[int, Symbol] = {}
+        self.node_owners: dict[int, SemanticIndex] = {}
+        for index in indexes:
+            for node_id in index.locations:
+                self.node_owners.setdefault(node_id, index)
         self.owners = tuple(
             (index, scope) for index in indexes for scope in index.scopes if scope.owner
         )
+        self.base_owners = self._group_owners_by_base()
         self.dispatch: dict[tuple[int, str], frozenset[int]] = {}
         for index in indexes:
             for scope in index.scopes:
                 self.parameters[scope.node.id] = self._parameters(index, scope)
                 self.members.update((symbol.node.id, symbol) for symbol in self._members(scope))
+
+    def _group_owners_by_base(self) -> dict[int, tuple[tuple[SemanticIndex, Scope], ...]]:
+        """Index owners by each transitive base scope identity in original owner order.
+
+        Keys use ``id(scope)`` because inheritance membership compares ``Scope``
+        objects with identity; ancestor traversal still deduplicates visited
+        scopes by ``node.id`` as before.
+        """
+        grouped: dict[int, list[tuple[SemanticIndex, Scope]]] = {}
+        for owner in self.owners:
+            for ancestor in self._ancestors(owner[1]):
+                grouped.setdefault(id(ancestor), []).append(owner)
+        return {identity: tuple(entries) for identity, entries in grouped.items()}
+
+    def _ancestors(self, scope: Scope) -> tuple[Scope, ...]:
+        result: list[Scope] = []
+        pending = [scope]
+        seen: set[int] = set()
+        while pending:
+            current = pending.pop()
+            if current.node.id in seen:
+                continue
+            seen.add(current.node.id)
+            result.append(current)
+            pending.extend(current.bases)
+        return tuple(result)
 
     def used_declarations(self) -> frozenset[int]:
         """Propagate real reads across resolved overrides without fabricating source reads."""
@@ -60,14 +91,13 @@ class OverrideUsage:
         return result
 
     def _dispatch_scope(self, node: Node) -> Scope | None:
-        for index in self.indexes:
-            if node.id not in index.locations:
-                continue
-            receiver, _ = index.syntax.member_parts(node)
-            if receiver is None or index.syntax.base_receiver(receiver):
-                return None
-            return self._dynamic_scope(index, receiver)
-        return None
+        index = self.node_owners.get(node.id)
+        if index is None:
+            return None
+        receiver, _ = index.syntax.member_parts(node)
+        if receiver is None or index.syntax.base_receiver(receiver):
+            return None
+        return self._dynamic_scope(index, receiver)
 
     def _dynamic_scope(self, index: SemanticIndex, receiver: Node) -> Scope | None:
         receiver = index.syntax.single_value(receiver)
@@ -93,26 +123,12 @@ class OverrideUsage:
         if key in self.dispatch:
             return self.dispatch[key]
         result: set[int] = set()
-        for index, scope in self.owners:
-            if not self._inherits(scope, receiver):
-                continue
+        for index, scope in self.base_owners.get(id(receiver), ()):
             member = index.member(scope, symbol.name)
             if member is not None and member.kind == symbol.kind:
                 result.add(member.node.id)
         self.dispatch[key] = frozenset(result)
         return self.dispatch[key]
-
-    def _inherits(self, scope: Scope, base: Scope) -> bool:
-        pending = [scope]
-        seen: set[int] = set()
-        while pending:
-            current = pending.pop()
-            if current is base:
-                return True
-            if current.node.id not in seen:
-                seen.add(current.node.id)
-                pending.extend(current.bases)
-        return False
 
     def _dynamic_receiver(self, index: SemanticIndex, target: Symbol) -> bool:
         if target.kind == "class":

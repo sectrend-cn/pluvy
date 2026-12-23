@@ -23,7 +23,7 @@ from pluvy.policy.models import Policy
 from pluvy.semantics.boundaries import BoundaryEvidence, BoundaryRule
 from pluvy.semantics.encoding import EncodingRule
 from pluvy.semantics.index import SemanticIndex
-from pluvy.semantics.model import Symbol, UsageEvidence
+from pluvy.semantics.model import Scope, Symbol, UsageEvidence
 from pluvy.semantics.project import ProjectUsage
 from pluvy.semantics.usage import UsageRule
 from pluvy.source import Language, Source
@@ -95,6 +95,52 @@ def _project_usage() -> ProjectUsage:
     return ProjectUsage((base, child))
 
 
+def _symbol_fields(name: str, symbol: Symbol) -> tuple[int | str | bool | None, ...]:
+    return (
+        name,
+        symbol.node.id,
+        symbol.type_name,
+        None if symbol.class_scope is None else symbol.class_scope.node.id,
+        *(node.id for node in symbol.reads),
+        *(node.id for node in symbol.writes),
+        None if symbol.value is None else symbol.value.id,
+        None if symbol.annotation is None else symbol.annotation.id,
+        None if symbol.element_conflict is None else symbol.element_conflict.id,
+        None if symbol.target is None else symbol.target.node.id,
+    )
+
+
+def _scope_fields(scope: Scope) -> tuple[int | str | bool | None, ...]:
+    fields: list[int | str | bool | None] = [
+        scope.node.id,
+        scope.abstract,
+        scope.externally_used,
+        *(base.node.id for base in scope.bases),
+    ]
+    for table in (scope.symbols, scope.static_symbols):
+        for name, symbol in table.items():
+            fields.extend(_symbol_fields(name, symbol))
+    return tuple(fields)
+
+
+def _direct_snapshot_state(
+    indexes: tuple[SemanticIndex, ...],
+) -> tuple[tuple[int | str | bool | None, ...], ...]:
+    states: list[tuple[int | str | bool | None, ...]] = []
+    for index in indexes:
+        states.extend(_scope_fields(scope) for scope in index.scopes)
+        for function_id, symbol in index.functions.items():
+            states.append((function_id, *_symbol_fields(symbol.name, symbol)))
+        states.append(
+            (
+                *sorted(index.declarations),
+                *sorted(index.unresolved_reads),
+                *index.attached_members,
+            )
+        )
+    return tuple(states)
+
+
 def test_project_link_is_idempotent_before_usage_preparation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -146,6 +192,49 @@ def test_project_prepare_implies_linked_and_exposes_evidence(
     assert refresh_calls == 4
     assert project.prepared is True
     assert project.evidence() == first
+
+
+def test_project_link_skips_unchanged_second_refresh(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Independent files need only the first refresh round while linking."""
+    project = ProjectUsage((_index("value = 1\n", "first.py"), _index("value = 2\n", "second.py")))
+    refresh_calls = 0
+    original_refresh = SemanticIndex.refresh
+
+    def counted_refresh(self: SemanticIndex) -> None:
+        nonlocal refresh_calls
+        refresh_calls += 1
+        original_refresh(self)
+
+    monkeypatch.setattr(SemanticIndex, "refresh", counted_refresh)
+    project.link()
+    assert refresh_calls == 2
+    project.link()
+    assert refresh_calls == 2
+
+
+def test_project_link_second_refresh_reaches_fixed_point(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A changed first round runs the second and reaches an unchanged state."""
+    project = _project_usage()
+    refresh_calls = 0
+    original_refresh = SemanticIndex.refresh
+
+    def counted_refresh(self: SemanticIndex) -> None:
+        nonlocal refresh_calls
+        refresh_calls += 1
+        original_refresh(self)
+
+    monkeypatch.setattr(SemanticIndex, "refresh", counted_refresh)
+    project.link()
+    assert refresh_calls == 4
+    fixed = _direct_snapshot_state(project.indexes)
+    for index in project.indexes:
+        index.refresh()
+    assert refresh_calls == 6
+    assert _direct_snapshot_state(project.indexes) == fixed
 
 
 def test_project_rejects_evaluation_without_preparation() -> None:
