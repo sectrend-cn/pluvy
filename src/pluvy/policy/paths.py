@@ -1,10 +1,16 @@
 """Repository-relative path matching and directory scope decisions shared by policy consumers."""
 
 from fnmatch import fnmatchcase
+from functools import lru_cache
 
 
+@lru_cache(maxsize=8192)
 def matches(value: str, patterns: tuple[str, ...]) -> bool:
-    """Use case-sensitive shell patterns; stars may span path separators."""
+    """Use case-sensitive shell patterns; stars may span path separators.
+
+    A bounded cache keeps this pure string function from growing without limit
+    while repeated pattern tuples reuse earlier matches.
+    """
     return any(fnmatchcase(value, pattern) for pattern in patterns)
 
 

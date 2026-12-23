@@ -101,7 +101,20 @@ coverage. Exact syntax coverage and conservative limits are documented in
 ## Changed-scope capability
 
 `Source.changed_lines` is `None` for a full audit and a concrete frozen set for
-changed snapshots, including deletion anchors. Built-in analyzers receive a `ScopeSyntax` adapter through `TypedAnalyzer.scopes`
+changed snapshots, including deletion anchors. For tracked changed files,
+`snapshots.py` computes `changed_lines` through batched zero-context `git diff`
+invocations (`--no-ext-diff --no-textconv --no-renames --diff-filter=ACMT
+--src-prefix=a/ --dst-prefix=b/ --text --no-color --unified=0`) chunked into
+byte-bounded literal pathspec batches (`:(literal)<path>`), excluding deletions
+with `--diff-filter=ACMT` so removed baseline files under a matching pathspec
+never enter the current changed view; untracked files in `--base` mode retain
+`changed_lines=None`. In `--staged` mode, `cli.py` protects the staged policy
+contract by enumerating all staged changed paths without pathspecs via
+`git diff --cached --name-only --no-renames -z` and checking exact UTF-8 byte
+membership of the normalized POSIX policy path (`Path(path).as_posix()`) in the
+NUL-delimited output, rejecting staged policy edits regardless of pathspec
+characters, environment variables or renames. Built-in analyzers receive a
+`ScopeSyntax` adapter through `TypedAnalyzer.scopes`
 (Rust registers `RustScopes` in `languages/rust/change_scopes.py`, overriding
 `definition` and `header_end` for direct items inside `impl`/`trait`/inline `mod`
 bodies; see
@@ -143,10 +156,17 @@ registered by any analyzer, so
 documented exception for run-level checks. Its single diagnostic remains part of
 the policy switch, and `enabled: false` skips the gate.
 
-`cli.py` invokes the gate only for `--base` and `--staged`. It reads changed
-paths, asks the gate for current changed test candidates, reads their baseline
-blobs, collects deleted-file baselines, then merges the returned findings with
-analyzer findings under the same sort key. `--all` never activates the gate.
+`cli.py` invokes the gate only for `--base` and `--staged`, creating one
+`AnalysisSession` shared across `AnalyzerRegistry.analyze_sources()` and
+`TestDeletionGate` (via `replace(builtin_deletion_gate(), session=session)`). It
+reads changed paths, asks the gate for current changed test candidates, reads
+their baseline blobs, collects deleted-file baselines, then merges the returned
+findings with analyzer findings under the same sort key. For each current
+changed test snapshot, `TestDeletionGate` obtains its `TreeContext` through the
+shared session rather than reparsing it—so a current snapshot with syntax errors
+is neither reparsed nor reported with duplicate syntax warnings—while baseline
+and deleted snapshots are parsed independently outside the session cache.
+`--all` never activates the gate.
 Deleted files are not analyzed inputs, so report `files` counts current selected
 sources only; deletion findings are file-scoped and anchored at line 1, column 1.
 Infrastructure failures such as an unmerged staged index or a baseline blob its

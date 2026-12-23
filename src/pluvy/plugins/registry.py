@@ -119,12 +119,16 @@ class AnalyzerRegistry:
             raise AnalysisError(f"Analyzer {analyzer.name} failed: {error}") from error
 
     def analyze_sources(
-        self, sources: tuple[Source, ...], policy: Policy, references: tuple[Source, ...] = ()
+        self,
+        sources: tuple[Source, ...],
+        policy: Policy,
+        references: tuple[Source, ...] = (),
+        session: AnalysisSession | None = None,
     ) -> tuple[Finding, ...]:
         """Prepare project evidence before local rules consume shared contexts."""
         for analyzer in self._analyzers.values():
             analyzer.validate()
-        session = AnalysisSession(policy)
+        session = session if session is not None else AnalysisSession(policy)
         requirements = self._requirements(sources, policy)
         prepare_usage = any(item.usage_evidence for item in requirements.values())
         references = self._unselected_references(sources, references)

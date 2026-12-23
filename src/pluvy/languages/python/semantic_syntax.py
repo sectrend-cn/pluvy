@@ -6,7 +6,7 @@ from tree_sitter import Node
 
 from pluvy.analysis.context import TreeContext
 from pluvy.languages.python.result_syntax import PythonResultSyntax
-from pluvy.parsing.treesitter import field, node_text, spelling, walk
+from pluvy.parsing.treesitter import field, node_text, spelling
 from pluvy.semantics.model import ImportedName
 
 
@@ -307,7 +307,7 @@ class PythonSemanticSyntax(PythonResultSyntax):
 
     def imports(self, context: TreeContext) -> tuple[ImportedName, ...]:
         result: list[ImportedName] = []
-        for node in walk(context.root):
+        for node in context.nodes:
             if node.type not in {"import_statement", "import_from_statement"}:
                 continue
             module = field(node, "module_name")

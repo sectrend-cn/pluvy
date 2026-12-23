@@ -10,7 +10,7 @@ from pluvy.architecture.models import Import
 from pluvy.languages.comments import GrammarComments
 from pluvy.languages.metric_syntax import GrammarMetrics
 from pluvy.languages.python.type_syntax import _aliases, _expression_name, _name
-from pluvy.parsing.treesitter import field, spelling, walk
+from pluvy.parsing.treesitter import field, spelling
 from pluvy.source import Source
 
 
@@ -54,7 +54,7 @@ class PythonImports:
 
     def extract(self, context: TreeContext) -> tuple[Import, ...]:
         imports: list[Import] = []
-        for node in walk(context.root):
+        for node in context.nodes:
             names = self._modules(node, context.source)
             imports.extend(
                 Import(name, node.start_point.row + 1, node.start_point.column + 1)
@@ -96,10 +96,10 @@ class PythonSuppressions(GrammarComments):
     requirements = RuleRequirements(semantic_evidence=True)
 
     def disabled_types(self, context: TreeContext) -> tuple[Node, ...]:
-        aliases = _aliases(context.root)
+        aliases = _aliases(context.nodes)
         return tuple(
             node
-            for node in walk(context.root)
+            for node in context.nodes
             if node.type in {"identifier", "attribute"}
             and _expression_name(node)
             and _name(node, aliases) in {"typing.no_type_check", "typing.no_type_check_decorator"}

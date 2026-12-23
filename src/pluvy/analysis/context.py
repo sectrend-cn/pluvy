@@ -1,8 +1,10 @@
-"""One tree-backed context and its session-owned semantic evidence."""
+"""Tree-backed analysis context, its canonical preorder traversal and session-owned evidence."""
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import dataclass
+from functools import cached_property
 from typing import TYPE_CHECKING
 
 from tree_sitter import Node, Tree
@@ -15,6 +17,17 @@ if TYPE_CHECKING:
     from pluvy.semantics.boundaries import BoundaryEvidence
     from pluvy.semantics.index import SemanticIndex
     from pluvy.semantics.model import UsageEvidence
+    from pluvy.suppressions import SuppressionEvidence
+
+
+def walk(root: Node) -> Iterator[Node]:
+    """Visit every named syntax node without grammar-specific classification."""
+    pending = [root]
+    while pending:
+        node = pending.pop()
+        yield node
+        children = node.named_children
+        pending.extend(reversed(children))
 
 
 @dataclass
@@ -27,10 +40,20 @@ class TreeContext:
     semantic_index: SemanticIndex | None = None
     boundary_evidence: BoundaryEvidence | None = None
     usage_evidence: UsageEvidence | None = None
+    suppression_evidence: SuppressionEvidence | None = None
 
     @property
     def root(self) -> Node:
         return self.tree.root_node
+
+    @cached_property
+    def nodes(self) -> tuple[Node, ...]:
+        """Return named syntax nodes in document preorder as ``tuple(walk(root))`` does.
+
+        The tuple is materialized on first access and cached on this snapshot context,
+        released together with the context and its analysis session.
+        """
+        return tuple(walk(self.root))
 
     def require_index(self) -> SemanticIndex:
         """Reject rule composition without the required semantic capability."""

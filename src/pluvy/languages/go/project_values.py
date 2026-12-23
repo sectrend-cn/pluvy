@@ -4,7 +4,7 @@ import posixpath
 
 from tree_sitter import Node
 
-from pluvy.parsing.treesitter import field, walk
+from pluvy.parsing.treesitter import field
 from pluvy.semantics.index import SemanticIndex
 from pluvy.semantics.model import ImportedName, Symbol
 
@@ -119,7 +119,7 @@ class GoProjectValues:
         return table
 
     def _collect_sites(self, peer: SemanticIndex, buckets: dict[int, list[_CallSite]]) -> None:
-        for call in walk(peer.context.root):
+        for call in peer.context.nodes:
             located = self._call_site(peer, call)
             if located is None:
                 continue

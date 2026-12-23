@@ -8,7 +8,7 @@ from pluvy.languages.go.encoding import GoEncodingNames
 from pluvy.languages.go.project_values import GoProjectValues
 from pluvy.languages.go.serialization_fields import GoSerializationFields
 from pluvy.languages.go.value_origins import GoValueOrigins
-from pluvy.parsing.treesitter import field, walk
+from pluvy.parsing.treesitter import field
 from pluvy.semantics.aliases import QualifiedNames
 from pluvy.semantics.index import SemanticIndex
 from pluvy.semantics.model import Scope
@@ -27,7 +27,7 @@ class GoConsumedFields:
         self.visited: set[tuple[int, Consumption]] = set()
 
     def used_declarations(self) -> frozenset[int]:
-        for node in walk(self.index.context.root):
+        for node in self.index.context.nodes:
             self._consume(node)
         return frozenset(self.reads)
 

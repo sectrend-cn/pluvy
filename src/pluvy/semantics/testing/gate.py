@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from typing import ClassVar, Literal
 
 from pluvy.analysis.context import TreeContext
+from pluvy.analysis.session import AnalysisSession
 from pluvy.diagnostics import Finding, SyntaxFailure
 from pluvy.policy.models import Policy
 from pluvy.policy.paths import matches
@@ -25,6 +26,7 @@ class TestDeletionGate:
     """Report deleted tests, assertion erosion and changed snapshot paths."""
 
     bindings: BaselineParsing
+    session: AnalysisSession | None = None
     rule_ids: ClassVar[tuple[str, ...]] = TEST_DELETION.rule_ids
 
     def candidates(
@@ -110,7 +112,7 @@ class TestDeletionGate:
                 continue
             try:
                 before = binding.parser.parse(baseline, policy)
-                after = binding.parser.parse(target, policy)
+                after = self._after_context(target, binding, policy)
             except SyntaxFailure:
                 continue
             signal = self._erosion_signal(binding.syntax, before, after, policy)
@@ -119,6 +121,12 @@ class TestDeletionGate:
                     _file_finding(baseline.path, "error", self._erosion_message(*signal))
                 )
         return tuple(findings)
+
+    def _after_context(self, target: Source, binding: TestBinding, policy: Policy) -> TreeContext:
+        """Parse the current snapshot through the shared session when available."""
+        if self.session is not None:
+            return self.session.context(target, binding.parser)
+        return binding.parser.parse(target, policy)
 
     def _erosion_signal(
         self, syntax: TestSyntax, before: TreeContext, after: TreeContext, policy: Policy

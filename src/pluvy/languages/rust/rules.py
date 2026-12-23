@@ -51,7 +51,7 @@ class RustSuppressions(GrammarComments):
         return tuple(node for node in walk(root) if node.type in COMMENTS)
 
     def disabled_types(self, context: TreeContext) -> tuple[Node, ...]:
-        return tuple(item for item in _attribute_items(context.root) if _suppresses(item))
+        return tuple(item for item in _attribute_items(context.nodes) if _suppresses(item))
 
 
 def _suppresses(item: Node) -> bool:

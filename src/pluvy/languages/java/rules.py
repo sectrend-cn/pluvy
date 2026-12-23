@@ -17,6 +17,11 @@ from pluvy.semantics.encoding import EncodingRule
 from pluvy.semantics.encoding_options import BROAD_TYPE
 from pluvy.source import Source
 
+_DISABLED_TYPE_PATTERN = re.compile(
+    r"(?<!\w)(?:NOSONAR|CHECKSTYLE\s*:\s*OFF|noinspection)\b",
+    re.IGNORECASE,
+)
+
 
 @dataclass(frozen=True)
 class JavaTypeRule:
@@ -39,7 +44,7 @@ class JavaSuppressions(GrammarComments):
         return tuple(node for node in walk(root) if node.type in {"line_comment", "block_comment"})
 
     def disabled_types(self, context: TreeContext) -> tuple[Node, ...]:
-        return tuple(node for node in walk(context.root) if self._suppression(node, context.source))
+        return tuple(node for node in context.nodes if self._suppression(node, context.source))
 
     def _suppression(self, node: Node, source: Source) -> bool:
         if node.type in {"annotation", "marker_annotation"}:
@@ -50,10 +55,5 @@ class JavaSuppressions(GrammarComments):
             }
         return (
             node.type in {"line_comment", "block_comment"}
-            and re.search(
-                r"(?<!\w)(?:NOSONAR|CHECKSTYLE\s*:\s*OFF|noinspection)\b",
-                spelling(node, source),
-                re.IGNORECASE,
-            )
-            is not None
+            and _DISABLED_TYPE_PATTERN.search(spelling(node, source)) is not None
         )

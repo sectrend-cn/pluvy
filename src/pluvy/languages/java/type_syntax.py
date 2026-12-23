@@ -5,7 +5,6 @@ from dataclasses import dataclass
 from tree_sitter import Node
 
 from pluvy.analysis.context import TreeContext
-from pluvy.languages.java.semantic_syntax import JavaSemanticSyntax
 from pluvy.parsing.treesitter import field, spelling
 from pluvy.policy.type_options import ASSERTION
 from pluvy.semantics.encoding_options import BROAD_TYPE
@@ -76,12 +75,13 @@ class JavaTypeChecks:
         name = spelling(node, source)
         if "." in name:
             return name
-        symbol = self.context.require_index().resolve(node)
+        index = self.context.require_index()
+        symbol = index.resolve(node)
         if symbol is not None and symbol.kind != "import":
             return ""
         if self.type_parameter(node, name, source):
             return ""
-        for entry in JavaSemanticSyntax().imports(self.context):
+        for entry in index.import_entries():
             if entry.name == name:
                 return entry.module
         if name in {"Object", "Iterable", "Comparable"}:

@@ -3,7 +3,7 @@
 from tree_sitter import Node
 
 from pluvy.languages.rust.imports import COMMENTS
-from pluvy.parsing.treesitter import field, node_text, walk
+from pluvy.parsing.treesitter import field, node_text
 
 _ITEMS = frozenset({"attribute_item", "inner_attribute_item"})
 _SKIPPED = frozenset({"attribute_item", "line_comment", "block_comment"})
@@ -51,9 +51,9 @@ def _expanded_paths(item: Node) -> tuple[str, ...]:
     return _conditional_attributes(item)
 
 
-def _attribute_items(root: Node) -> tuple[Node, ...]:
+def _attribute_items(nodes: tuple[Node, ...]) -> tuple[Node, ...]:
     """Return outer and inner attribute items in document order."""
-    return tuple(node for node in walk(root) if node.type in _ITEMS)
+    return tuple(node for node in nodes if node.type in _ITEMS)
 
 
 def _path(item: Node) -> tuple[str, ...]:

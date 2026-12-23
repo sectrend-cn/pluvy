@@ -296,7 +296,7 @@ class JavaScriptSemanticSyntax(SemanticNodes):
 
     def imports(self, context: TreeContext) -> tuple[ImportedName, ...]:
         result = list(self._requires(context))
-        for node in walk(context.root):
+        for node in context.nodes:
             source = field(node, "source") if node.type == "import_statement" else None
             if source is None:
                 continue
@@ -328,7 +328,7 @@ class JavaScriptSemanticSyntax(SemanticNodes):
 
     def _requires(self, context: TreeContext) -> tuple[ImportedName, ...]:
         result: list[ImportedName] = []
-        for node in walk(context.root):
+        for node in context.nodes:
             if node.type != "variable_declarator":
                 continue
             value, name = field(node, "value"), field(node, "name")

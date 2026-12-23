@@ -1,14 +1,18 @@
 """Canonical Rust use-tree expansion shared by dependency and binding evidence."""
 
+import posixpath
 from collections.abc import Mapping
 from dataclasses import dataclass
 
 from tree_sitter import Node
 
-from pluvy.parsing.treesitter import field, node_text, walk
+from pluvy.analysis.context import TreeContext
+from pluvy.parsing.treesitter import field, node_text
+from pluvy.semantics.model import ImportedName
 
 COMMENTS = frozenset({"line_comment", "block_comment"})
 type ImportValues = Mapping[int, frozenset[str]]
+type ImportNamespaces = dict[int, tuple[frozenset[str], frozenset[int]]]
 PATHS = frozenset({"scoped_identifier", "scoped_type_identifier"})
 MODULES = frozenset({"crate", "self", "super"})
 
@@ -40,10 +44,10 @@ def _extern_entries(node: Node) -> tuple[UseEntry, ...]:
     return (UseEntry(declared, node_text(alias or name), alias or name, declared),)
 
 
-def _declaration_entries(root: Node) -> tuple[tuple[Node, tuple[UseEntry, ...]], ...]:
+def _declaration_entries(nodes: tuple[Node, ...]) -> tuple[tuple[Node, tuple[UseEntry, ...]], ...]:
     """Expand every binding declaration once, keeping the declaration that owns it."""
     pending: list[tuple[Node, tuple[UseEntry, ...]]] = []
-    for node in walk(root):
+    for node in nodes:
         if node.type == "use_declaration":
             argument = field(node, "argument")
             if argument is not None:
@@ -249,3 +253,119 @@ _HANDLERS = {
     "use_as_clause": _expand_alias,
     "self": _expand_self,
 }
+
+
+@dataclass(frozen=True)
+class ImportEvidence:
+    """One snapshot's expanded use tree, binding identities and module links."""
+
+    entries: tuple[ImportedName, ...]
+    modules: dict[int, str]
+    aliases: dict[int, tuple[tuple[str, str], ...]]
+    external: frozenset[int]
+    values: dict[int, frozenset[str]]
+    type_only: frozenset[int]
+    primary: dict[int, ImportedName]
+
+
+def _primary_entries(entries: list[ImportedName]) -> dict[int, ImportedName]:
+    """Keep the first import entry each binding node declares, as a path lookup selects."""
+    primary: dict[int, ImportedName] = {}
+    for entry in entries:
+        primary.setdefault(entry.node.id, entry)
+    return primary
+
+
+def _import_evidence(
+    context: TreeContext,
+    declarations: tuple[tuple[Node, tuple[UseEntry, ...]], ...],
+    namespaces: ImportNamespaces,
+) -> ImportEvidence:
+    """Expand every use declaration once and resolve the identities its bindings carry."""
+    own = posixpath.splitext(context.source.path)[0]
+    entries: list[ImportedName] = []
+    modules: dict[int, str] = {}
+    aliases: dict[int, tuple[tuple[str, str], ...]] = {}
+    external: set[int] = set()
+    values: dict[int, frozenset[str]] = {}
+    type_only: set[int] = set()
+    for declaration, expanded in declarations:
+        value_names, type_nodes = namespaces[declaration.id]
+        values[declaration.id] = value_names
+        type_only.update(type_nodes)
+        local = _scope_modules(declaration)
+        root = _root_node(field(declaration, "argument") or declaration)
+        aliases[declaration.id] = tuple(
+            (entry.name, entry.module) for entry in expanded if not entry.wildcard
+        )
+        for entry in expanded:
+            absolute = _item_absolute(entry.node)
+            module = entry.module if absolute else _local_identity(entry.module, local, own)
+            if entry.wildcard:
+                entries.append(ImportedName(_module_root(module), _module_root(module), entry.node))
+                continue
+            entries.append(ImportedName(entry.name, module, entry.node, entry.original))
+            modules[entry.node.id] = module
+            if module == entry.module:
+                external.add(entry.node.id)
+            entries.extend(_root_binding(root, entry.name, local, own, absolute))
+    for module, node in _configured_roots(context):
+        entries.append(ImportedName(module, module, node))
+    primary = _primary_entries(entries)
+    return ImportEvidence(
+        tuple(entries), modules, aliases, frozenset(external), values, frozenset(type_only), primary
+    )
+
+
+def _root_binding(
+    root: Node | None,
+    name: str,
+    local: frozenset[str],
+    own: str,
+    absolute: bool,
+) -> tuple[ImportedName, ...]:
+    """Bind the crate root that makes qualified paths resolve to the declaring crate."""
+    if root is None:
+        return ()
+    text = node_text(root)
+    if text == name:
+        return ()
+    module = text if absolute else _local_identity(text, local, own)
+    return (ImportedName(text, module, root),)
+
+
+def _local_identity(module: str, local: frozenset[str], own: str) -> str:
+    """Keep a file-declared module's references out of external crate identities."""
+    return f"{own}::{module}" if _module_root(module) in local else module
+
+
+def _configured_roots(context: TreeContext) -> tuple[tuple[str, Node], ...]:
+    """Bind every configured crate root once per external use site."""
+    configured = {module for module in context.policy.third_party_modules if "::" not in module}
+    if not configured:
+        return ()
+    sites = (
+        (node_text(node), node)
+        for node in context.nodes
+        if node.type == "identifier"
+        and _qualified_root(node)
+        and node_text(node) in configured
+        and _root_external(node)
+    )
+    return tuple(sorted(sites, key=lambda site: (site[0], site[1].start_byte)))
+
+
+def _root_external(node: Node) -> bool:
+    """Report a crate root that names an external crate at this site."""
+    return _root_absolute(node) or node_text(node) not in _scope_modules(node)
+
+
+def _root_absolute(node: Node) -> bool:
+    """Report whether a path root was written with a leading ::."""
+    parent = node.parent
+    return (
+        parent is not None
+        and parent.type in PATHS
+        and field(parent, "path") is None
+        and any(child.type == "::" for child in parent.children)
+    )

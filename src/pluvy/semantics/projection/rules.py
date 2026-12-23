@@ -7,7 +7,6 @@ from tree_sitter import Node
 from pluvy.analysis.context import TreeContext
 from pluvy.analysis.requirements import RuleRequirements
 from pluvy.diagnostics import Finding
-from pluvy.parsing.treesitter import walk
 from pluvy.semantics.projection.contracts import ProjectionSyntax
 from pluvy.semantics.projection.matching import Projection, ProjectionMatcher
 from pluvy.semantics.projection.options import GUARDED_PROJECTION
@@ -28,7 +27,7 @@ class GuardedProjectionRule:
         matcher = ProjectionMatcher(index, self.syntax.for_file(index))
         return tuple(
             finding
-            for region in walk(context.root)
+            for region in context.nodes
             if self.syntax.region(region)
             for cluster in self._clusters(region, matcher)
             if len({entry.field for entry in cluster})

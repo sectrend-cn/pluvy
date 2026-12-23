@@ -3,10 +3,12 @@
 import argparse
 import importlib.metadata
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 from pydantic import ValidationError
 
+from pluvy.analysis.session import AnalysisSession
 from pluvy.diagnostics import AnalysisError, Finding, GateError, Report
 from pluvy.engine import registry
 from pluvy.plugins.builtins import builtin_deletion_gate
@@ -77,8 +79,8 @@ def _policy(selection: Selection, path: str) -> Policy:
     path = Path(path).as_posix()
     if selection.mode == "staged":
         policy = read_index(selection.root, path)
-        changes = git(selection.root, ("diff", "--cached", "--name-only", "-z", "--", path))
-        if changes:
+        changes = git(selection.root, ("diff", "--cached", "--name-only", "--no-renames", "-z"))
+        if path.encode("utf-8") in changes.split(b"\0"):
             raise GateError("Policy changed in index; review it and run --all before adoption")
     else:
         policy = read_disk(selection.root, path)
@@ -120,12 +122,13 @@ def main(arguments: list[str] | None = None, analyzers: AnalyzerRegistry | None 
             raise GateError("No supported source files selected; check root and policy scope")
         evidence = _usage_evidence(selection, inputs, policy, analyzers)
         validation = _validation_findings(selection, inputs, policy, options.config)
+        session = AnalysisSession(policy)
         findings = tuple(
             sorted(
                 (
                     *validation,
-                    *analyzers.analyze_sources(inputs, policy, evidence),
-                    *_deletion_findings(selection, inputs, policy, analyzers),
+                    *analyzers.analyze_sources(inputs, policy, evidence, session),
+                    *_deletion_findings(selection, inputs, policy, analyzers, session),
                 ),
                 key=_sort_key,
             )
@@ -169,11 +172,15 @@ def _usage_evidence(
 
 
 def _deletion_findings(
-    selection: Selection, inputs: tuple[Source, ...], policy: Policy, analyzers: AnalyzerRegistry
+    selection: Selection,
+    inputs: tuple[Source, ...],
+    policy: Policy,
+    analyzers: AnalyzerRegistry,
+    session: AnalysisSession,
 ) -> tuple[Finding, ...]:
     if selection.mode == "all":
         return ()
-    gate = builtin_deletion_gate()
+    gate = replace(builtin_deletion_gate(), session=session)
     if all(rule in policy.checkers.disabled_rules() for rule in gate.rule_ids):
         return ()
     changed = changed_paths(selection)

@@ -7,7 +7,6 @@ from tree_sitter import Node
 
 from pluvy.analysis.context import TreeContext
 from pluvy.diagnostics import Finding
-from pluvy.parsing.treesitter import walk
 
 
 class ScopeSyntax(Protocol):
@@ -32,7 +31,7 @@ class AffectedScopes:
             return frozenset(range(1, context.root.end_point.row + 2))
         touched = touched | additional
         selected = set(touched)
-        for node in walk(context.root):
+        for node in context.nodes:
             if self._affected(node, touched, context.root):
                 extent = self.syntax.extent(node)
                 selected.update(range(extent.start_point.row + 1, extent.end_point.row + 2))

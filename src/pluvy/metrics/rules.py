@@ -6,9 +6,8 @@ from pluvy.analysis.context import TreeContext
 from pluvy.analysis.requirements import RuleRequirements
 from pluvy.diagnostics import Finding
 from pluvy.metrics.contracts import MetricSyntax
-from pluvy.metrics.measure import _code_lines, _measure
+from pluvy.metrics.measure import FileMeasurements, _measure
 from pluvy.metrics.options import FUNCTION_SIZE
-from pluvy.parsing.treesitter import walk
 
 
 @dataclass(frozen=True)
@@ -25,11 +24,11 @@ class MetricRule:
         root, source = context.root, context.source
         options = context.policy.checkers.function_size
         findings: list[Finding] = []
-        rows = _code_lines(root, source, self.semantics)
-        for node in walk(root):
-            if not self.semantics.is_function(node) or self.semantics.body(node) is None:
+        measurements = FileMeasurements.collect(root, source, self.semantics)
+        for node in measurements.functions:
+            if self.semantics.body(node) is None:
                 continue
-            metrics = _measure(node, source, rows, self.semantics)
+            metrics = _measure(node, source, measurements.rows, self.semantics)
             dimensions = (
                 ("lines", metrics.lines, options.lines),
                 ("statements", metrics.statements, options.statements),

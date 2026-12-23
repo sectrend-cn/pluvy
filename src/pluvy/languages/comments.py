@@ -31,7 +31,7 @@ class DirectiveSyntax:
     def candidates(self, context: TreeContext) -> tuple[Node, ...]:
         return tuple(
             node
-            for node in walk(context.root)
+            for node in context.nodes
             if node.type in self.node_types and "pluvy:" in spelling(node, context.source)
         )
 

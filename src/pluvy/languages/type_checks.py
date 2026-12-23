@@ -7,7 +7,6 @@ from tree_sitter import Node
 
 from pluvy.analysis.context import TreeContext
 from pluvy.diagnostics import Finding
-from pluvy.parsing.treesitter import walk
 from pluvy.source import Source
 
 
@@ -27,7 +26,7 @@ class TypeMarkers:
         context = self.context
         findings: list[Finding] = []
         boundary = context.require_boundary()
-        for node in walk(context.root):
+        for node in context.nodes:
             if boundary.contains(node):
                 continue
             issue = rule.issue(node, context.source)

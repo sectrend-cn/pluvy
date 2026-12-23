@@ -8,7 +8,6 @@ from tree_sitter import Node
 from pluvy.analysis.context import TreeContext
 from pluvy.analysis.requirements import RuleRequirements
 from pluvy.diagnostics import Finding
-from pluvy.parsing.treesitter import walk
 from pluvy.semantics.aliases import NameSyntax, QualifiedNames
 from pluvy.semantics.boundaries import BoundaryEvidence
 from pluvy.semantics.encoding_members import InstanceOutputs
@@ -103,7 +102,7 @@ class EncodingRule:
         options = context.policy.checkers.type_broad.encoding
         outputs = ValueFlow(index, EncodingDestinations(names, boundary, self.syntax, options))
         findings: list[Finding] = []
-        for node in walk(context.root):
+        for node in context.nodes:
             callee = index.syntax.call(node)
             if callee is None:
                 continue
