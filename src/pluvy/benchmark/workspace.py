@@ -50,9 +50,9 @@ def change_repository(baseline: Path, current: Path, timeout_seconds: float) -> 
     with tempfile.TemporaryDirectory(prefix="pluvy-benchmark-") as directory:
         repository = Path(directory) / "repository"
         _copy_tree(baseline, repository)
-        _git(repository, timeout_seconds, "init", "--quiet")
-        _git(repository, timeout_seconds, "add", "--all")
-        _git(
+        run_git(repository, timeout_seconds, "init", "--quiet")
+        run_git(repository, timeout_seconds, "add", "--all")
+        run_git(
             repository,
             timeout_seconds,
             "commit",
@@ -93,7 +93,8 @@ def _remove_tracked_entry(entry: Path) -> None:
     entry.unlink()
 
 
-def _git(repository: Path, timeout_seconds: float, *arguments: str) -> None:
+def run_git(repository: Path, timeout_seconds: float, *arguments: str) -> None:
+    """Run one Git command with isolated configuration and strict failure reporting."""
     command = ("git", *arguments)
     try:
         completed = subprocess.run(

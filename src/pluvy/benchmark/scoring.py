@@ -68,17 +68,24 @@ class CaseMetrics(BaseModel):
 
 
 def score_case(case: BenchmarkCase, report: Report) -> ScoredCase:
-    """Match expected and observed findings exactly on path, line, rule and severity."""
-    remaining = {_expected_key(item): item for item in case.expected}
+    """Match expected and observed findings as multisets on path, line, rule and severity.
+
+    Each observed finding consumes at most one expected finding with the same key,
+    while repeated expected keys remain independent entries.
+    """
+    remaining: dict[FindingKey, list[ExpectedFinding]] = {}
+    for expected in case.expected:
+        remaining.setdefault(_expected_key(expected), []).append(expected)
     matched: list[ExpectedFinding] = []
     unexpected: list[Finding] = []
     for finding in sorted(report.findings, key=_finding_order):
-        expected = remaining.pop(_finding_key(finding), None)
-        if expected is None:
-            unexpected.append(finding)
+        candidates = remaining.get(_finding_key(finding))
+        if candidates:
+            matched.append(candidates.pop(0))
         else:
-            matched.append(expected)
-    missing = tuple(sorted(remaining.values(), key=_expected_order))
+            unexpected.append(finding)
+    leftover = (expected for candidates in remaining.values() for expected in candidates)
+    missing = tuple(sorted(leftover, key=_expected_order))
     return ScoredCase(
         case_id=case.case_id,
         kind=case.kind,

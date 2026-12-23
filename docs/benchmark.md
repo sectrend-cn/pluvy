@@ -134,16 +134,22 @@ metrics, sets `complete` to `false` (`Benchmark complete: no`), and makes
 ### Closed-world matching
 
 Scoring is closed-world over each successfully executed case using the exact
-4-tuple `(path, line, rule, severity)`:
+4-tuple `FindingKey(path, line, rule, severity)`—manifests and runtime
+diagnostics are matched strictly on that key with no fuzzy matching or
+message-based pairing. A manifest may declare repeated identical
+`(path, line, rule, severity)` entries; expected and observed findings are
+scored as multisets:
 
-- Each `expected` entry matches at most one observed `Finding` (recorded under
-  `matched`, counting as a finding-level **TP**).
-- Every `expected` entry without an exact match is recorded under `missing`
+- Observed findings (processed in sorted `(path, line, column, rule, severity)`
+  order) each consume at most one remaining `expected` entry with the same
+  exact key (recorded under `matched`, counting as a finding-level **TP**);
+  repeated `expected` entries remain independent items consumed one-for-one.
+- Every remaining unconsumed `expected` entry is recorded under `missing`
   (finding-level **FN**).
-- Every observed `Finding` that does not match a remaining `expected` entry—such
-  as any finding on a `good` case, an extra finding on a `bad` case, or a
-  duplicate finding beyond a single expectation—is recorded under `unexpected`
-  (finding-level **FP**).
+- Every observed `Finding` with no remaining `expected` entry for its key—such
+  as any finding on a `good` case, an extra finding on a `bad` case, or an
+  excess duplicate finding beyond the declared multiplicity—is recorded under
+  `unexpected` (finding-level **FP**).
 - **Severity mismatch**: an observed finding at the right `path`, `line` and
   `rule` with the wrong `severity` does not match the expectation, so it scores
   as **1 FN (`missing`) + 1 FP (`unexpected`)** and marks a `bad` case as
@@ -282,3 +288,69 @@ In each case object, `matched` and `missing` elements use `ExpectedFinding`
 For a failed case, `result` is `null`, `matched`/`missing`/`unexpected` are
 empty arrays, `error` holds the failure detail string, and top-level `complete`
 is `false`.
+
+## Performance benchmark
+
+Pluvy also includes a performance and semantic-differential benchmark runner
+(`python -m pluvy.benchmark.performance`) that times the real Pluvy CLI in
+isolated subprocesses across deterministic workloads, measures per-child peak
+RSS, fits log-log scaling exponents and optionally snapshots or compares full
+semantic outputs.
+
+From the repository root in a development checkout:
+
+```sh
+mise exec -- uv run --no-sync python -m pluvy.benchmark.performance
+```
+
+### Built-in workloads
+
+Ten workload families are registered in `pluvy.benchmark.workload_catalog.WORKLOAD_GENERATORS`:
+
+| Workload | Default sizes | Scale unit | Supported `--audit` modes | Description |
+| --- | --- | --- | --- | --- |
+| `repository` | `1` | `repositories` | `all`, `staged`, `base` | Audits `--root` directly without writing into it (supports only size `1`). |
+| `go-multi` | `50, 200, 500` | `files` | `all` | Cross-package Go files with struct fields, generics and encoding calls. |
+| `ts-multi` | `50, 200, 500` | `files` | `all` | Multi-file TypeScript classes with constructor parameter properties and inheritance. |
+| `tsx-multi` | `50, 200, 500` | `files` | `all` | Multi-file TSX sources exercising parameter properties and JSX parsing. |
+| `js-single` | `500, 1500, 3000` | `lines` | `all` | Single-file JavaScript guarded projection workload. |
+| `ts-single` | `500, 1500, 3000` | `lines` | `all` | Single-file TypeScript guarded projection workload. |
+| `tsx-single` | `500, 1500, 3000` | `lines` | `all` | Single-file TSX guarded projection and JSX workload. |
+| `java-overloads` | `100, 300` | `lines` | `all` | Single-file Java overload families and repeated type identifiers. |
+| `rust-macros` | `100, 300` | `lines` | `all` | Single-file Rust macro definitions/invocations with `let`-binding functions. |
+| `git-change` | `50` | `test_files` | `staged`, `base` | Temporary Git repository with a committed test baseline and staged or working-tree changes (`git` required on `PATH`). |
+
+### CLI options
+
+| Option | Default | Behavior |
+| --- | --- | --- |
+| `--workload NAME` | `repository` | Built-in workload family to run; repeatable for multiple families (deduplicated in selection order). |
+| `--sizes N[,N...]` | Workload-specific | Comma-separated positive integers (deduplicated and sorted ascending). Fails with exit code `2` if a workload cannot generate the requested scale (for example a non-`1` size for `repository` or a size below a synthetic workload's minimum generatable scale). |
+| `--warmup N` | `1` | Non-negative number of warmup subprocess runs executed before measured runs and excluded from timing, RSS and semantic captures. |
+| `--runs N` | `5` | Positive number of measured subprocess runs per `(workload, scale)`. |
+| `--root PATH` | `.` | Repository root audited by `repository` workloads and protected against writes by `WriteBoundary`. |
+| `--audit {all,staged,base}` | `all` | Audit mode passed to Pluvy (`--all`, `--staged` or `--base HEAD`). Unsupported workload/mode combinations fail with exit code `2`. |
+| `--output-dir DIR` | Temporary directory | Optional directory holding generated workloads (cleaned automatically when omitted). Must resolve outside `--root`. |
+| `--format {text,json}` | `text` | Deterministic human-readable text or pretty-printed JSON (`indent=2`). Emits `PerformanceReport` normally, or `SemanticComparison` with `--compare`. |
+| `--timeout TIMEOUT` | `120.0` | Positive finite per-run subprocess timeout in seconds. |
+| `--snapshot PATH` | `None` | Mutually exclusive with `--compare`. Writes a `SemanticBaseline` JSON snapshot (outside `--root`), logs `Semantic baseline saved: <PATH>` to `stderr`, and still emits the performance report on `stdout`. |
+| `--compare PATH` | `None` | Mutually exclusive with `--snapshot`. Loads a saved `SemanticBaseline` JSON file, compares every `(workload, scale, audit)` capture against the current run, emits `SemanticComparison` instead of `PerformanceReport`, and exits `0` when identical or `1` when differences are found. |
+
+### Metrics, semantic differential capture and exit codes
+
+Each measured run invokes the isolated Pluvy CLI (`-P -m pluvy --root <abs> ... --format json`) and validates its report, exit status and absence of `syntax warning:` on `stderr`.
+
+- **Per-scale metrics (`ScalePerformance`)**: `scale`, `audit`, `measured_runs`, `median_seconds`, `iqr_seconds` (inclusive quartiles; `0.0` for a single measured run), `min_seconds`, `max_seconds`, and `max_run_peak_rss_bytes` (the maximum across measured runs of each child process's independent peak RSS in bytes).
+- **Per-workload summary (`WorkloadPerformance`)**: `workload`, `scale_unit`, `scaling_exponent` (least-squares slope of `log(median_seconds)` against `log(scale)`, reported as `null` in JSON and `undefined` in text when fewer than two distinct scales are measured), and `scales`.
+- **Semantic snapshots and `--compare`**: For each `(workload, scale, audit)`, the first measured run's `Report`, `exit_code` and `stderr` are recorded as a `SemanticCapture`. `--compare` requires the saved and current `(workload, scale, audit)` key sets to match exactly and compares report metadata (`mode`, `scope`, `files`, `usage_files`, `disabled_checkers`), exact `Finding` multisets `(path, line, column, rule, message, severity, scope)`, `exit_code` and `stderr`.
+
+| Exit code | Meaning |
+| --- | --- |
+| `0` | All selected workloads completed cleanly (and, with `--compare`, matched the saved semantic baseline identically). |
+| `1` | Execution or baseline error (`Performance benchmark error:` printed to `stderr`, covering `ExecutionError` and `BaselineError`), or `--compare` found semantic differences (comparison output still printed to `stdout`). |
+| `2` | Invalid command-line arguments (`argparse` usage error) or workload preparation/boundary failure (`WorkloadError`, printed to `stderr` prefixed with `Performance workload error:`). |
+
+### Write boundary and platform requirements
+
+- **Protected repository write boundary (`WriteBoundary`)**: `--output-dir`, `--snapshot` and every generated workload directory or file are resolved before creation and rejected with `WorkloadError` (exit code `2`) if the resolved path equals or lies inside the resolved `--root` directory, ensuring generated artifacts and baseline files never write into the audited repository.
+- **POSIX `os.wait4` platform requirement**: `MeasuredRunner` relies on `os.wait4` for independent per-child peak RSS accounting (supported on POSIX platforms such as Linux and macOS). On platforms without `os.wait4`, `MeasuredRunner` fails with `ExecutionError` (exit code `1`). Linux and other POSIX systems convert `ru_maxrss` from KiB to bytes (`* 1024`), while Darwin (`sys.platform == "darwin"`) reports `ru_maxrss` directly in bytes.

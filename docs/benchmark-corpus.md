@@ -63,7 +63,7 @@ implicit string-to-integer coercion).
 | `kind` | `"good" \| "bad"` | Declares whether the case is a clean negative (`good`) or a defect-bearing positive (`bad`). |
 | `mode` | `"all" \| "base"` | Optional; defaults to `"all"`. `"all"` audits the case directory with `--all`. `"base"` declares a [change case](#change-cases) audited with `--base HEAD`. |
 | `pair` | `str` | Non-empty, non-whitespace-only identifier grouping related positive and negative cases (for example `"imports.wildcard"`). Preserved in reports; the loader allows running a single case or subset without requiring both halves of a pair to be present. |
-| `expected` | `list[ExpectedFinding]` | Required array. Must be empty (`[]`) when `kind` is `"good"`, and must contain at least one entry when `kind` is `"bad"`. Duplicate `(path, line, rule, severity)` match keys within `expected` are rejected. |
+| `expected` | `list[ExpectedFinding]` | Required array. Must be empty (`[]`) when `kind` is `"good"`, and must contain at least one entry when `kind` is `"bad"`. Repeated identical `(path, line, rule, severity)` match keys are allowed and scored as a multiset (each entry is matched independently one-for-one against observed findings). |
 
 Each `ExpectedFinding` element in `expected` accepts only:
 
