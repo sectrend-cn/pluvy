@@ -14,6 +14,13 @@ draft: false
 <figcaption>The experiment in under 40 seconds. The numbers, the terminal output and the code fix come from the runs described below.</figcaption>
 </figure>
 
+<figure class="ab-video" lang="zh-CN">
+<video controls muted loop playsinline preload="none" poster="../../media/codex-with-and-without-pluvy-zh-poster.png" aria-label="中文版视频摘要：最终代码不合规的题目，不用 Pluvy 为 25/40，普通复查为 23/40；Pluvy 反馈组的第一次答案有 21/40 不合规，反馈一轮后为 0/40。三组通过原始测试的题数都是 38/40。">
+<source src="../../media/codex-with-and-without-pluvy-zh.mp4" type="video/mp4">
+</video>
+<figcaption>中文版视频，56 秒，含背景音乐（默认静音）。</figcaption>
+</figure>
+
 Green tests are a low bar. Across 40 algorithm tasks, Codex got 38 test suites to pass, yet 25 of the 40 solutions (62.5%) still failed Pluvy's defaults with deeply nested loops, over-complex functions, missing type signatures or unused parameters.
 
 A gate is only worth running if it changes what lands, and beats telling the agent to try harder. Across 120 independent Codex runs on those 40 tasks, a generic "review your change" round still left 23 of 40 failing, including 18 of the 21 tasks that received the extra round. Feeding back line-level findings from `pluvy --base HEAD` cut policy failures to 0 of 40 in one round, kept all 38 passing test suites green and added zero suppressions.
