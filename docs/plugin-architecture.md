@@ -69,8 +69,8 @@ analyzes each `.rs` file independently (`package()` returns the file path,
 only keyword-rooted imports to file-level declarations in the same file rather
 than linking non-keyword external crate imports to a sibling local `.rs` file,
 and `interop_group()` returns `"rust"`, isolating Rust from other languages'
-unresolved member reads, module names, same-package lookups and
-parameter-property auxiliary indexing). Within a single file, it attaches only
+unresolved member reads, module names, same-package lookups and the
+constructor parameter-property overlay). Within a single file, it attaches only
 directly declared inherent methods to an `impl` type, resolves `self` receivers
 and associated functions (including `Self::new()`) against that `impl` type, and
 replaces `Self` only when an annotation spells bare `Self` or a reference form
@@ -121,7 +121,12 @@ fresh instance per `AnalysisSession` whose `ModuleUses`, `ImportEvidence`,
 renamed/aliased type-name (`_renamed`) and expanded `use`/declaration
 (`_expanded`) caches are plain dictionaries keyed by snapshot root
 (`context.root.id`) and released with the session, while the composition-time
-instance holds no per-snapshot evidence. Semantic alias target lookup reuses
+instance holds no per-snapshot evidence. `GoSemanticSyntax.for_session()`
+likewise returns an independent session-scoped instance that caches
+`GoProjectValues` keyed by the exact full-project root set
+(`GoProjectValues.root_identity(index)`), confining project-level Go value
+evidence to the active `AnalysisSession` while keeping the composed instance
+stateless. Semantic alias target lookup reuses
 `ImportEvidence.aliases`, and lexical binding competition
 (`bindings._visible_binding`) receives the session's `ImportEvidence.values`
 instead of re-expanding `use` declarations directly. `_expand_use` is held only
@@ -168,17 +173,29 @@ cross-snapshot namespace so Python, Go, Java, JavaScript, TypeScript and TSX
 retain unchanged behavior, keeping JS, TS and TSX interoperable across relative
 imports and member reads in one group), while Rust returns `"rust"` so
 `ProjectUsage.modules` (keyed by `(group, name)`), same-package peer lookups,
-`UsageEvidence.unresolved` (`evidence.uncertain(group)`) and parameter-property
-auxiliary indexing (constructed per `interop_group()` only for groups that
-have a `parameter_property_syntax()` provider, namely the default `""` group
-when a TypeScript/TSX snapshot is present, while skipping `"rust"`) never cross between
-Rust and any other language (`tests/test_interop_groups.py` guards this
-isolation); `SemanticSyntax.semantic_peers()` defaults to `frozenset()` and
+`UsageEvidence.unresolved` (`evidence.uncertain(group)`) and the constructor
+parameter-property overlay (`ParameterPropertyEvidence`, constructed per
+`interop_group()` over the linked main indexes only for groups that have a
+`parameter_property_syntax()` provider—the default `""` group when a
+TypeScript/TSX snapshot is present, skipping `"rust"`—without building a second
+`SemanticIndex` or mutating the main semantic graph; split across three
+collaborators: `ParameterPropertyReplay` in
+`semantics/parameter_property_replay.py` owning overlay property tables,
+visibility, extra bindings, symbol state and stage replay,
+`ParameterPropertyResolution` in `semantics/parameter_properties.py` owning
+connection phase, per-index `ResolutionCache` instances and overlay resolution
+where symbols without overlay state never reuse the main graph's post-link
+inference as an initial fact, and `ParameterPropertyDeclarationEvidence` in
+`semantics/parameter_property_evidence.py` seeding declaration-phase evidence
+from original annotations before imports connect and only filling missing
+evidence fields on later passes) never cross between Rust and any other
+language (`tests/test_interop_groups.py` guards this isolation);
+`SemanticSyntax.semantic_peers()` defaults to `frozenset()` and
 declares sibling languages that must join the selected semantic-binding closure
 whenever one language in the family requires semantics—distinct from
 `interop_group()`, which partitions cross-snapshot module namespaces,
-same-package lookup, `UsageEvidence.unresolved` and parameter-property auxiliary
-indexing (so `JavaScriptSemanticSyntax.semantic_peers()` returns JavaScript,
+same-package lookup, `UsageEvidence.unresolved` and the parameter-property
+overlay (so `JavaScriptSemanticSyntax.semantic_peers()` returns JavaScript,
 TypeScript and TSX, inherited by TypeScript and TSX, keeping binding selection
 language-scoped without pulling unrelated languages from the shared `""` interop
 group); and `BindingSyntax.result_type(node, declared)` separates a
@@ -265,6 +282,18 @@ references) and attaches `BoundaryEvidence` while skipping full
 `ProjectUsage.prepare()`, `evidence()` aggregation and `usage_evidence`
 attachment; when `prepare_usage=True`, it runs `ProjectUsage.prepare()`,
 attaches `BoundaryEvidence`, computes `evidence()` and attaches `usage_evidence`.
+Within `ProjectUsage.link()`, selected indexes run at most two `refresh()`
+passes: a complete immutable project snapshot (`_ProjectSnapshot`, capturing
+every refresh-writable scope, base, symbol, uncaptured function, attached
+member, declaration and unresolved-read field while excluding memoization
+caches) is compared itemwise before and after the first `refresh()`, and the
+second pass is skipped when nothing changed. After the final `refresh()`,
+`ProjectUsage.link()` freezes every index's `ResolutionCache`
+(`index.freeze_resolution()`) so rule-stage reads reuse memoized node
+resolutions across top-level queries (`ProjectUsage.evidence()` clears
+preparation-probe entries via `index.clear_resolution()` while staying frozen),
+and any later `index.refresh()` calls `ResolutionCache.reset()` to clear
+entries and reopen transient query-scoped resolution.
 The CLI reuses `AnalyzerRegistry.needs_usage(sources, policy)` (which inspects
 selected sources only) to decide whether to read unchanged usage reference
 snapshots. In built-in composition, Python registers `imports.wildcard` as the
@@ -297,6 +326,14 @@ language-specific one:
   expose a typed optional `semantic_binding` whose `syntax` must provide
   `semantic_peers()`, which registration attaches automatically, and remain
   responsible for their declared contract and failures.
+- `ProjectionSyntax` (`semantics/projection/contracts.py`) requires
+  `for_file(index: SemanticIndex) -> ProjectionSyntax`. Adapters inheriting
+  `GrammarProjection` (`languages/projection_syntax.py`) automatically inherit
+  the default `for_file(index)` returning `self`; third-party structural
+  implementations that do not inherit `GrammarProjection` must define
+  `for_file(index)` themselves (registration does not inspect `ProjectionSyntax`
+  protocol members, so omitting it fails closed during
+  `GuardedProjectionRule.check()` with an `AnalysisError`).
 
 The configuration schema and the extension API are separate compatibility
 boundaries. Registration resolves required capabilities (`requirements(policy)`

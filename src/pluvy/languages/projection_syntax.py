@@ -11,6 +11,7 @@ from pluvy.semantics.projection.contracts import (
     FieldKey,
     Guard,
     Primitive,
+    ProjectionSyntax,
     Property,
     Write,
 )
@@ -34,6 +35,10 @@ class GrammarProjection:
     equal = frozenset({"=="})
     unequal = frozenset({"!="})
     literal_equal = frozenset({"=="})
+
+    def for_file(self, index: SemanticIndex) -> ProjectionSyntax:
+        """Return this stateless adapter as the syntax bound to the checked snapshot."""
+        return self
 
     def region(self, node: Node) -> bool:
         return node.type in self.regions or self.construction(node)

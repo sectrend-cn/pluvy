@@ -24,7 +24,8 @@ class GuardedProjectionRule:
     rule_ids: tuple[str, ...] = GUARDED_PROJECTION.rule_ids
 
     def check(self, context: TreeContext) -> tuple[Finding, ...]:
-        matcher = ProjectionMatcher(context.require_index(), self.syntax)
+        index = context.require_index()
+        matcher = ProjectionMatcher(index, self.syntax.for_file(index))
         return tuple(
             finding
             for region in walk(context.root)

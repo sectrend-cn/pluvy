@@ -79,6 +79,18 @@ and existing session semantic index. `semantics/projection/` owns checker option
 binding identity, candidate evidence and consecutive-region clustering.
 `languages/projection_syntax.py` shares the grammar operations, and each language
 supplies its predicate and construction interpretation through `ProjectionSyntax`.
+On each `GuardedProjectionRule.check(context)` call, the rule calls
+`self.syntax.for_file(index)` once to obtain a read-only, single-file
+`ProjectionSyntax` view for `ProjectionMatcher` and discards it when that file's
+check completes—for example, `JavaScriptProjection.for_file(index)` returns a
+`JavaScriptProjectionEvidence` indexing the snapshot's hoisted `var`
+declarations by name and enclosing function/root owner id, whereas stateless
+adapters inheriting `GrammarProjection` automatically inherit the default
+`for_file(index)` returning `self`. A structural `ProjectionSyntax`
+implementation that does not inherit `GrammarProjection` must define
+`for_file(index)` itself; registration does not validate `ProjectionSyntax`
+protocol members, so a missing definition fails closed during analysis with an
+`AnalysisError`.
 Language code cannot import the projection rule implementation; shared matching
 imports no language implementation and selects no language identity. Built-in
 composition requires this diagnostic for Python, Go, Java, JS, TS, TSX and Rust, and a

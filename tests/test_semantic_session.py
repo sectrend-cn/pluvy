@@ -68,7 +68,6 @@ def test_session_derives_one_syntax_instance_for_all_snapshots() -> None:
     "syntax",
     [
         PythonSemanticSyntax(),
-        GoSemanticSyntax(),
         JavaSemanticSyntax(),
         JavaScriptSemanticSyntax(),
         TypeScriptSemanticSyntax(),
@@ -77,6 +76,17 @@ def test_session_derives_one_syntax_instance_for_all_snapshots() -> None:
 def test_stateless_adapters_share_the_composed_instance(syntax: SemanticSyntax) -> None:
     """Adapters without snapshot evidence keep using the composed instance."""
     assert syntax.for_session() is syntax
+
+
+def test_go_semantic_syntax_derives_a_session_instance() -> None:
+    """Go project evidence lives on each session-derived syntax, not the shared composition."""
+    composed = GoSemanticSyntax()
+    first = composed.for_session()
+    second = composed.for_session()
+    assert first is not composed
+    assert isinstance(first, GoSemanticSyntax)
+    assert second is not composed
+    assert second is not first
 
 
 def test_session_prepares_an_unhashable_adapter_once() -> None:

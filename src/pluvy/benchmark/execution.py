@@ -85,7 +85,7 @@ def run_process(
             cwd=cwd,
             capture_output=True,
             timeout=timeout_seconds,
-            env=_cli_environment(),
+            env=cli_environment(),
         )
     except subprocess.TimeoutExpired as error:
         return ProcessOutcome(None, _text(error.stdout), _text(error.stderr), True)
@@ -156,7 +156,7 @@ def _audit(root: Path, audit: tuple[str, ...], timeout_seconds: float, interpret
     return review_process(run_process(command, timeout_seconds))
 
 
-def _cli_environment() -> dict[str, str]:
+def cli_environment() -> dict[str, str]:
     """Copy the Git-isolated caller environment and force UTF-8 streams for the CLI."""
     return {**git_environment(), "PYTHONIOENCODING": "utf-8"}
 

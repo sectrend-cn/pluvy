@@ -83,9 +83,6 @@ class CaseManifest(BaseModel):
             raise ValueError("good cases must not declare expected findings")
         if self.kind is CaseKind.BAD and not self.expected:
             raise ValueError("bad cases must declare at least one expected finding")
-        keys = [(item.path, item.line, item.rule, item.severity) for item in self.expected]
-        if len(set(keys)) != len(keys):
-            raise ValueError("expected findings must not repeat a match key")
         return self
 
 

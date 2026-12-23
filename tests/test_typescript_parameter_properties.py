@@ -1,6 +1,7 @@
 """Constructor properties retain declaration identity across member reads."""
 
 import subprocess
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -12,6 +13,7 @@ from pluvy.policy.models import Policy
 from pluvy.source import Language, Source
 
 _CHAIN_HOPS = 1250
+_PROPERTY_CLASS = "export class Item { constructor(public value: number) {} } "
 
 
 def _unused(code: str, language: Language = Language.TYPESCRIPT) -> tuple[Finding, ...]:
@@ -383,6 +385,188 @@ def _git(root: Path, *arguments: str) -> None:
     subprocess.run(("git", "-C", str(root), *arguments), check=True, capture_output=True)
 
 
+def _audit_sources(
+    root: Path,
+    capsys: pytest.CaptureFixture[str],
+    *snippets: str,
+) -> tuple[int, list[tuple[str, int, int, str]], str]:
+    _policy_root(root)
+    for name, snippet in zip(("models.ts", "use.ts", "view.ts"), snippets, strict=False):
+        (root / name).write_text(snippet)
+    exit_code = main(["--root", str(root), "--all", "--format", "json"])
+    captured = capsys.readouterr()
+    if not captured.out.strip():
+        return exit_code, [], captured.err
+    report = Report.model_validate_json(captured.out)
+    errors = [
+        (finding.path, finding.line, finding.column, finding.rule)
+        for finding in report.findings
+        if finding.severity == "error"
+    ]
+    return exit_code, errors, captured.err
+
+
+def test_element_write_conflict_keeps_parameter_property_withdrawn(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    snippet = (
+        _PROPERTY_CLASS + "class Other {value=1;} const items=[new Item(1)]; "
+        "const a=items[0]; items[0]=new Other(); console.log(a.value);"
+    )
+    exit_code, errors, _ = _audit_sources(tmp_path, capsys, snippet)
+    assert exit_code == 1
+    assert errors == [("models.ts", 1, 40, "unused.parameter")]
+
+
+def test_cross_file_element_write_keeps_matching_alias_property(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    exit_code, errors, _ = _audit_sources(
+        tmp_path,
+        capsys,
+        _PROPERTY_CLASS,
+        'import {Item as Alias} from "./models"; export const items=[new Alias(1)];',
+        'import {items} from "./use"; import {Item as Alias} from "./models"; '
+        "items[0]=new Alias(2); console.log(items[0].value);",
+    )
+    assert exit_code == 0
+    assert errors == []
+
+
+def test_constructor_field_base_does_not_inherit_hidden_property(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    snippet = (
+        _PROPERTY_CLASS
+        + "class Holder { constructor(public ctor: typeof Item) { this.ctor = ctor; } } "
+        "const Base=new Holder(Item).ctor; "
+        "export class Child extends Base { read() { return this.value; } }"
+    )
+    exit_code, errors, _ = _audit_sources(tmp_path, capsys, snippet)
+    assert exit_code == 1
+    assert errors == [("models.ts", 1, 40, "unused.parameter")]
+
+
+def test_loose_base_member_write_binds_property_owner(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    snippet = (
+        _PROPERTY_CLASS + "interface D { extra: Item; } class D {} class Parent { d: D=new D(); } "
+        "const Alias=Parent; "
+        "export class Child extends Alias { read() { "
+        "this.d.extra=new Item(1); return this.d.extra.value; } }"
+    )
+    exit_code, errors, _ = _audit_sources(tmp_path, capsys, snippet)
+    assert exit_code == 0
+    assert errors == []
+
+
+def test_indirect_member_write_keeps_inherited_property_used(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    snippet = (
+        _PROPERTY_CLASS + "class D extends Item {} export class Holder { "
+        "constructor(public d:D){this.d=d;} set(){this.d.value=2;} } "
+        "console.log(new D(1).value);"
+    )
+    exit_code, errors, stderr = _audit_sources(tmp_path, capsys, snippet)
+    assert exit_code == 0
+    assert errors == []
+    assert "AnalysisError" not in stderr
+    assert "Architecture gate error" not in stderr
+
+
+def test_direct_member_write_shadows_inherited_property(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    snippet = (
+        _PROPERTY_CLASS + "class D extends Item {} export class Holder { set(d:D){d.value=2;} } "
+        "console.log(new D(1).value);"
+    )
+    exit_code, errors, _ = _audit_sources(tmp_path, capsys, snippet)
+    assert exit_code == 1
+    assert errors == [("models.ts", 1, 40, "unused.parameter")]
+
+
+def test_cross_file_indirect_member_write_keeps_inherited_property_used(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    consumer = (
+        'import { Item } from "./models"; class D extends Item {} '
+        "export class Holder { constructor(public d:D){this.d=d;} "
+        "set(){this.d.value=2;} } console.log(new D(1).value);"
+    )
+    exit_code, errors, stderr = _audit_sources(tmp_path, capsys, _PROPERTY_CLASS, consumer)
+    assert exit_code == 0
+    assert errors == []
+    assert "AnalysisError" not in stderr
+    assert "Architecture gate error" not in stderr
+
+
+def test_mixed_language_self_referential_annotation_does_not_recurse(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _policy_root(tmp_path)
+    (tmp_path / "models.ts").write_text(_PROPERTY_CLASS + "console.log(new Item(1).value);")
+    (tmp_path / "reader.py").write_text(
+        "import datetime as dt\ndef read(dt: dt.date) -> int:\n    return dt.day\n"
+    )
+    exit_code = main(["--root", str(tmp_path), "--all", "--format", "json"])
+    captured = capsys.readouterr()
+    report = Report.model_validate_json(captured.out)
+    assert exit_code == 0
+    assert report.findings == ()
+    assert "AnalysisError" not in captured.err
+    assert "Architecture gate error" not in captured.err
+
+
+def test_type_query_annotation_terminates_with_baseline_unused_parameter(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    snippet = _PROPERTY_CLASS + ("export function read(x: typeof x.value) { return x.value; }")
+    exit_code, errors, stderr = _audit_sources(tmp_path, capsys, snippet)
+    assert exit_code == 1
+    assert errors == [("models.ts", 1, 40, "unused.parameter")]
+    assert "AnalysisError" not in stderr
+    assert "Architecture gate error" not in stderr
+
+
+def test_deep_parameter_property_member_chain_does_not_abort_scan(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    snippet = (
+        _PROPERTY_CLASS
+        + "console.log(new Item(1).value); "
+        + "export class Link { next: Link = this; } "
+        + "export function read(x: Link) { return x"
+        + ".next" * 340
+        + "; }"
+    )
+    exit_code, errors, stderr = _audit_sources(tmp_path, capsys, snippet)
+    assert exit_code == 0
+    assert errors == []
+    assert "AnalysisError" not in stderr
+    assert "Architecture gate error" not in stderr
+
+
+def test_long_alias_chain_keeps_parameter_property_size_finding(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    bindings = "".join(f"const x{index}=x{index - 1};" for index in range(1, 506))
+    snippet = (
+        _PROPERTY_CLASS
+        + "console.log(new Item(1).value); "
+        + "interface Link {next: Link} export function read(x0: Link) { "
+        + bindings
+        + "return x505.next; }"
+    )
+    exit_code, errors, stderr = _audit_sources(tmp_path, capsys, snippet)
+    assert exit_code == 1
+    assert errors == [("models.ts", 1, 127, "size.statements")]
+    assert "AnalysisError" not in stderr
+    assert "Architecture gate error" not in stderr
+
+
 @pytest.mark.parametrize("companion", ["", ".js", ".ts", ".tsx"])
 def test_rust_forwarding_chain_shares_a_session_with_script_snapshots(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], companion: str
@@ -439,3 +623,128 @@ def test_rust_forwarding_chain_survives_a_changed_script_snapshot(
         _git(tmp_path, "add", "view.ts")
     assert main(["--root", str(tmp_path), *options, "--format", "json"]) == 0
     assert _chain_findings(capsys) == []
+
+
+@pytest.mark.parametrize(
+    ("code", "exit_code", "errors"),
+    [
+        (
+            "export class Item { constructor(public value: number) {} } "
+            "class A extends Item {} class B extends Item {} const x=new B(1); "
+            "export class Writer {constructor(public x:A){this.x=x;} write(){x.value=2;} } "
+            "console.log(new A(1).value);",
+            0,
+            [],
+        ),
+        (
+            "export class Item { constructor(public value: number) {} } "
+            "class A extends Item {} class B extends Item {} const x=new B(1); "
+            "export class Writer {constructor(public x:A){this.x=x;} "
+            "write(){this.x.value=2;} } console.log(new A(1).value);",
+            0,
+            [],
+        ),
+        (
+            "export class Item { constructor(public value: number) {} } "
+            "class A extends Item {} class B extends Item {} const x=new B(1); "
+            "export class Writer {constructor(public x:A){this.x=x;} write(){x.value=2;} } "
+            "console.log(new B(1).value);",
+            1,
+            [("models.ts", 1, 40, "unused.parameter")],
+        ),
+    ],
+)
+def test_outer_variable_member_assignments_keep_distinct_symbol_state(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    code: str,
+    exit_code: int,
+    errors: list[tuple[str, int, int, str]],
+) -> None:
+    actual_exit, actual_errors, _ = _audit_sources(tmp_path, capsys, code)
+    assert actual_exit == exit_code
+    assert actual_errors == errors
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        _PROPERTY_CLASS
+        + "class Other {value=1;} interface A {link:Item;} interface B {link:Item;} "
+        "class A {} class B {} export function fill(x:A){for(x of [new B()]){"
+        "x.link=new Item(1);}} export function change(a:A){a.link=new Other();} "
+        "console.log(new B().link.value);",
+        _PROPERTY_CLASS
+        + "class Other {value=1;} interface A {link:Item;} interface B {link:Item;} "
+        "class A {} class B {} export function fill(x:A,bs:B[]){for(x of bs){"
+        "x.link=new Item(1);}} export function change(a:A){a.link=new Other();} "
+        "export function read(b:B){return b.link.value;}",
+    ],
+)
+def test_loop_reusing_parameter_keeps_distinct_member_state(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], snippet: str
+) -> None:
+    exit_code, errors, _ = _audit_sources(tmp_path, capsys, snippet)
+    assert exit_code == 0
+    assert errors == []
+
+
+@pytest.mark.parametrize(
+    ("body", "exit_code", "errors"),
+    [
+        (
+            "    @classmethod\n    def read(cls) -> int:\n        return cls.value",
+            0,
+            [],
+        ),
+        (
+            "    def read(self) -> int:\n        return self.value",
+            1,
+            [("reader.py", 3, 9, "unused.function")],
+        ),
+    ],
+)
+def test_python_implicit_receiver_reads_linked_parameter_property(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    body: str,
+    exit_code: int,
+    errors: list[tuple[str, int, int, str]],
+) -> None:
+    _policy_root(tmp_path)
+    (tmp_path / "models.ts").write_text(_PROPERTY_CLASS)
+    (tmp_path / "reader.py").write_text(
+        "from models import Item\nclass Child(Item):\n" + body + "\n"
+    )
+    actual_exit = main(["--root", str(tmp_path), "--all", "--format", "json"])
+    captured = capsys.readouterr()
+    report = Report.model_validate_json(captured.out)
+    actual_errors = [
+        (finding.path, finding.line, finding.column, finding.rule)
+        for finding in report.findings
+        if finding.severity == "error"
+    ]
+    assert actual_exit == exit_code
+    assert actual_errors == errors
+    assert "AnalysisError" not in captured.err
+    assert "Architecture gate error" not in captured.err
+
+
+def test_long_forward_type_query_parameter_chain_reports_baseline_diagnostics(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    params = ",".join([f"x{index}:typeof x{index + 1}.k" for index in range(143)] + ["x143:Link"])
+    snippet = (
+        _PROPERTY_CLASS
+        + "interface Link {k:Link;value:number;} export function f("
+        + params
+        + "){return x0.value;}"
+    )
+    exit_code, errors, stderr = _audit_sources(tmp_path, capsys, snippet)
+    assert exit_code == 1
+    assert Counter(rule for *_, rule in errors) == {
+        "unused.parameter": 144,
+        "size.parameters": 1,
+    }
+    assert "AnalysisError" not in stderr
+    assert "Architecture gate error" not in stderr
