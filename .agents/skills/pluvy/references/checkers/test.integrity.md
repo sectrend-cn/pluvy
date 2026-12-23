@@ -26,7 +26,12 @@ recognized assertion is a tautology only in these frozen positive forms: a
 literal-`true` assertion; a single-argument literal-`true` call whose name is not
 negated; an `assert` statement whose operands mirror on `==`/`is`, or an equality
 matcher whose expected and actual operands mirror; or a named positive-equality
-call from the per-language set. Negative and non-equality
+call from the per-language set. Before comparing a literal `true` or mirrored
+operands, the checker strips transparent parentheses that wrap a single
+expression, so `assert (true)`, `assertTrue((true))`, `expect((x)).toBe(x)` and
+`assert!((true))` match their unparenthesized forms; tuples such as
+`assert (value,)`, negated forms and non-equalities stay outside the set.
+Negative and non-equality
 forms such as `assertNotEqual`, `assertLess`, `assertFalse`, `assert.notEqual`,
 `assert_ne!` and `debug_assert_ne!` stay outside the set. The always-true matchers are `.not.toThrow()`,
 `toBeTruthy()` and `toBeDefined()`. Go does not claim mirrored or always-true
@@ -73,9 +78,11 @@ counts as the test's assertion. The `assert!`, `assert_eq!`, `assert_ne!`,
 `debug_assert!`, `debug_assert_eq!` and `debug_assert_ne!` macros and the print
 family (`println!`, `print!`, `eprintln!`, `eprint!`, `dbg!`) are recognized by
 final path segment (so `std::`/`core::` prefixes match identically). Tautology
-detection covers `assert!(true)`, `debug_assert!(true)`, mirrored operands of
-`assert_eq!`/`debug_assert_eq!`, and `assert!`/`debug_assert!` whose first
-argument (after stripping outer parentheses) has `==` as its outermost operator
+detection covers `assert!(true)` and `debug_assert!(true)` after stripping
+transparent outer parentheses, mirrored operands of
+`assert_eq!`/`debug_assert_eq!` after symmetric stripping, and
+`assert!`/`debug_assert!` whose first argument (after stripping parentheses) has
+`==` as its outermost operator
 with identical operand token spans (respecting Rust precedence, including unary
 operators such as `!` and `-` and grouping arguments by top-level commas while
 ignoring commas inside string literals, turbofish generics or nested

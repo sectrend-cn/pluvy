@@ -6,7 +6,7 @@ from tree_sitter import Node
 
 from pluvy.analysis.context import TreeContext
 from pluvy.languages.python.result_syntax import PythonResultSyntax
-from pluvy.parsing.treesitter import field, spelling, walk
+from pluvy.parsing.treesitter import field, node_text, spelling, walk
 from pluvy.semantics.model import ImportedName
 
 
@@ -155,7 +155,155 @@ class PythonSemanticSyntax(PythonResultSyntax):
         parent = node.parent
         if parent is not None and parent.type == "decorated_definition":
             return True
-        return parent is not None and parent.type == "module" and not name.startswith("_")
+        if parent is not None and parent.type == "module":
+            return not name.startswith("_")
+        return self._unittest_testcase_method(node, name, context)
+
+    def _unittest_testcase_method(self, node: Node, name: str, context: TreeContext) -> bool:
+        """Recognize methods the unittest loader discovers directly on a TestCase subclass."""
+        parent = node.parent
+        if parent is None or parent.type != "block" or not name.startswith("test"):
+            return False
+        owner = parent.parent
+        if owner is None or owner.type != "class_definition":
+            return False
+        return self._inherits_unittest_testcase(owner, context)
+
+    def _inherits_unittest_testcase(self, node: Node, context: TreeContext) -> bool:
+        """Check direct bases against a TestCase imported explicitly from unittest."""
+        bases = self.inherited_types(node)
+        if not bases:
+            return False
+        module_aliases, case_names = self._unittest_bindings(context, node)
+        return any(
+            self._is_unittest_testcase_base(base, module_aliases, case_names) for base in bases
+        )
+
+    def _unittest_bindings(
+        self, context: TreeContext, target: Node
+    ) -> tuple[frozenset[str], frozenset[str]]:
+        """Collect module-level unittest imports still in effect before a class."""
+        module_aliases: set[str] = set()
+        case_names: set[str] = set()
+        for statement in context.root.named_children:
+            if statement.end_byte > target.start_byte:
+                break
+            self._update_unittest_bindings(statement, module_aliases, case_names)
+        return frozenset(module_aliases), frozenset(case_names)
+
+    def _update_unittest_bindings(
+        self,
+        statement: Node,
+        module_aliases: set[str],
+        case_names: set[str],
+    ) -> None:
+        """Apply one module-level statement to the active unittest import bindings."""
+        if statement.type in {"import_statement", "import_from_statement"}:
+            for name in self._import_bindings(statement):
+                self._rebind_unittest_name(name, module_aliases, case_names)
+            if statement.type == "import_statement":
+                self._collect_unittest_module_aliases(statement, module_aliases)
+            else:
+                self._collect_unittest_case_names(statement, case_names)
+        elif statement.type in {"class_definition", "function_definition"}:
+            self._rebind_unittest_definition(statement, module_aliases, case_names)
+        elif statement.type == "decorated_definition":
+            self._rebind_unittest_definition(
+                field(statement, "definition"), module_aliases, case_names
+            )
+        elif statement.type == "expression_statement":
+            self._rebind_unittest_assignment(statement, module_aliases, case_names)
+
+    def _rebind_unittest_definition(
+        self, definition: Node | None, module_aliases: set[str], case_names: set[str]
+    ) -> None:
+        """Drop evidence shadowed by a module-level class or function definition."""
+        name = field(definition, "name") if definition is not None else None
+        if name is not None:
+            self._rebind_unittest_name(node_text(name), module_aliases, case_names)
+
+    def _import_bindings(self, statement: Node) -> tuple[str, ...]:
+        """Read the local names an import rebinds, keeping dotted package imports unchanged."""
+        names: list[str] = []
+        for entry in statement.children_by_field_name("name"):
+            if entry.type == "aliased_import":
+                alias = field(entry, "alias")
+                if alias is not None:
+                    names.append(node_text(alias))
+                continue
+            target = field(entry, "name") or entry
+            target_name = node_text(target)
+            if "." in target_name:
+                continue
+            names.append(target_name)
+        return tuple(names)
+
+    def _rebind_unittest_name(
+        self, name: str, module_aliases: set[str], case_names: set[str]
+    ) -> None:
+        """Drop unittest import evidence shadowed by an explicit module-level rebinding."""
+        module_aliases.discard(name)
+        case_names.discard(name)
+
+    def _rebind_unittest_assignment(
+        self, statement: Node, module_aliases: set[str], case_names: set[str]
+    ) -> None:
+        """Drop evidence shadowed by a top-level assignment to one identifier."""
+        assignment = next(
+            (child for child in statement.named_children if child.type == "assignment"),
+            None,
+        )
+        left = field(assignment, "left") if assignment is not None else None
+        if left is not None and left.type == "identifier":
+            self._rebind_unittest_name(node_text(left), module_aliases, case_names)
+
+    def _collect_unittest_module_aliases(self, statement: Node, aliases: set[str]) -> None:
+        """Record module bindings whose imported module is exactly unittest."""
+        for entry in statement.children_by_field_name("name"):
+            if entry.type == "aliased_import":
+                target = field(entry, "name")
+                alias = field(entry, "alias")
+            else:
+                target, alias = entry, None
+            if target is not None and node_text(target) == "unittest":
+                aliases.add(node_text(alias) if alias is not None else "unittest")
+
+    def _collect_unittest_case_names(self, statement: Node, names: set[str]) -> None:
+        """Record bindings named by from-unittest imports of TestCase."""
+        module = field(statement, "module_name")
+        if module is None or node_text(module) != "unittest":
+            return
+        for entry in statement.children_by_field_name("name"):
+            if entry.type == "aliased_import":
+                target = field(entry, "name")
+                alias = field(entry, "alias")
+            else:
+                target, alias = entry, None
+            if target is None or node_text(target) != "TestCase":
+                continue
+            names.add(node_text(alias) if alias is not None else "TestCase")
+
+    def _is_unittest_testcase_base(
+        self,
+        base: Node,
+        module_aliases: frozenset[str],
+        case_names: frozenset[str],
+    ) -> bool:
+        """Match only direct unittest.TestCase attributes or imported TestCase identifiers."""
+        if base.type == "identifier":
+            return node_text(base) in case_names
+        if base.type != "attribute":
+            return False
+        owner = field(base, "object")
+        attribute = field(base, "attribute")
+        return (
+            owner is not None
+            and owner.type == "identifier"
+            and node_text(owner) in module_aliases
+            and attribute is not None
+            and attribute.type == "identifier"
+            and node_text(attribute) == "TestCase"
+        )
 
     def imports(self, context: TreeContext) -> tuple[ImportedName, ...]:
         result: list[ImportedName] = []

@@ -28,6 +28,17 @@ _CONTROL_STATEMENTS = frozenset(
 )
 
 
+def _unwrapped(node: Node) -> Node:
+    """Strip only transparent parentheses that wrap a single expression."""
+    current = node
+    while current.type == "parenthesized_expression":
+        children = tuple(child for child in current.named_children if not child.is_extra)
+        if len(children) != 1:
+            break
+        current = children[0]
+    return current
+
+
 def _arguments(call: Node) -> tuple[Node, ...]:
     arguments = field(call, "arguments")
     if arguments is None:
@@ -56,14 +67,16 @@ def _has_test_annotation(method: Node) -> bool:
 
 def _pair_mirrored(call: Node) -> bool:
     arguments = _arguments(call)
-    return len(arguments) == 2 and node_text(arguments[0]) == node_text(arguments[1])
+    return len(arguments) == 2 and node_text(_unwrapped(arguments[0])) == node_text(
+        _unwrapped(arguments[1])
+    )
 
 
 def _assert_statement_mirrored(statement: Node) -> bool:
     expressions = statement.named_children
     if not expressions:
         return False
-    expression = expressions[0]
+    expression = _unwrapped(expressions[0])
     if expression.type == "true":
         return True
     if expression.type != "binary_expression":
@@ -76,14 +89,14 @@ def _assert_statement_mirrored(statement: Node) -> bool:
         and operator.type == "=="
         and left is not None
         and right is not None
-        and node_text(left) == node_text(right)
+        and node_text(_unwrapped(left)) == node_text(_unwrapped(right))
     )
 
 
 def _call_mirrored(call: Node) -> bool:
     name = _call_name(call)
     arguments = _arguments(call)
-    if name == "assertTrue" and len(arguments) == 1 and arguments[0].type == "true":
+    if name == "assertTrue" and len(arguments) == 1 and _unwrapped(arguments[0]).type == "true":
         return True
     return name in _EQUALITY_ASSERTIONS and _pair_mirrored(call)
 
