@@ -26,9 +26,15 @@ recognized assertion is a tautology only in these frozen positive forms: a
 literal-`true` assertion; a single-argument literal-`true` call whose name is not
 negated; an `assert` statement whose operands mirror on `==`/`is`, or an equality
 matcher whose expected and actual operands mirror; or a named positive-equality
-call from the per-language set. Before comparing a literal `true` or mirrored
-operands, the checker strips transparent parentheses that wrap a single
-expression, so `assert (true)`, `assertTrue((true))`, `expect((x)).toBe(x)` and
+call from the per-language set. Operands mirror only when neither side is a
+call: `assert next(values) == next(values)`,
+`expect(service.run()).toEqual(service.run())` and
+`assertEquals(service.run(), service.run())` evaluate each side independently
+and are not tautologies, while literal `true` and identical operands that are
+not calls (a variable, attribute or index access such as `x`, `a.b` or
+`items[0]`) still are. Before comparing a literal `true` or mirrored operands,
+the checker strips transparent parentheses that wrap a single expression, so
+`assert (true)`, `assertTrue((true))`, `expect((x)).toBe(x)` and
 `assert!((true))` match their unparenthesized forms; tuples such as
 `assert (value,)`, negated forms and non-equalities stay outside the set.
 Negative and non-equality
@@ -37,6 +43,11 @@ forms such as `assertNotEqual`, `assertLess`, `assertFalse`, `assert.notEqual`,
 `toBeTruthy()` and `toBeDefined()`. Go does not claim mirrored or always-true
 forms. Each assertion site produces at most one diagnostic, and a test containing
 both kinds reports each defective site separately.
+When test declarations are nested (a local test class inside a Python test
+function or a Java `@Test` method, or `test(...)`/`it(...)` inside another
+`test(...)`/`it(...)` callback), an assertion belongs to its nearest enclosing
+declaration that recognizes it and is reported once under that test's name,
+while still counting toward every enclosing test's assertion count.
 
 A test with no recognized assertion is vacuous only when its body also has no
 unrecognized call and no failable statement recognized for its language.
@@ -103,6 +114,12 @@ with identical operand token spans (respecting Rust precedence, including unary
 operators such as `!` and `-` and grouping arguments by top-level commas while
 ignoring commas inside string literals, turbofish generics or nested
 delimiters; optional format messages follow the assertion operands).
+An operand that is exactly one call is never mirrored: a callee path (identifiers
+joined by `::` or `.`, optionally with turbofish generics, a preceding call or
+index) applied to an argument list `(…)`, including tuple-struct and enum-variant
+constructors such as `Ok(1)`. An operand that only contains a call inside a larger
+expression (`f() + 1`, `bits >> (n - 1)`, `&f()`) and a macro invocation such as
+`format!("{value}")` are compared by token span.
 `assert_ne!` and `debug_assert_ne!` are recognized assertions and never report
 tautologies. Control-flow and abort statements for the conservative
 missing-assertion check are `if`, `while`, `loop`, `for`, `match`, `return`,
@@ -155,7 +172,8 @@ missing-assertion check. In JavaScript, a bare identifier call such as
 `assertSame(x, x)` is not mirrored; only members of an `assert`/`_assert` root
 use the equality set. Identical spelling is not data flow, so
 `assert result == service` is not a tautology even when both
-names refer to the same value, and a call versus a literal is not a tautology.
+names refer to the same value, and a call versus a literal, or two identical
+calls (each side is evaluated independently), is not a tautology.
 JavaScript declaration recognition covers only `it(...)` and `test(...)`, so
 `xit`, `xtest`, `it.only`, `test.skip` and `it.each` variants are not test
 declarations and their assertions are missed. Go recognizes `Error`, `Errorf`,

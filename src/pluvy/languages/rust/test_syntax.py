@@ -3,7 +3,7 @@
 from tree_sitter import Node
 
 from pluvy.languages.rust.attributes import _attribute_paths
-from pluvy.languages.rust.captures import _token_groups, _top_level_operators
+from pluvy.languages.rust.captures import _angle_depth, _token_groups, _top_level_operators
 from pluvy.languages.rust.imports import COMMENTS, _path_text
 from pluvy.parsing.treesitter import field, node_text, walk
 from pluvy.semantics.testing.contracts import TestAssertion, TestDeclaration
@@ -13,6 +13,7 @@ _TAUTOLOGY_EQUALITY = frozenset({"assert_eq", "debug_assert_eq"})
 _TRUTH = frozenset({"assert", "debug_assert"})
 _PRINTS = frozenset({"println", "print", "eprintln", "eprint", "dbg"})
 _COMMENTS = COMMENTS
+_PATH_IDENTIFIERS = frozenset({"identifier", "self", "super", "crate"})
 _CONTROL = frozenset(
     {
         "if_expression",
@@ -100,6 +101,56 @@ def _unwrapped(group: tuple[Node, ...]) -> tuple[Node, ...]:
     return tokens
 
 
+def _argument_list(token: Node) -> bool:
+    """Report a token tree that opens a parenthesized argument list."""
+    return token.type == "token_tree" and bool(token.children) and token.children[0].type == "("
+
+
+def _path_token(token: Node, previous: Node | None, depth: int) -> bool:
+    """Report one callee path token read at the angle depth before it."""
+    if depth > 0:
+        return True
+    if token.type == "token_tree":
+        return True
+    if token.is_named:
+        return token.type in _PATH_IDENTIFIERS or token.type == "integer_literal"
+    if token.type in {".", "::"}:
+        return True
+    return token.type == "<" and previous is not None and previous.type == "::"
+
+
+def _callee_depth(tokens: tuple[Node, ...]) -> int | None:
+    """Track turbofish angle depth across a callee path, or None if it is not one."""
+    depth = 0
+    previous: Node | None = None
+    for token in tokens:
+        if not _path_token(token, previous, depth):
+            return None
+        depth = _angle_depth(token, previous, depth)
+        previous = token
+    return depth
+
+
+def _callee_end(token: Node, depth: int) -> bool:
+    """Report whether a token can end the callee before its argument list."""
+    if token.type == "token_tree":
+        return bool(token.children) and token.children[-1].type in {")", "]"}
+    if token.is_named:
+        return token.type in _PATH_IDENTIFIERS
+    return token.type in {">", ">>"} and depth > 0
+
+
+def _call_operand(tokens: tuple[Node, ...]) -> bool:
+    """Report whether an operand is exactly one call applied to an argument list."""
+    unwrapped = _unwrapped(tokens)
+    if len(unwrapped) < 2 or not _argument_list(unwrapped[-1]):
+        return False
+    depth = _callee_depth(unwrapped[:-2])
+    if depth is None:
+        return False
+    return _callee_end(unwrapped[-2], depth)
+
+
 def _equality_mirrored(node: Node, group: tuple[Node, ...]) -> bool:
     """Report a mirrored positive comparison whose outermost operator is ==."""
     tokens = _unwrapped(group)
@@ -109,7 +160,11 @@ def _equality_mirrored(node: Node, group: tuple[Node, ...]) -> bool:
     index = next(position for position, token in enumerate(tokens) if token.id == operator.id)
     if index == 0 or index + 1 == len(tokens):
         return False
-    return _bytes(node, _unwrapped(tokens[:index])) == _bytes(node, _unwrapped(tokens[index + 1 :]))
+    left = tokens[:index]
+    right = tokens[index + 1 :]
+    if _call_operand(left) or _call_operand(right):
+        return False
+    return _bytes(node, _unwrapped(left)) == _bytes(node, _unwrapped(right))
 
 
 def _mirrored(node: Node) -> bool:
@@ -119,9 +174,12 @@ def _mirrored(node: Node) -> bool:
     if name in _TRUTH:
         return _bytes(node, _unwrapped(groups[0])) == b"true" or _equality_mirrored(node, groups[0])
     if name in _TAUTOLOGY_EQUALITY:
-        return len(groups) >= 2 and _bytes(node, _unwrapped(groups[0])) == _bytes(
-            node, _unwrapped(groups[1])
-        )
+        if len(groups) < 2:
+            return False
+        left, right = groups[0], groups[1]
+        if _call_operand(left) or _call_operand(right):
+            return False
+        return _bytes(node, _unwrapped(left)) == _bytes(node, _unwrapped(right))
     return False
 
 

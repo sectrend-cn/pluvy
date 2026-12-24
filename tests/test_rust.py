@@ -1810,6 +1810,7 @@ def test_rust_configured_macro_slots_count_after_the_format_string(
         "assert!(!true);",
         "assert_eq!(-1, 1);",
         "assert_eq!(pick::<u8, u8>(1), 2);",
+        "assert_eq!(pick::<u8, u8>(value), pick::<u8, u8>(value));",
         "assert!(value != value);",
         "assert!(first == second);",
         "assert_ne!(value, value);",
@@ -1830,7 +1831,6 @@ def test_rust_non_mirrored_assertions_are_not_tautologies(body: str) -> None:
     [
         "assert!(value == value);",
         "debug_assert!(value == value);",
-        "assert_eq!(pick::<u8, u8>(value), pick::<u8, u8>(value));",
         "assert!(true);",
         "assert_eq!(-1, -1);",
     ],
@@ -2690,23 +2690,9 @@ def test_rust_assertion_mirroring_uses_the_outer_operator(body: str, reported: b
 @pytest.mark.parametrize(
     ("body", "reported"),
     [
-        (
-            "let value = Vec::<Vec<u8>>::new(); "
-            "assert_eq!(pick::<Vec<Vec<u8>>, u8>(value.clone()), "
-            "pick::<Vec<Vec<u8>>, u8>(value.clone()));",
-            True,
-        ),
-        (
-            "let value = 1u8; "
-            "assert_eq!(pick::/* reviewed */<u8, u8>(value), "
-            "pick::/* reviewed */<u8, u8>(value));",
-            True,
-        ),
-        (
-            "let value = Vec::<Vec<u8>>::new(); let other = Vec::<Vec<u8>>::new(); "
-            "assert_eq!(pick::<Vec<Vec<u8>>, u8>(value), pick::<Vec<Vec<u8>>, u8>(other));",
-            False,
-        ),
+        ("assert_eq!(pick::<Vec<Vec<u8>>, u8>, pick::<Vec<Vec<u8>>, u8>);", True),
+        ("assert_eq!(pick::/* reviewed */<u8, u8>, pick::/* reviewed */<u8, u8>);", True),
+        ("assert_eq!(pick::<Vec<Vec<u8>>, u8>, pick::<Vec<Vec<u8>>, i8>);", False),
     ],
 )
 def test_rust_nested_turbofish_keeps_assertion_operands_whole(body: str, reported: bool) -> None:
