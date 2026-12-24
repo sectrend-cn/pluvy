@@ -187,14 +187,14 @@ no checker switch of its own and brings the built-in diagnostic IDs to 30.
 |---|---|---|
 | [`structure.guarded_projection`](references/checkers/structure.guarded_projection.md) | Repeated guarded field copies in one local region (three distinct destination fields by default) | All |
 | [`function_size`](references/checkers/function_size.md) | Function lines, statements, complexity, nesting and parameters; one switch for five diagnostics | All |
-| [`test.integrity`](references/checkers/test.integrity.md) | Tautological assertions and tests without a meaningful assertion; one switch for two diagnostics | All |
-| [`test.deletion`](references/checkers/test.deletion.md) | Removed test files, assertion erosion and changed snapshot paths in changed audits; one run-level diagnostic with error and warning forms | All; run-level |
+| [`test.integrity`](references/checkers/test.integrity.md) | Tautological assertions (excluding call operands, attributed once to the nearest enclosing declaration that recognizes them) and tests without a meaningful assertion; one switch for two diagnostics | All |
+| [`test.deletion`](references/checkers/test.deletion.md) | Removed test files, assertion erosion (pairing net-new exact-name declarations across changed or new test files as moves and deducting moved assertion sites from every collecting declaration) and changed snapshot paths in changed audits; one run-level diagnostic with error and warning forms | All; run-level |
 | [`flow.handling`](references/checkers/flow.handling.md) | Swallowed exception handlers and long `??` chains whose defaults are all bare literals; one switch for two diagnostics | Python, Java, JavaScript, JSX, TypeScript, TSX |
 | [`type.contract`](references/checkers/type.contract.md) | Aggregated nullable declarations, bare nullish fallbacks and oversized unions; one switch for two diagnostics | TypeScript, TSX |
 | [`type.annotation`](references/checkers/type.annotation.md) | Broad or bare Python annotations and invalid forward annotations | Python |
 | [`type.signature`](references/checkers/type.signature.md) | Missing Python parameter and return annotations | Python |
 | [`type.broad`](references/checkers/type.broad.md) | Recognized broad type markers and JSON serialization outside proven outputs and permitted library inputs | All; markers differ per language |
-| [`type.boundary`](references/checkers/type.boundary.md) | Recognized library results and callback inputs used without typed conversion | All |
+| [`type.boundary`](references/checkers/type.boundary.md) | Recognized library results and callback inputs used without typed conversion, plus a non-blocking full-audit (`--all`) warning anchored at the policy file for each unmatched `third_party_modules` declaration | All |
 | [`unused.parameter`](references/checkers/unused.parameter.md) | Parameters without resolved read usage | All |
 | [`unused.function`](references/checkers/unused.function.md) | Non-exported functions and methods without resolved references | All |
 | [`unused.field`](references/checkers/unused.field.md) | Fields without reads; initialization and writes alone do not count | All |

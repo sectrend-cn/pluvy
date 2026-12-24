@@ -244,21 +244,21 @@ Approvals granted in other projects do not transfer here.
 | --- | --- |
 | `size.lines` / `size.statements` | Function token-bearing line span / statement count |
 | `size.complexity` / `size.nesting` | Decisions and nested control nodes |
-| `size.parameters` | Explicit parameter count including grouped Go names; Rust `self` receivers are excluded |
+| `size.parameters` | Explicit parameter count including grouped Go names; Go receivers, Python `self`/`cls` (including annotated forms such as `self: Self` and `cls: type[Self]`) and Rust `self` receivers are excluded |
 | `structure.guarded_projection` | Distinct guarded field projections in consecutive local statement/literal regions across all supported languages |
-| `type.annotation` | Recognized broad/bare Python annotations and forward annotations |
+| `type.annotation` | Recognized broad/bare Python annotations and forward annotations; nested broad markers anchor their own marker nodes while forward-string annotations anchor the source string expression |
 | `type.signature` | Missing Python parameter/return annotations |
 | `type.broad` | Recognized Python typing markers and internal `json.dumps`/pydantic `dump_json`/`model_dump_json` erasure, JS/TS `JSON.stringify` erasure, recognized Go/Java/`serde_json` serializer erasure, TS broad/empty types, Go empty interfaces/`any`, Java `Object`, unbounded wildcards and recognized raw collections, Rust `dyn Any` and `serde_json::Value` paths |
 | `type.nullable` | Aggregated optional or nullable properties per TypeScript/TSX type declaration and bare nullish fallbacks per innermost function body |
 | `type.union` | Non-nullish members per TypeScript/TSX union expression after removing `null` and `undefined` |
-| `type.boundary` | Recognized third-party outputs used without typed ingress conversion |
+| `type.boundary` | Recognized third-party outputs used without typed ingress conversion; full audits (`--all`) also emit one non-blocking policy-anchored warning per `third_party_modules` declaration matching no selected source import |
 | `unused.parameter` | Declared parameters without resolved read usage |
 | `unused.function` | Non-exported functions and methods without resolved references |
 | `unused.field` | Fields without reads; initialization and writes do not count |
 | `unused.return` | Warning for a known non-void result discarded at a call site |
-| `test.tautology` | Mirrored positive-equality assertion operands and literal-true assertions (negative and inequality assertions such as `assertNotEqual`, `assert_ne!` and `debug_assert_ne!` are excluded) |
+| `test.tautology` | Mirrored positive-equality assertion operands (excluding comparisons where either side is a call expression) and literal-true assertions (negative and inequality assertions such as `assertNotEqual`, `assert_ne!` and `debug_assert_ne!` are excluded); assertions inside nested test declarations belong to their nearest enclosing declaration that recognizes them and report once |
 | `test.vacuous` | Always-true matchers, assertion-free test bodies and snapshot-only tests (snapshot-only warnings) |
-| `test.deletion` | Changed-audit baseline comparison: deleted test-file baseline parsing, test declaration multisets, assertion counts against `removed_assertions`, and snapshot path globs |
+| `test.deletion` | Changed-audit baseline comparison: deleted test-file baseline parsing, test declaration multisets (pairing removed declarations with net-new exact-name declarations in other changed or new test files in the same changed set as moves and deducting moved baseline assertion sites from every declaration that collected them), assertion counts against `removed_assertions`, and snapshot path globs |
 | `flow.swallow` | Wide catch/except handler or `.catch` callback without language-recognized failure propagation (re-throw in all supported languages, plus in Python a current-scope nonzero integer `return`, exact `sys.exit` with a nonzero integer or string argument, or a bare-name `= True` flag read in `finally` or later direct statements) |
 | `flow.fallback` | `??` chain whose operator count exceeds `max_chain` while every direct default is a bare non-nullish literal |
 | `type.assertion` | Python typing casts, TS assertions except `as const`, TS non-null assertions, Java reference casts, Rust pointer `as` casts and `std::mem`/`core::mem` `transmute`/`transmute_copy` call sites |
@@ -282,7 +282,9 @@ adapters may extend a configured crate root to sub-items imported from that
 external crate (Rust), while keyword roots (`crate`, `self`, `super`)—including
 whole-root aliases such as `use crate as api;` or `use crate::{self as api};`
 (Rust allows a whole-root alias only for `crate`)—stay
-internal.
+internal. During full audits (`--all`), each `third_party_modules` declaration
+that matches no selected source import emits one non-blocking `type.boundary`
+warning anchored at the policy file.
 See [Boundaries, usage and serialization](serialization-boundaries.md#third-party-boundaries-and-usage)
 for directional examples and semantic resolution limits.
 
@@ -307,9 +309,12 @@ Ownership and placement still apply to every changed file. Reports disclose this
 scope; full audits expose historical debt.
 
 Known limitation: an edit inside an existing multi-line class field declaration that does not touch
-the diagnostic anchor line (the member's first line) loses member-anchored aggregate or multi-line
-diagnostics in the change modes; `type.broad`, `type.annotation` and `structure.guarded_projection`
-are lost the same way. Change scopes do not expand class members; use `--all` to audit such edits.
+a diagnostic's anchor line (for example, the member's first line for member-anchored aggregate or
+multi-line diagnostics, or a nested broad marker's own node line for Python annotations, while
+forward-string annotations still anchor the source string expression) loses diagnostics anchored on
+untouched lines in the change modes; `type.broad`, `type.annotation` and
+`structure.guarded_projection` are lost the same way. Change scopes do not expand class members;
+use `--all` to audit such edits.
 
 Configuration changes require architecture review;
 neither excluding debt nor increasing limits is remediation.
