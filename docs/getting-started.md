@@ -337,6 +337,10 @@ Additional runtime rules:
 - `--format json` outputs `mode`, `scope`, `files`, `usage_files`, `disabled_checkers` and
   `findings` (each with `severity`). Treat the JSON fields as implementation-defined across minor
   upgrades rather than a frozen external schema.
+- When `stdout` cannot encode the report, the run exits `2` and prints one
+  `Architecture gate error: …` line to `stderr`. Text reports escape control characters in finding
+  paths and messages so every diagnostic stays on one line, while `--format json` keeps the
+  original field values.
 
 ### Troubleshooting
 
