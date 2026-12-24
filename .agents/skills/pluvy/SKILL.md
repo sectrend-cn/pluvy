@@ -236,10 +236,12 @@ Key differences:
   warnings, `test.deletion` reports a changed snapshot path as a warning, and
   full audits (`--all`) emit liveness warnings for `policy.include` and for
   unmatched path patterns in `architecture.owner`, `architecture.import`,
-  `architecture.structure` and `architecture.object_model`. `policy.include` is
+  `architecture.structure` and `architecture.object_model`, plus one
+  `type.boundary` warning per unmatched `third_party_modules` declaration (see
+  [`type.boundary`](references/checkers/type.boundary.md)). `policy.include` is
   a run-level warning with no checker switch of its own; architecture violations
-  remain errors, and only dead path patterns warn. Warnings never change the
-  exit code.
+  remain errors, and only dead path patterns or declarations that match nothing
+  warn. Warnings never change the exit code.
 - One Python annotation can report twice: `typing.Any` triggers both
   `type.annotation` and `type.broad`.
 - `architecture.object_model` is registered by every analyzer, but candidate

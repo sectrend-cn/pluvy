@@ -223,7 +223,12 @@ no checker switch of its own and brings the built-in diagnostic IDs to 30.
 Full-audit liveness warnings also cover unmatched path patterns in
 `architecture.owner`, `architecture.import`, `architecture.structure` and
 `architecture.object_model`; architecture violations remain errors, only dead
-path patterns warn, and warnings do not change the exit code. Language syntax,
+path patterns warn, and warnings do not change the exit code. An unmatched
+`third_party_modules` declaration similarly emits one non-blocking
+`type.boundary` warning during `--all`, anchored at the policy file; an empty
+list and `--base`/`--staged` runs stay silent. Matching uses each language
+adapter's import classification, including Rust crate roots, and disabling
+`type.boundary` also disables this warning. Language syntax,
 region boundaries and a configuration example are documented in
 [the guarded projection checker reference](../.agents/skills/pluvy/references/checkers/structure.guarded_projection.md).
 Custom plugin settings continue

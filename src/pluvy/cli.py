@@ -12,7 +12,7 @@ from pluvy.diagnostics import AnalysisError, Finding, GateError, Report
 from pluvy.engine import registry
 from pluvy.plugins.registry import AnalyzerRegistry
 from pluvy.policy.models import Policy
-from pluvy.policy.validation import pattern_warnings
+from pluvy.policy.validation import configured_module_warnings, pattern_warnings
 from pluvy.semantics.testing.gate import TestDeletionGate
 from pluvy.snapshots import (
     Selection,
@@ -122,11 +122,14 @@ def main(arguments: list[str] | None = None, analyzers: AnalyzerRegistry | None 
         evidence = _usage_evidence(selection, inputs, policy, analyzers)
         validation = _validation_findings(selection, inputs, policy, options.config)
         session = AnalysisSession(policy)
+        analyzed = analyzers.analyze_sources(inputs, policy, evidence, session)
+        module_validation = _configured_module_findings(selection, policy, options.config, session)
         findings = tuple(
             sorted(
                 (
                     *validation,
-                    *analyzers.analyze_sources(inputs, policy, evidence, session),
+                    *analyzed,
+                    *module_validation,
                     *_deletion_findings(selection, inputs, policy, analyzers, session),
                 ),
                 key=_sort_key,
@@ -159,6 +162,21 @@ def _validation_findings(
         policy,
         config_path,
         tuple(source.path for source in inputs),
+    )
+
+
+def _configured_module_findings(
+    selection: Selection,
+    policy: Policy,
+    config_path: str,
+    session: AnalysisSession,
+) -> tuple[Finding, ...]:
+    if selection.mode != "all":
+        return ()
+    return configured_module_warnings(
+        policy,
+        config_path,
+        session.configured_module_usage.matched_modules(),
     )
 
 

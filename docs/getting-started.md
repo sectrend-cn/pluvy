@@ -366,9 +366,12 @@ Additional runtime rules:
 Full audits (`--all`) also report non-blocking policy liveness warnings anchored at
 `.pluvy/pluvy.json:1:1`: `policy.include` (a run-level warning with no checker switch of its
 own) and unmatched path patterns in `architecture.owner`, `architecture.import`,
-`architecture.structure` and `architecture.object_model`. Architecture violations remain errors;
-only patterns that match no selected source file warn, and warnings never change the exit code.
-Fix or remove stale patterns instead of suppressing them.
+`architecture.structure` and `architecture.object_model`, plus one `type.boundary` warning per
+unmatched `third_party_modules` declaration (see the
+[`type.boundary` checker](../.agents/skills/pluvy/references/checkers/type.boundary.md)).
+Architecture violations remain errors; only patterns or declarations that match nothing warn,
+and warnings never change the exit code. Fix or remove stale patterns or declarations instead
+of suppressing them.
 
 ### Debt semantics
 
