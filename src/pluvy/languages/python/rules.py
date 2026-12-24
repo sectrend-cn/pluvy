@@ -1,5 +1,6 @@
 """Python contract checks over the shared tree-sitter source context."""
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 import tree_sitter_python
@@ -9,8 +10,8 @@ from tree_sitter import Node, Parser
 from pluvy.analysis.context import TreeContext
 from pluvy.analysis.requirements import RuleRequirements
 from pluvy.diagnostics import Finding
+from pluvy.languages.python.import_aliases import ImportAliases
 from pluvy.languages.python.type_syntax import (
-    _aliases,
     _expression,
     _expression_name,
     _name,
@@ -44,6 +45,8 @@ _BARE = frozenset(
     }
 )
 
+type _AnnotationIssue = tuple[Node, str]
+
 
 def _finding(source: Source, node: Node, rule: str, message: str) -> Finding:
     return Finding(
@@ -74,6 +77,8 @@ def _string_value(node: Node) -> str | None:
     if node.type == "concatenated_string":
         parts: list[str] = []
         for child in node.named_children:
+            if child.type in _NON_EXPRESSION:
+                continue
             value = _string_value(child)
             if value is None:
                 return None
@@ -100,19 +105,21 @@ def _decode_string(node: Node, prefix: str) -> str | None:
         return None
 
 
-def _forward_issues(annotation: str, aliases: dict[str, str]) -> tuple[str, ...]:
+def _forward_issues(
+    annotation: str, aliases: Mapping[str, str], anchor: Node
+) -> tuple[_AnnotationIssue, ...]:
     tree = Parser(Grammar(tree_sitter_python.language())).parse(annotation.encode("utf-8"))
     root = tree.root_node
     statements = tuple(child for child in root.named_children if child.type != "comment")
     if root.has_error or len(statements) != 1:
-        return ("Invalid forward type annotation",)
+        return ((anchor, "Invalid forward type annotation"),)
     statement = statements[0]
     if statement.type != "expression_statement" or statement.named_child_count != 1:
-        return ("Invalid forward type annotation",)
+        return ((anchor, "Invalid forward type annotation"),)
     expression = statement.named_children[0]
     if expression.type in {"assignment", "augmented_assignment", "yield"}:
-        return ("Invalid forward type annotation",)
-    return _annotation_issues(expression, aliases)
+        return ((anchor, "Invalid forward type annotation"),)
+    return tuple((anchor, message) for _, message in _annotation_issues(expression, aliases))
 
 
 def _generic_arguments(arguments: list[Node]) -> list[Node]:
@@ -144,25 +151,36 @@ def _is_ast_reference(qualified: str) -> bool:
     return qualified.startswith("ast.")
 
 
-def _generic_issues(expression: Node, aliases: dict[str, str]) -> tuple[str, ...]:
+def _generic_base_issues(
+    base: Node | None, name: str, arguments: list[Node]
+) -> list[_AnnotationIssue]:
+    if base is None:
+        return []
+    issues: list[_AnnotationIssue] = []
+    if name in _BROAD:
+        issues.append((base, f"Preserve a concrete contract instead of {name}"))
+    if name == "Callable" and _has_ellipsis(arguments):
+        issues.append((base, "Preserve Callable parameter types instead of ellipsis"))
+    return issues
+
+
+def _generic_issues(expression: Node, aliases: Mapping[str, str]) -> tuple[_AnnotationIssue, ...]:
     base, arguments = _generic_parts(expression)
+    base = _expression(base) if base is not None else None
     name = _name(base, aliases).rsplit(".", 1)[-1] if base is not None else ""
     if name == "Literal":
         return ()
     if name == "Annotated" and arguments:
         return _annotation_issues(arguments[0], aliases)
     issues = [issue for argument in arguments for issue in _annotation_issues(argument, aliases)]
-    if name in _BROAD:
-        issues.append(f"Preserve a concrete contract instead of {name}")
-    if name == "Callable" and _has_ellipsis(arguments):
-        issues.append("Preserve Callable parameter types instead of ellipsis")
+    issues.extend(_generic_base_issues(base, name, arguments))
     return tuple(issues)
 
 
-def _string_issues(expression: Node, aliases: dict[str, str]) -> tuple[str, ...]:
+def _string_issues(expression: Node, aliases: Mapping[str, str]) -> tuple[_AnnotationIssue, ...]:
     value = _string_value(expression)
     if value is not None:
-        return _forward_issues(value, aliases)
+        return _forward_issues(value, aliases, expression)
     return tuple(
         issue
         for child in expression.named_children
@@ -171,7 +189,10 @@ def _string_issues(expression: Node, aliases: dict[str, str]) -> tuple[str, ...]
     )
 
 
-def _annotation_issues(expression: Node, aliases: dict[str, str]) -> tuple[str, ...]:
+def _annotation_issues(
+    expression: Node, aliases: Mapping[str, str]
+) -> tuple[_AnnotationIssue, ...]:
+    expression = _expression(expression)
     if expression.type in {"string", "concatenated_string"}:
         return _string_issues(expression, aliases)
     if expression.type in {"generic_type", "subscript"}:
@@ -179,11 +200,11 @@ def _annotation_issues(expression: Node, aliases: dict[str, str]) -> tuple[str, 
     qualified = _name(expression, aliases)
     name = qualified.rsplit(".", 1)[-1]
     if name in _BROAD:
-        return (f"Preserve a concrete contract instead of {name}",)
+        return ((expression, f"Preserve a concrete contract instead of {name}"),)
     if name in _BARE:
         if _is_ast_reference(qualified):
             return ()
-        return (f"Supply concrete element types for {name}",)
+        return ((expression, f"Supply concrete element types for {name}"),)
     return tuple(
         issue for child in expression.named_children for issue in _annotation_issues(child, aliases)
     )
@@ -234,7 +255,7 @@ def _signature_findings(source: Source, node: Node) -> tuple[Finding, ...]:
     )
 
 
-def _escape_findings(source: Source, node: Node, aliases: dict[str, str]) -> tuple[Finding, ...]:
+def _escape_findings(source: Source, node: Node, aliases: Mapping[str, str]) -> tuple[Finding, ...]:
     callee = field(node, "function") if node.type == "call" else None
     if callee is not None:
         name = _name(callee, aliases)
@@ -267,18 +288,18 @@ class PythonTypeRule:
     )
 
     def check(self, context: TreeContext) -> tuple[Finding, ...]:
-        aliases = _aliases(context.nodes)
+        aliases = ImportAliases(context.nodes)
         boundary = context.require_boundary()
         findings: list[Finding] = []
         for expression in _annotations(context.nodes):
             if boundary.contains(expression):
                 continue
-            for issue in _annotation_issues(expression, aliases):
-                findings.append(_finding(context.source, expression, ANNOTATION.name, issue))
+            for anchor, issue in _annotation_issues(expression, aliases.visible(expression)):
+                findings.append(_finding(context.source, anchor, ANNOTATION.name, issue))
         for node in context.nodes:
             findings.extend(_signature_findings(context.source, node))
             if not boundary.contains(node):
-                findings.extend(_escape_findings(context.source, node, aliases))
+                findings.extend(_escape_findings(context.source, node, aliases.visible(node)))
         findings.extend(self.encoding.check(context))
         return tuple(findings)
 

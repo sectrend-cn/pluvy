@@ -1,5 +1,7 @@
 """Python qualified names, import aliases and expression-use syntax."""
 
+from collections.abc import Mapping
+
 from tree_sitter import Node
 
 from pluvy.parsing.treesitter import field
@@ -18,7 +20,7 @@ def _expression(node: Node) -> Node:
     return node
 
 
-def _name(node: Node, aliases: dict[str, str]) -> str:
+def _name(node: Node, aliases: Mapping[str, str]) -> str:
     node = _expression(node)
     if node.type in {"identifier", "dotted_name"}:
         name = _text(node)
@@ -27,21 +29,6 @@ def _name(node: Node, aliases: dict[str, str]) -> str:
     if node.type == "attribute" and receiver is not None and member is not None:
         return f"{_name(receiver, aliases)}.{_text(member)}"
     return ""
-
-
-def _aliases(nodes: tuple[Node, ...]) -> dict[str, str]:
-    aliases: dict[str, str] = {}
-    for node in nodes:
-        if node.type not in {"import_statement", "import_from_statement"}:
-            continue
-        module = field(node, "module_name")
-        for entry in node.children_by_field_name("name"):
-            target, alias = field(entry, "name") or entry, field(entry, "alias")
-            name = _text(target)
-            aliases[_text(alias) if alias is not None else name] = (
-                f"{_text(module)}.{name}" if module is not None else name
-            )
-    return aliases
 
 
 def _expression_name(node: Node) -> bool:

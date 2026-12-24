@@ -17,6 +17,13 @@ outside a proven output or a permitted library input.
 | JavaScript and JSX | `JSON.stringify` results only; JavaScript has no type annotations to check |
 | TypeScript and TSX | `any`, `unknown`, `object` and empty object types, plus `JSON.stringify` results; a generic type argument such as the second `unknown` in `Record<string, unknown>` is matched at its own node |
 
+Python marker references use the same scope-aware import identities as
+`type.annotation`, and each reference keeps its own location. Class-body imports
+are visible to definition-site expressions such as method signatures, defaults
+and decorators, but not to method bodies or nested class bodies, and `global` /
+`nonlocal` redirection, conditional execution and control-flow-sensitive import
+order are not tracked.
+
 An encoding is permitted when it flows exclusively to a proven output or to a
 configured library input. Unshadowed `print`, standard streams, `pathlib`
 `write_text` and writes to an enclosing writable text `open` context count as

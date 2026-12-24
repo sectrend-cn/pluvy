@@ -19,6 +19,14 @@ and their aliases) are not reported as bare generics. A forward
 annotation given as a string is reported when it does not parse as a single valid
 annotation expression. A `typing.Any` reference also reports `type.broad`, so one
 annotation can produce a finding from each checker.
+Import aliases resolve in the module or enclosing function scope visible at the
+reference site, and function signatures resolve in the outer scope where the
+function is defined; nested markers anchor their own nodes and forward-string
+contents anchor the source string expression. Class-body imports are visible to
+definition-site expressions such as method signatures, defaults and decorators,
+but not to method bodies or nested class bodies, and `global` / `nonlocal`
+redirection, conditional execution and control-flow-sensitive import order are
+not tracked.
 
 **Options**: None beyond `enabled` (boolean, default `true`).
 

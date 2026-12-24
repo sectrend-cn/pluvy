@@ -9,7 +9,8 @@ from pluvy.analysis.requirements import RuleRequirements
 from pluvy.architecture.models import Import
 from pluvy.languages.comments import GrammarComments
 from pluvy.languages.metric_syntax import GrammarMetrics
-from pluvy.languages.python.type_syntax import _aliases, _expression_name, _name
+from pluvy.languages.python.import_aliases import ImportAliases
+from pluvy.languages.python.type_syntax import _expression_name, _name
 from pluvy.parsing.treesitter import field, spelling
 from pluvy.source import Source
 
@@ -96,11 +97,12 @@ class PythonSuppressions(GrammarComments):
     requirements = RuleRequirements(semantic_evidence=True)
 
     def disabled_types(self, context: TreeContext) -> tuple[Node, ...]:
-        aliases = _aliases(context.nodes)
+        aliases = ImportAliases(context.nodes)
         return tuple(
             node
             for node in context.nodes
             if node.type in {"identifier", "attribute"}
             and _expression_name(node)
-            and _name(node, aliases) in {"typing.no_type_check", "typing.no_type_check_decorator"}
+            and _name(node, aliases.visible(node))
+            in {"typing.no_type_check", "typing.no_type_check_decorator"}
         )
