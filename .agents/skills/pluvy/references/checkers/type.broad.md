@@ -20,7 +20,11 @@ outside a proven output or a permitted library input.
 An encoding is permitted when it flows exclusively to a proven output or to a
 configured library input. Unshadowed `print`, standard streams, `pathlib`
 `write_text` and writes to an enclosing writable text `open` context count as
-outputs. A local binding is permitted only when it has one assignment and every
+outputs. Comments or line continuations between `open` arguments do not affect
+text-mode recognition, and a binary mode is never treated as a text output.
+Text-mode recognition requires a literal string mode, so interpolated or
+computed mode expressions are never treated as text outputs.
+A local binding is permitted only when it has one assignment and every
 resolved read reaches permitted output; internal consumers, reassigned carriers
 and `json.loads(json.dumps(payload))` round trips remain findings. Merely listing
 the encoder's module in `third_party_modules` does not exempt its output.

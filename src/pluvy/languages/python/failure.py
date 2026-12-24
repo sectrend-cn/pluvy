@@ -45,6 +45,17 @@ def _capture_type(clause: Node) -> Node | None:
     )
 
 
+def _unwrapped(node: Node) -> Node:
+    """Strip only transparent parentheses that wrap a single expression."""
+    current = node
+    while current.type == "parenthesized_expression":
+        children = tuple(child for child in current.named_children if not child.is_extra)
+        if len(children) != 1:
+            break
+        current = children[0]
+    return current
+
+
 def _declared_type(capture: Node) -> Node:
     if capture.type == "as_pattern":
         declared = next(
@@ -60,14 +71,10 @@ def _wide_type(declared: Node) -> Node | None:
     if declared.type == "identifier":
         return declared if node_text(declared) in _WIDE_TYPES else None
     if declared.type == "tuple":
-        return next(
-            (
-                child
-                for child in declared.named_children
-                if child.type == "identifier" and node_text(child) in _WIDE_TYPES
-            ),
-            None,
-        )
+        for element in declared.named_children:
+            child = _unwrapped(element)
+            if child.type == "identifier" and node_text(child) in _WIDE_TYPES:
+                return child
     return None
 
 
@@ -278,7 +285,7 @@ class PythonFailureSyntax:
             if capture is None:
                 handler = "except"
             else:
-                declared = _declared_type(capture)
+                declared = _unwrapped(_declared_type(capture))
                 if _wide_type(declared) is None:
                     continue
                 handler = f"except {node_text(declared)}"
