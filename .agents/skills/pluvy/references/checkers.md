@@ -87,7 +87,9 @@ A registered diagnostic reports only for the analyzer that registered it. For
 example, `type.annotation`, `type.signature` and `imports.wildcard` appear in
 Python files only, and `type.assertion` covers Python, Java, TypeScript, TSX and Rust
 but not Go or JavaScript. Rust has no exception handlers, so it registers no
-`flow.handling` diagnostic.
+`flow.handling` diagnostic. Policy-level full-audit (`--all`) liveness warnings
+that reuse `type.boundary` for unmatched `third_party_modules` declarations are
+emitted at the run level rather than through analyzer registration.
 
 Registration is not the same as a reachable candidate. `architecture.object_model`
 is registered everywhere, yet Java files cannot report it because Java has no
@@ -99,14 +101,14 @@ module-level functions; its page records the per-language candidate rules.
 | --- | --- | --- |
 | [`structure.guarded_projection`](checkers/structure.guarded_projection.md) | Repeated guarded field copies in one local region (three distinct destination fields by default) | All |
 | [`function_size`](checkers/function_size.md) | Function lines, statements, complexity, nesting and parameters; one switch for `size.lines`, `size.statements`, `size.complexity`, `size.nesting` and `size.parameters` | All |
-| [`test.integrity`](checkers/test.integrity.md) | Tautological assertions and tests without a meaningful assertion; one switch for `test.tautology` and `test.vacuous` | All |
-| [`test.deletion`](checkers/test.deletion.md) | Removed test files, assertion erosion and changed snapshot paths in changed audits; one run-level diagnostic with error and warning forms | All; run-level |
+| [`test.integrity`](checkers/test.integrity.md) | Tautological assertions (excluding call operands, attributed once to the nearest enclosing declaration that recognizes them) and tests without a meaningful assertion; one switch for `test.tautology` and `test.vacuous` | All |
+| [`test.deletion`](checkers/test.deletion.md) | Removed test files, assertion erosion (pairing net-new exact-name declarations across changed or new test files as moves and deducting moved assertion sites from every collecting declaration) and changed snapshot paths in changed audits; one run-level diagnostic with error and warning forms | All; run-level |
 | [`flow.handling`](checkers/flow.handling.md) | Swallowed exception handlers and long `??` chains whose defaults are all bare literals; one switch for `flow.swallow` and `flow.fallback` | Python, Java, JavaScript, JSX, TypeScript, TSX |
 | [`type.contract`](checkers/type.contract.md) | Aggregated nullable declarations, bare nullish fallbacks and oversized unions; one switch for `type.nullable` and `type.union` | TypeScript, TSX |
 | [`type.annotation`](checkers/type.annotation.md) | Broad or bare Python annotations and invalid forward annotations | Python |
 | [`type.signature`](checkers/type.signature.md) | Missing Python parameter and return annotations | Python |
 | [`type.broad`](checkers/type.broad.md) | Recognized broad type markers and JSON serialization outside proven outputs and permitted library inputs | All; markers differ per language |
-| [`type.boundary`](checkers/type.boundary.md) | Recognized library results and callback inputs used without typed conversion | All |
+| [`type.boundary`](checkers/type.boundary.md) | Recognized library results and callback inputs used without typed conversion, plus a non-blocking full-audit (`--all`) warning anchored at the policy file for each unmatched `third_party_modules` declaration | All |
 | [`unused.parameter`](checkers/unused.parameter.md) | Parameters without resolved read usage | All |
 | [`unused.function`](checkers/unused.function.md) | Non-exported functions and methods without resolved references | All |
 | [`unused.field`](checkers/unused.field.md) | Fields without reads; initialization and writes alone do not count | All |

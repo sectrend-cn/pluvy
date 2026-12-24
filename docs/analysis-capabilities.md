@@ -11,6 +11,9 @@ and the known limits of Rust name resolution.
 provenance. `NameSyntax` supplies transparent grammar expressions, imported-name
 identity and recognized built-ins. Resolution uses the canonical semantic index;
 cycles, shadowing and multiple assignments do not become guessed destinations.
+For Python type markers, `languages/python/import_aliases.py` resolves `typing`
+and `ast` import aliases in the scope visible at each reference site rather than
+a single module-wide table.
 
 `semantics/flow.py` owns single-assignment carrier and container forwarding. Its
 `Destinations` protocol classifies a use as permitted, rejected or requiring further
@@ -53,7 +56,10 @@ analysis retain cross-file project linking (`ProjectUsage.link()`) for active
 semantic languages even when no enabled consumer requests usage evidence: in
 that case the session omits only usage-specific preparation (`ProjectUsage.prepare()`,
 `evidence()` aggregation and `usage_evidence` attachment), leaving cross-file
-boundary and converter resolution intact.
+boundary and converter resolution intact. During session preparation,
+`analysis/configured_module_usage.py` also collects per-declared-module
+`third_party_modules` match evidence through each language adapter's import
+classification for full-audit liveness warnings.
 
 Current serializer adapters cover Python `json.dumps` plus pydantic
 `dump_json`/`model_dump_json` member names, JavaScript/TypeScript/TSX
@@ -134,7 +140,10 @@ Full-source library calls remain compatible with the default `Source` constructo
 `TestDeletionGate` in `semantics/testing/gate.py` is a run-level execution shape,
 not a `RuleBundle`. It consumes the baseline evidence ports supplied by the CLI
 and the narrow `BaselineParsing` protocol, whose `TestBinding` pairs a
-`ContextParser` with the same `TestSyntax` used by `TestIntegrityRule`. The gate
+`ContextParser` with the same `TestSyntax` used by `TestIntegrityRule` (which
+attributes each `test.tautology` assertion site to the nearest enclosing
+declaration that recognizes it while keeping full assertion counts per
+declaration). The gate
 itself imports no snapshot, language or plugin module: reading baseline blobs
 belongs to `snapshots.py`, and parser/syntax assembly belongs to application
 composition.
@@ -175,7 +184,10 @@ being skipped silently. For each current changed test snapshot with a binding,
 `TestDeletionGate` obtains its `TreeContext` through the shared session rather
 than reparsing it—so a current snapshot with syntax errors is neither reparsed
 nor reported with duplicate syntax warnings—while baseline and deleted snapshots
-are parsed independently outside the session cache.
+are parsed independently outside the session cache. Across the changed set, the
+gate pairs removed baseline declarations with net-new exact-name declarations in
+other changed or new candidate test files as moves and deducts moved baseline
+assertion sites from every declaration that collected them.
 `--all` never activates the gate.
 Deleted files are not analyzed inputs, so report `files` counts current selected
 sources only; deletion findings are file-scoped and anchored at line 1, column 1.
@@ -259,7 +271,9 @@ affected checker pages):
 8. **Assertion macro recognition.** `assert!`, `assert_eq!`, `assert_ne!`,
    `debug_assert!`, `debug_assert_eq!` and `debug_assert_ne!` are recognized by
    final path segment (`std::` and `core::` prefixes match as well); locally
-   redefined macros with those names are not distinguished.
+   redefined macros with those names are not distinguished. Mirrored-operand
+   detection classifies call operands at the token level so an operand that is
+   exactly one call expression is not treated as mirrored.
 9. **`unused.return` scope.** Discarded-result warnings inspect only the written
    return annotation (or proven value body) without modeling `async`,
    `#[must_use]` or type-alias targets: discarding an unannotated `async fn`
