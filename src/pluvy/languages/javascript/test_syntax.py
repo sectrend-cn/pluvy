@@ -89,9 +89,13 @@ def _chain_has_not(function: Node) -> bool:
 
 def _pair_mirrored(call: Node) -> bool:
     arguments = _arguments(call)
-    return len(arguments) == 2 and node_text(_unwrapped(arguments[0])) == node_text(
-        _unwrapped(arguments[1])
-    )
+    if len(arguments) == 2:
+        pair = arguments
+    elif len(arguments) == 3 and _unwrapped(arguments[2]).type == "string":
+        pair = arguments[:2]
+    else:
+        return False
+    return node_text(_unwrapped(pair[0])) == node_text(_unwrapped(pair[1]))
 
 
 def _negated(function: Node, name: str) -> bool:

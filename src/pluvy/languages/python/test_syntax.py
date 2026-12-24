@@ -9,6 +9,7 @@ from pluvy.semantics.testing.contracts import TestAssertion, TestDeclaration
 
 _EQUALITY_OPERATORS = frozenset({"==", "is"})
 _EQUALITY_CALLS = frozenset({"assertEqual", "assertEquals", "assertIs"})
+_NON_OPERANDS = frozenset({"comment", "line_continuation"})
 _ASSERTION_PREFIXES = ("assert", "_assert")
 _RAISES_NAMES = frozenset({"assertRaises", "raises"})
 _PRINT_NAME = "print"
@@ -29,18 +30,22 @@ _FAILABLE_STATEMENTS = frozenset(
 )
 
 
+def _operands(node: Node) -> tuple[Node, ...]:
+    return tuple(child for child in node.named_children if child.type not in _NON_OPERANDS)
+
+
 def _arguments(call: Node) -> tuple[Node, ...]:
     arguments = field(call, "arguments")
     if arguments is None:
         return ()
-    return tuple(child for child in arguments.named_children if child.type != "comment")
+    return _operands(arguments)
 
 
 def _unwrapped(node: Node) -> Node:
     """Strip only transparent parentheses that wrap a single expression."""
     current = node
     while current.type == "parenthesized_expression":
-        children = tuple(child for child in current.named_children if not child.is_extra)
+        children = _operands(current)
         if len(children) != 1:
             break
         current = children[0]
@@ -59,7 +64,7 @@ def _callee_name(call: Node) -> str:
 
 def _comparison_mirrored(comparison: Node) -> bool:
     operators = comparison.children_by_field_name("operators")
-    operands = comparison.named_children
+    operands = _operands(comparison)
     return (
         len(operators) == 1
         and operators[0].type in _EQUALITY_OPERATORS
@@ -75,20 +80,34 @@ def _assertion_kind(call: Node) -> Literal["assertion", "raises"] | None:
     return "assertion" if name.startswith(_ASSERTION_PREFIXES) else None
 
 
+def _positional_arguments(arguments: tuple[Node, ...]) -> tuple[Node, ...]:
+    return tuple(argument for argument in arguments if argument.type != "keyword_argument")
+
+
+def _equality_operands(arguments: tuple[Node, ...]) -> tuple[Node, Node] | None:
+    positional = _positional_arguments(arguments)
+    if len(positional) == 2:
+        return positional[0], positional[1]
+    if len(positional) == 3 and _unwrapped(positional[2]).type == "string":
+        return positional[0], positional[1]
+    return None
+
+
 def _call_mirrored(call: Node) -> bool:
     name = _callee_name(call)
     arguments = _arguments(call)
     if name == "assertTrue" and len(arguments) == 1:
         return _unwrapped(arguments[0]).type == "true"
-    return (
-        name in _EQUALITY_CALLS
-        and len(arguments) == 2
-        and node_text(_unwrapped(arguments[0])) == node_text(_unwrapped(arguments[1]))
+    if name not in _EQUALITY_CALLS:
+        return False
+    operands = _equality_operands(arguments)
+    return operands is not None and node_text(_unwrapped(operands[0])) == node_text(
+        _unwrapped(operands[1])
     )
 
 
 def _assert_statement_mirrored(statement: Node) -> bool:
-    expressions = statement.named_children
+    expressions = _operands(statement)
     if not expressions:
         return False
     expression = _unwrapped(expressions[0])

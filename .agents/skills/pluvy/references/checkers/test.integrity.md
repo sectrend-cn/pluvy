@@ -55,12 +55,28 @@ than guessing that the helper cannot fail. A constructor invocation (`new` in
 JavaScript, object creation in Java) is handled the same way: it is never an
 assertion and is never classified as mirrored or always-true, and the checker
 does not infer constructor behavior. Comments inside an argument list are
-ignored and do not change argument counts. Assertions and calls anywhere inside
-the body, including uncalled nested functions and closures, count for the outer
-test. The snapshot signal is independent: a test whose recognized assertions are
-all `toMatchSnapshot()` or `toMatchInlineSnapshot()` reports one warning at the
-first snapshot assertion, because setup calls do not change the fact that the
-test verifies no behavior.
+ignored and do not change argument counts. Positive-equality calls with a
+trailing failure message (a string literal in the third positional argument, or
+Python keyword arguments such as `msg=`) still compare their first two operands,
+except Java three-argument calls, whose message position depends on the assertion
+API resolved from direct syntax evidence (imports, an explicit receiver or
+inheritance evidence collected from every enclosing class declaration of the call
+site, including nested and local classes): `org.junit.jupiter.api.Assertions`
+places the message last (`assertEquals(expected, actual, message)`) and compares
+the first two operands, while `org.junit.Assert` and `junit.framework.TestCase`
+place it first (`assertEquals(message, expected, actual)`) and compare the second
+and third. Fully qualified superclass names are accepted; for a bare call with
+no explicit receiver, any superclass in that chain that is not a known JUnit API
+leaves the source unresolved (explicit API receivers still resolve from the
+receiver itself, and `this.` inspects only the nearest enclosing class), so when
+a Java call's source cannot be resolved, its three-argument form is not judged.
+Comments and explicit backslash line continuations inside Python `assert`
+statements and `assert*` calls do not affect operand recognition. Assertions and
+calls anywhere inside the body, including uncalled nested functions and closures,
+count for the outer test. The snapshot signal is independent: a test whose
+recognized assertions are all `toMatchSnapshot()` or `toMatchInlineSnapshot()`
+reports one warning at the first snapshot assertion, because setup calls do not
+change the fact that the test verifies no behavior.
 
 A finding can be suppressed on the next line by naming `test.tautology` or
 `test.vacuous` in an approved directive with a reason; the directive applies to
