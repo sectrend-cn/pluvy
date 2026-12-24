@@ -16,7 +16,15 @@ the gate compares the baseline commit with the current snapshot. A file that the
 comparison reports as deleted, subject to the configured test paths, reports one
 `test.deletion` error at line 1, column 1 with `scope: "file"`. An exact rename
 that Git detects with 100% similarity is excluded; a partial rename appears as a
-new file plus a deletion, so its removed path is still reported. The message
+new file plus a deletion, so its removed path is still reported. Within one
+changed set, removed declarations are treated as moved only up to the multiset
+count of net-new declarations with the exact same names in other changed or new
+test files matching `paths`, using direct name evidence alone; moved declarations
+and their baseline assertions are excluded from that file's erosion comparison,
+while unchanged files, files outside `paths`, and declaration renames without an
+old-name arrival do not excuse a removal. For nested declarations, each moved
+assertion site is excluded from every baseline declaration that collected it.
+The message
 includes the baseline test-declaration and assertion counts when the baseline can
 be parsed cleanly. When the baseline raises `SyntaxFailure` or parses to a
 recovered tree with syntax errors, the deletion error is still reported but the

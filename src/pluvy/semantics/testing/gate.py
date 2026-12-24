@@ -2,7 +2,7 @@
 
 from collections import Counter
 from dataclasses import dataclass
-from typing import ClassVar, Literal
+from typing import ClassVar, Literal, Self
 
 from pluvy.analysis.context import TreeContext
 from pluvy.analysis.contracts import ContextParser
@@ -10,7 +10,12 @@ from pluvy.analysis.session import AnalysisSession
 from pluvy.diagnostics import AnalysisError, Finding, SyntaxFailure
 from pluvy.policy.models import Policy
 from pluvy.policy.paths import matches
-from pluvy.semantics.testing.contracts import BaselineParsing, TestBinding, TestSyntax
+from pluvy.semantics.testing.contracts import (
+    BaselineParsing,
+    TestBinding,
+    TestDeclaration,
+    TestSyntax,
+)
 from pluvy.semantics.testing.options import DELETION, TEST_DELETION
 from pluvy.source import Source
 
@@ -20,6 +25,79 @@ _UNAVAILABLE_COUNTS = (
     "syntax could not be parsed cleanly. Restore the tests or narrow "
     "test.deletion.paths if the deletion is intentional."
 )
+
+
+@dataclass(frozen=True)
+class _TestCounts:
+    """Own one snapshot's declaration multiset and per-name assertion sites."""
+
+    names: Counter[str]
+    assertions: dict[str, tuple[frozenset[int], ...]]
+    assertion_count: int
+
+    @classmethod
+    def from_declarations(
+        cls, syntax: TestSyntax, declarations: tuple[TestDeclaration, ...]
+    ) -> Self:
+        """Collect declaration names and assertion sites from one parsed snapshot."""
+        sites_by_name: dict[str, list[frozenset[int]]] = {}
+        assertion_count = 0
+        for declaration in declarations:
+            assertions = syntax.assertions(declaration.node)
+            assertion_count += len(assertions)
+            sites = frozenset(assertion.node.id for assertion in assertions)
+            sites_by_name.setdefault(declaration.name, []).append(sites)
+        ordered = {name: tuple(sorted(values, key=len)) for name, values in sites_by_name.items()}
+        return cls(
+            names=Counter(declaration.name for declaration in declarations),
+            assertions=ordered,
+            assertion_count=assertion_count,
+        )
+
+    def moved_assertions(self, moved: Counter[str]) -> int:
+        """Attribute moved baseline assertion sites to every collecting declaration."""
+        left = frozenset(
+            site
+            for name, count in moved.items()
+            for sites in self.assertions[name][:count]
+            for site in sites
+        )
+        return sum(
+            len(sites & left) for declarations in self.assertions.values() for sites in declarations
+        )
+
+
+@dataclass(frozen=True)
+class _PairedErosion:
+    """Own erosion facts for one baseline/current path pair."""
+
+    before: _TestCounts
+    after: _TestCounts
+
+    def arrivals(self) -> Counter[str]:
+        """Return declaration instances newly arriving at this path."""
+        return self.after.names - self.before.names
+
+    def removed(self) -> Counter[str]:
+        """Return declaration instances disappearing from this path."""
+        return self.before.names - self.after.names
+
+    def resolve(
+        self, moved: Counter[str], removed_assertions: int, threshold: int
+    ) -> tuple[tuple[str, ...], int] | None:
+        """Apply allocated moves and the configured assertion threshold."""
+        removed = tuple(sorted((self.removed() - moved).elements()))
+        if not removed and removed_assertions <= threshold:
+            return None
+        return removed, removed_assertions
+
+
+@dataclass(frozen=True)
+class _ChangeEvidence:
+    """Hold one parse pass and the net arrivals available to the whole change."""
+
+    paired: dict[str, _PairedErosion | None]
+    arrivals: Counter[str]
 
 
 @dataclass(frozen=True)
@@ -115,36 +193,123 @@ class TestDeletionGate:
         changed: tuple[str, ...],
         policy: Policy,
     ) -> tuple[Finding, ...]:
-        current_by_path = {source.path: source for source in current}
         seen: set[str] = set()
         findings: list[Finding] = []
         for source in self._unavailable_targets(baselines, current, changed, policy):
             seen.add(source.path)
             findings.append(_unavailable_finding(source))
-        findings.extend(self._paired_erosion_findings(baselines, current_by_path, seen, policy))
+        evidence = self._change_evidence(baselines, current, changed, policy)
+        findings.extend(self._paired_erosion_findings(baselines, evidence, seen, policy))
         return tuple(findings)
 
-    def _paired_erosion_findings(
+    def _change_evidence(
         self,
         baselines: tuple[Source, ...],
-        current_by_path: dict[str, Source],
-        seen: set[str],
+        current: tuple[Source, ...],
+        changed: tuple[str, ...],
         policy: Policy,
-    ) -> tuple[Finding, ...]:
-        """Compare paired baseline and current snapshots through registered bindings."""
+    ) -> _ChangeEvidence:
+        """Parse one snapshot pass and aggregate net new declaration names."""
         paths = policy.checkers.test_deletion.paths
-        findings: list[Finding] = []
+        baseline_by_path: dict[str, Source] = {}
         for baseline in baselines:
-            if baseline.path in seen or not matches(baseline.path, paths):
-                continue
-            seen.add(baseline.path)
-            target = current_by_path.get(baseline.path)
+            if matches(baseline.path, paths):
+                baseline_by_path.setdefault(baseline.path, baseline)
+        current_by_path = {source.path: source for source in current}
+        candidate_by_path = {
+            source.path: source for source in self.candidates(current, changed, policy)
+        }
+        paired, arrivals = self._paired_evidence(
+            baseline_by_path, current_by_path, frozenset(candidate_by_path), policy
+        )
+        arrivals.update(self._candidate_arrivals(tuple(candidate_by_path.values()), paired, policy))
+        return _ChangeEvidence(paired=paired, arrivals=arrivals)
+
+    def _paired_evidence(
+        self,
+        baseline_by_path: dict[str, Source],
+        current_by_path: dict[str, Source],
+        candidate_paths: frozenset[str],
+        policy: Policy,
+    ) -> tuple[dict[str, _PairedErosion | None], Counter[str]]:
+        """Pair matching baseline and current paths and collect their arrivals."""
+        paired: dict[str, _PairedErosion | None] = {}
+        arrivals: Counter[str] = Counter()
+        for path in sorted(baseline_by_path):
+            baseline = baseline_by_path[path]
+            target = current_by_path.get(path)
             if target is None or target.language != baseline.language:
                 continue
             binding = self.bindings.binding_for(baseline.language)
             if binding is None:
                 continue
-            signal = self._paired_signal(baseline, target, binding, policy)
+            pair = self._paired_signal(baseline, target, binding, policy)
+            paired[path] = pair
+            if pair is not None and path in candidate_paths:
+                arrivals.update(pair.arrivals())
+        return paired, arrivals
+
+    def _candidate_arrivals(
+        self,
+        candidates: tuple[Source, ...],
+        paired: dict[str, _PairedErosion | None],
+        policy: Policy,
+    ) -> Counter[str]:
+        """Parse unpaired candidate snapshots and collect their net new names."""
+        arrivals: Counter[str] = Counter()
+        for source in sorted(candidates, key=lambda candidate: candidate.path):
+            if source.path in paired:
+                continue
+            binding = self.bindings.binding_for(source.language)
+            if binding is None:
+                continue
+            names = self._current_names(source, binding, policy)
+            if names is not None:
+                arrivals.update(names)
+        return arrivals
+
+    def _current_names(
+        self, target: Source, binding: TestBinding, policy: Policy
+    ) -> Counter[str] | None:
+        """Read declaration names from one new candidate snapshot."""
+        try:
+            context = self._after_context(target, binding, policy)
+            declarations = binding.syntax.declarations(context.root)
+        except SyntaxFailure:
+            return None
+        except AnalysisError:
+            raise
+        except Exception as error:
+            raise AnalysisError(f"Test syntax failed for {target.path}: {error}") from error
+        return Counter(declaration.name for declaration in declarations)
+
+    def _paired_erosion_findings(
+        self,
+        baselines: tuple[Source, ...],
+        evidence: _ChangeEvidence,
+        seen: set[str],
+        policy: Policy,
+    ) -> tuple[Finding, ...]:
+        """Allocate shared arrivals and report erosion in baseline path order."""
+        paths = policy.checkers.test_deletion.paths
+        threshold = policy.checkers.test_deletion.removed_assertions
+        remaining = evidence.arrivals.copy()
+        findings: list[Finding] = []
+        for baseline in sorted(baselines, key=lambda source: source.path):
+            if baseline.path in seen or not matches(baseline.path, paths):
+                continue
+            seen.add(baseline.path)
+            pair = evidence.paired.get(baseline.path)
+            if pair is None:
+                continue
+            moved = pair.removed() & remaining
+            remaining -= moved
+            removed_assertions = (
+                pair.before.assertion_count
+                - pair.before.moved_assertions(moved)
+                - pair.after.assertion_count
+            )
+            signal = pair.resolve(moved, removed_assertions, threshold)
             if signal is not None:
                 findings.append(
                     _file_finding(baseline.path, "error", self._erosion_message(*signal))
@@ -157,14 +322,14 @@ class TestDeletionGate:
         target: Source,
         binding: TestBinding,
         policy: Policy,
-    ) -> tuple[tuple[str, ...], int] | None:
+    ) -> _PairedErosion | None:
         try:
             before = self._parse(baseline, binding.parser, policy)
             after = self._after_context(target, binding, policy)
         except SyntaxFailure:
             return None
         try:
-            return self._erosion_signal(binding.syntax, before, after, policy)
+            return self._erosion_signal(binding.syntax, before, after)
         except AnalysisError:
             raise
         except Exception as error:
@@ -209,28 +374,15 @@ class TestDeletionGate:
             raise AnalysisError(f"Parser failed for {source.path}: {error}") from error
 
     def _erosion_signal(
-        self, syntax: TestSyntax, before: TreeContext, after: TreeContext, policy: Policy
-    ) -> tuple[tuple[str, ...], int] | None:
+        self, syntax: TestSyntax, before: TreeContext, after: TreeContext
+    ) -> _PairedErosion:
+        """Build paired erosion evidence from two parsed snapshots."""
         before_declarations = syntax.declarations(before.root)
         after_declarations = syntax.declarations(after.root)
-        removed = tuple(
-            sorted(
-                (
-                    Counter(declaration.name for declaration in before_declarations)
-                    - Counter(declaration.name for declaration in after_declarations)
-                ).elements()
-            )
+        return _PairedErosion(
+            before=_TestCounts.from_declarations(syntax, before_declarations),
+            after=_TestCounts.from_declarations(syntax, after_declarations),
         )
-        before_assertions = sum(
-            len(syntax.assertions(declaration.node)) for declaration in before_declarations
-        )
-        after_assertions = sum(
-            len(syntax.assertions(declaration.node)) for declaration in after_declarations
-        )
-        removed_assertions = before_assertions - after_assertions
-        if not removed and removed_assertions <= policy.checkers.test_deletion.removed_assertions:
-            return None
-        return removed, removed_assertions
 
     def _erosion_message(self, removed: tuple[str, ...], removed_assertions: int) -> str:
         parts: list[str] = []
