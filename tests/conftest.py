@@ -1,12 +1,34 @@
-"""Session-wide guard: every Rust fixture must parse without syntax errors."""
+"""Shared repository fixtures and session-wide Rust syntax guard."""
 
+import subprocess
 from collections.abc import Iterator
+from pathlib import Path
 
 import pytest
 from tree_sitter import Tree
 
 from pluvy.parsing import treesitter
 from pluvy.source import Source
+
+
+def _git(root: Path, *arguments: str) -> str:
+    return subprocess.run(
+        ("git", "-C", str(root), *arguments), check=True, capture_output=True, text=True
+    ).stdout
+
+
+@pytest.fixture
+def repository(tmp_path: Path) -> Path:
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "config", "user.email", "gate@example.invalid")
+    _git(tmp_path, "config", "user.name", "Gate Test")
+    (tmp_path / ".pluvy").mkdir(exist_ok=True)
+    (tmp_path / ".pluvy/pluvy.json").write_text("{}\n")
+    (tmp_path / "app.py").write_text("def run() -> int:\n    return 1\n")
+    _git(tmp_path, "add", ".pluvy/pluvy.json", "app.py")
+    _git(tmp_path, "commit", "-qm", "fixture")
+    return tmp_path
+
 
 _RECOVERED_TEST = b"fn broken( {"
 _RUST_SUFFIX = ".rs"
