@@ -16,7 +16,7 @@ from pluvy.languages.python.type_syntax import (
     _name,
     _text,
 )
-from pluvy.parsing.treesitter import field, walk
+from pluvy.parsing.treesitter import field
 from pluvy.policy.type_options import ANNOTATION, ASSERTION, SIGNATURE, WILDCARD
 from pluvy.semantics.encoding import EncodingRule
 from pluvy.semantics.encoding_options import BROAD_TYPE
@@ -55,9 +55,9 @@ def _finding(source: Source, node: Node, rule: str, message: str) -> Finding:
     )
 
 
-def _annotations(root: Node) -> tuple[Node, ...]:
+def _annotations(nodes: tuple[Node, ...]) -> tuple[Node, ...]:
     result: list[Node] = []
-    for node in walk(root):
+    for node in nodes:
         annotation = None
         if node.type in {"typed_parameter", "typed_default_parameter", "assignment"}:
             annotation = field(node, "type")
@@ -267,15 +267,15 @@ class PythonTypeRule:
     )
 
     def check(self, context: TreeContext) -> tuple[Finding, ...]:
-        aliases = _aliases(context.root)
+        aliases = _aliases(context.nodes)
         boundary = context.require_boundary()
         findings: list[Finding] = []
-        for expression in _annotations(context.root):
+        for expression in _annotations(context.nodes):
             if boundary.contains(expression):
                 continue
             for issue in _annotation_issues(expression, aliases):
                 findings.append(_finding(context.source, expression, ANNOTATION.name, issue))
-        for node in walk(context.root):
+        for node in context.nodes:
             findings.extend(_signature_findings(context.source, node))
             if not boundary.contains(node):
                 findings.extend(_escape_findings(context.source, node, aliases))
@@ -295,7 +295,7 @@ class PythonImportRule:
     def check(self, context: TreeContext) -> tuple[Finding, ...]:
         return tuple(
             _finding(context.source, node, WILDCARD.name, "Import explicit supported names")
-            for node in walk(context.root)
+            for node in context.nodes
             if node.type == "import_from_statement"
             and any(child.type == "wildcard_import" for child in node.named_children)
         )

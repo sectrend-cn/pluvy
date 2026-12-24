@@ -4,7 +4,14 @@ from tree_sitter import Node
 
 from pluvy.languages.rust.attributes import _attribute_paths
 from pluvy.languages.rust.imports import MODULES, PATHS, _expand_use, _module_root
-from pluvy.languages.rust.modules import _module_rooted, _names_a_macro, _path_target, _target
+from pluvy.languages.rust.modules import (
+    RustModuleItems,
+    _module_items,
+    _module_rooted,
+    _names_a_macro,
+    _path_target,
+    _target,
+)
 from pluvy.parsing.treesitter import field, node_text, walk
 from pluvy.semantics.index import SemanticIndex
 
@@ -20,10 +27,11 @@ class RustConsumedFields:
         self.index = index
 
     def used_declarations(self) -> frozenset[int]:
-        root = self.index.context.root
-        external = _external_module(root)
-        declared = {name.id for node in walk(root) for name in self._read(node, external)}
-        return frozenset(declared | _path_targets(root))
+        items = _module_items(self.index)
+        nodes = self.index.context.nodes
+        external = _external_module(nodes)
+        declared = {name.id for node in nodes for name in self._read(node, external)}
+        return frozenset(declared | _path_targets(nodes, items))
 
     def _read(self, node: Node, external: bool) -> tuple[Node, ...]:
         if node.type in _OWNERS and (external or _DERIVE in _attribute_paths(node)):
@@ -84,48 +92,48 @@ def _declared_name(node: Node) -> tuple[Node, ...]:
     return (name,) if name is not None else ()
 
 
-def _path_targets(root: Node) -> set[int]:
+def _path_targets(nodes: tuple[Node, ...], items: RustModuleItems) -> set[int]:
     """Count the declarations in-file keyword paths and imports resolve to.
 
     A path spelled as a macro name stays out: a macro name reaches the macro namespace, so
     it counts no same-named value as read even when the macro takes arguments.
     """
     targets: set[int] = set()
-    for node in walk(root):
+    for node in nodes:
         if node.type not in PATHS or not _module_rooted(node) or _names_a_macro(node):
             continue
-        target = _path_target(node)
+        target = _path_target(node, items)
         if target is not None:
             targets.add(target.id)
-    return targets | _import_targets(root)
+    return targets | _import_targets(nodes, items)
 
 
-def _import_targets(root: Node) -> set[int]:
+def _import_targets(nodes: tuple[Node, ...], items: RustModuleItems) -> set[int]:
     """Count the declarations keyword-rooted alias imports resolve to."""
     targets: set[int] = set()
-    for node in walk(root):
+    for node in nodes:
         if node.type != "use_declaration":
             continue
         argument = field(node, "argument")
         if argument is None:
             continue
-        targets.update(_entry_targets(argument))
+        targets.update(_entry_targets(argument, items))
     return targets
 
 
-def _entry_targets(argument: Node) -> set[int]:
+def _entry_targets(argument: Node, items: RustModuleItems) -> set[int]:
     targets: set[int] = set()
     for entry in _expand_use(argument):
         if entry.wildcard or _module_root(entry.module) not in MODULES:
             continue
-        resolved = _target(entry.node, tuple(entry.module.split("::")))
+        resolved = _target(entry.node, tuple(entry.module.split("::")), items)
         if resolved is not None:
             targets.add(resolved.id)
     return targets
 
 
-def _external_module(root: Node) -> bool:
-    return any(node.type == "mod_item" and field(node, "body") is None for node in walk(root))
+def _external_module(nodes: tuple[Node, ...]) -> bool:
+    return any(node.type == "mod_item" and field(node, "body") is None for node in nodes)
 
 
 def _declared(owner: Node, bound: frozenset[str] | None) -> tuple[Node, ...]:

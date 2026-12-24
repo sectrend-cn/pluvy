@@ -1,5 +1,7 @@
 """Java grammar interpretation for shared lexical and project usage evidence."""
 
+import copy
+
 from tree_sitter import Node
 
 from pluvy.analysis.context import TreeContext
@@ -43,6 +45,15 @@ class JavaSemanticSyntax(SemanticNodes):
     no_results = frozenset({"void"})
     broad_types = frozenset({"Object", "?"})
     variadic_patterns = frozenset({"spread_parameter"})
+
+    def __init__(self) -> None:
+        self._overload_tables: dict[int, dict[int, dict[str, int]]] = {}
+
+    def for_session(self) -> "JavaSemanticSyntax":
+        """Give each session a copy of this adapter that owns its own overload evidence."""
+        session = copy.copy(self)
+        object.__setattr__(session, "_overload_tables", {})
+        return session
 
     def base_receiver(self, node: Node) -> bool:
         return node.type == "super"
@@ -184,7 +195,7 @@ class JavaSemanticSyntax(SemanticNodes):
         return node.type == "object_creation_expression"
 
     def exported(self, node: Node, name: str, context: TreeContext) -> bool:
-        if len(self._overloads(node, name, context)) > 1:
+        if self._overload_count(node, name, context) > 1:
             return True
         modifiers = next(
             (child for child in node.named_children if child.type == "modifiers"), None
@@ -197,17 +208,28 @@ class JavaSemanticSyntax(SemanticNodes):
             return True
         return not any(child.type == "private" for child in modifiers.children)
 
-    def _overloads(self, node: Node, name: str, context: TreeContext) -> tuple[Node, ...]:
+    def _overload_count(self, node: Node, name: str, context: TreeContext) -> int:
+        """Count same-named method siblings through one table per class body."""
         parent = node.parent
         if parent is None:
-            return ()
-        return tuple(
-            sibling
-            for sibling in parent.named_children
-            if sibling.type == "method_declaration"
-            and (declared := field(sibling, "name")) is not None
-            and spelling(declared, context.source) == name
-        )
+            return 0
+        tables = self._overload_tables.setdefault(context.root.id, {})
+        table = tables.get(parent.id)
+        if table is None:
+            table = tables[parent.id] = self._overload_table(parent, context)
+        return table.get(name, 0)
+
+    def _overload_table(self, parent: Node, context: TreeContext) -> dict[str, int]:
+        """Count each method name declared directly inside one class body."""
+        counts: dict[str, int] = {}
+        for sibling in parent.named_children:
+            if sibling.type != "method_declaration":
+                continue
+            declared = field(sibling, "name")
+            if declared is not None:
+                declared_name = spelling(declared, context.source)
+                counts[declared_name] = counts.get(declared_name, 0) + 1
+        return counts
 
     def package(self, context: TreeContext) -> str:
         declaration = next(

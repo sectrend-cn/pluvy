@@ -6,7 +6,7 @@ from tree_sitter import Node
 
 from pluvy.analysis.context import TreeContext
 from pluvy.architecture.models import Import
-from pluvy.parsing.treesitter import field, spelling, walk
+from pluvy.parsing.treesitter import field, spelling
 from pluvy.source import Source
 
 
@@ -16,7 +16,7 @@ class TreeImports:
 
     def extract(self, context: TreeContext) -> tuple[Import, ...]:
         result: list[Import] = []
-        for node in walk(context.root):
+        for node in context.nodes:
             target = self._module_node(node, context.source)
             if target is not None:
                 module = self._literal(target, context.source)

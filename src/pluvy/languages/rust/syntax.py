@@ -9,7 +9,7 @@ from pluvy.languages.design_syntax import GrammarDesignSyntax
 from pluvy.languages.import_syntax import TreeImports
 from pluvy.languages.metric_syntax import GrammarMetrics
 from pluvy.languages.rust.imports import COMMENTS, UseEntry, _expand_use
-from pluvy.parsing.treesitter import field, spelling, walk
+from pluvy.parsing.treesitter import field, spelling
 from pluvy.source import Source
 
 _DECLARATIONS = frozenset({"let_declaration", "const_item", "static_item"})
@@ -291,9 +291,7 @@ class RustImports(TreeImports):
 
     def extract(self, context: TreeContext) -> tuple[Import, ...]:
         return tuple(
-            dependency
-            for node in walk(context.root)
-            for dependency in self._declaration(node, context)
+            dependency for node in context.nodes for dependency in self._declaration(node, context)
         )
 
     def _declaration(self, node: Node, context: TreeContext) -> tuple[Import, ...]:

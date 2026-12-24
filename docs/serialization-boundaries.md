@@ -80,7 +80,11 @@ parameters or unrelated declarations with the same name remain reportable.
 `--all` links selected snapshots for languages whose enabled rules require
 semantic evidence. When a registered analyzer enables a usage-evidence consumer
 for a selected source language, changed audits read unchanged reference files
-from the same view: working files for `--base`, index blobs for `--staged`.
+from the same view: working files for `--base`, index blobs for `--staged`
+(streamed through the same batched `GitBlobReader` / `git cat-file --batch`
+mechanism as staged changed sources). Batched zero-context changed-line diffs
+filter with `--diff-filter=ACMT`, so deleted files never mix into the current
+changed view.
 Only the originally selected files receive findings; JSON `files` retains that
 scope and `usage_files` discloses the reference scope determined by the
 registry's usage requirements (`0` when no selected source language enables a

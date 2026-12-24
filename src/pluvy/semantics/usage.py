@@ -7,7 +7,6 @@ from tree_sitter import Node
 from pluvy.analysis.context import TreeContext
 from pluvy.analysis.requirements import RuleRequirements
 from pluvy.diagnostics import Finding
-from pluvy.parsing.treesitter import walk
 from pluvy.semantics.index import SemanticIndex
 from pluvy.semantics.model import Symbol
 from pluvy.semantics.options import USAGE_RULES as USAGE_RULES
@@ -95,7 +94,7 @@ class UsageRule:
     def _returns(self, index: SemanticIndex) -> tuple[Finding, ...]:
         findings: list[Finding] = []
         results = CallResults(index)
-        for node in walk(index.context.root):
+        for node in index.context.nodes:
             callee = index.syntax.call(node)
             if callee is None or not index.syntax.discarded(node, index.context):
                 continue

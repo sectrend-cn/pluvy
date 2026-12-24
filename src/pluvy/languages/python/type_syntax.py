@@ -2,7 +2,7 @@
 
 from tree_sitter import Node
 
-from pluvy.parsing.treesitter import field, walk
+from pluvy.parsing.treesitter import field
 
 
 def _text(node: Node) -> str:
@@ -29,9 +29,9 @@ def _name(node: Node, aliases: dict[str, str]) -> str:
     return ""
 
 
-def _aliases(root: Node) -> dict[str, str]:
+def _aliases(nodes: tuple[Node, ...]) -> dict[str, str]:
     aliases: dict[str, str] = {}
-    for node in walk(root):
+    for node in nodes:
         if node.type not in {"import_statement", "import_from_statement"}:
             continue
         module = field(node, "module_name")

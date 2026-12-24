@@ -1,8 +1,12 @@
 """Inline format captures of Rust print macros and the macro arguments they name."""
 
+from dataclasses import dataclass
+from functools import cached_property
+from typing import Protocol, runtime_checkable
+
 from tree_sitter import Node
 
-from pluvy.languages.rust.bindings import _visible_binding
+from pluvy.languages.rust.bindings import RustScopeNames, _visible_binding
 from pluvy.languages.rust.imports import COMMENTS, PATHS, ImportValues, _path_text
 from pluvy.languages.rust.patterns import _CONTAINERS as _PATTERN_CONTAINERS
 from pluvy.parsing.treesitter import field, node_text, walk
@@ -81,13 +85,6 @@ def _token_tree(invocation: Node) -> Node | None:
     return next((child for child in invocation.named_children if child.type == "token_tree"), None)
 
 
-def _captures_name(invocation: Node, name: str) -> bool:
-    """Report an exact inline capture of the name that no named argument overrides."""
-    if name not in _capture_names(_format_string(invocation)):
-        return False
-    return not _format_macro(invocation) or name not in _named_arguments(invocation)
-
-
 def _format_macro(invocation: Node) -> bool:
     """Report a macro whose path ends in a format name, since it reads ``name = value``."""
     return _macro_name(invocation) in FORMAT_MACROS
@@ -152,37 +149,6 @@ def _argument_name_token(node: Node) -> bool:
     ):
         return False
     return _format_macro(tree.parent)
-
-
-def _captured_bindings(index: SemanticIndex) -> frozenset[int]:
-    """Collect the bindings an inline capture names at its own macro call site.
-
-    Every string literal inside a macro token tree contributes the ``{name}`` captures it
-    spells. A name a standard format macro also passes as an explicit named argument still
-    counts, because the macro the analysis cannot see may read the name token. The macro
-    name is never inspected, so treating a non-format macro's literal as captures can only
-    make the analysis report less.
-    """
-    targets: set[int] = set()
-    for node in walk(index.context.root):
-        if node.type == "macro_invocation":
-            targets.update(_invocation_captures(index, node))
-    return frozenset(targets)
-
-
-def _invocation_captures(index: SemanticIndex, node: Node) -> frozenset[int]:
-    """Collect the bindings one macro call's own inline captures name."""
-    tree = _token_tree(node)
-    if tree is None:
-        return frozenset()
-    scope = index.locations.get(node.id, 0)
-    return frozenset(
-        symbol.node.id
-        for literal in _literals(tree)
-        for name in _read_names(literal)
-        for symbol in (index.lookup(name, scope, value=True),)
-        if symbol is not None
-    )
 
 
 def _literals(tree: Node) -> tuple[str, ...]:
@@ -291,25 +257,6 @@ def _field_end(literal: str, start: int, brace_fill: bool) -> int:
     return end
 
 
-def _internal_capture(owner: Node, name: str, values: ImportValues) -> bool:
-    """Report a capture of this binding whose macro is not a standard print macro."""
-    declaration = _binding_declaration(owner)
-    scope = _enclosing_function(owner) or _tree_root(owner)
-    return any(
-        node.type == "macro_invocation"
-        and not _standard_print(node)
-        and _captures_name(node, name)
-        and _declared_at(node, name, declaration, values)
-        for node in _scope_nodes(scope)
-    )
-
-
-def _declared_at(node: Node, name: str, declaration: Node | None, values: ImportValues) -> bool:
-    """Require a capture to resolve to this binding at the capture point."""
-    resolved = _visible_binding(node, name, values)
-    return resolved is not None and declaration is not None and resolved.id == declaration.id
-
-
 def _binding_declaration(pattern: Node) -> Node | None:
     """Return the declaration that owns one bound identifier of a pattern."""
     current = pattern
@@ -326,21 +273,144 @@ def _enclosing_function(node: Node) -> Node | None:
     return current
 
 
-def _scope_nodes(scope: Node) -> tuple[Node, ...]:
-    """Collect one function's own nodes, excluding nested functions and closures."""
-    pending = [scope]
-    collected: list[Node] = []
-    while pending:
-        node = pending.pop()
-        collected.append(node)
-        if node.id != scope.id and node.type in _FUNCTIONS:
-            continue
-        pending.extend(reversed(node.named_children))
-    return tuple(collected)
-
-
 def _tree_root(node: Node) -> Node:
     root = node
     while root.parent is not None:
         root = root.parent
     return root
+
+
+@dataclass(frozen=True)
+class RustMacroCall:
+    """One macro invocation with its format capture facts resolved once."""
+
+    node: Node
+    literals: tuple[str, ...]
+    format_string: str
+    standard_print: bool
+    format_macro: bool
+
+    @classmethod
+    def of(cls, node: Node) -> "RustMacroCall":
+        """Read one invocation's macro facts from its token tree."""
+        tree = _token_tree(node)
+        return cls(
+            node=node,
+            literals=_literals(tree) if tree is not None else (),
+            format_string=_format_string(node),
+            standard_print=_standard_print(node),
+            format_macro=_format_macro(node),
+        )
+
+    @cached_property
+    def capture_names(self) -> frozenset[str]:
+        return _capture_names(self.format_string)
+
+    @cached_property
+    def read_names(self) -> tuple[frozenset[str], ...]:
+        return tuple(_read_names(literal) for literal in self.literals)
+
+    @cached_property
+    def named_arguments(self) -> frozenset[str]:
+        return _named_arguments(self.node)
+
+    def captures_name(self, name: str) -> bool:
+        """Report an exact inline capture of the name that no named argument overrides."""
+        if name not in self.capture_names:
+            return False
+        return not self.format_macro or name not in self.named_arguments
+
+
+class RustCaptureEvidence:
+    """One snapshot's macro invocations grouped by their enclosing function scope."""
+
+    def __init__(self, root: Node) -> None:
+        self._scopes = self._collect_scopes(root)
+        self._internal: dict[tuple[int, str], frozenset[int]] = {}
+
+    @classmethod
+    def for_root(cls, cache: dict[int, "RustCaptureEvidence"], root: Node) -> "RustCaptureEvidence":
+        """Reuse or create one snapshot's evidence in the session cache."""
+        if root.id not in cache:
+            cache[root.id] = cls(root)
+        return cache[root.id]
+
+    def _collect_scopes(self, root: Node) -> dict[int, tuple[RustMacroCall, ...]]:
+        scopes: dict[int, list[RustMacroCall]] = {}
+        for node in walk(root):
+            if node.type == "macro_invocation":
+                scope = _enclosing_function(node) or root
+                scopes.setdefault(scope.id, []).append(RustMacroCall.of(node))
+        return {key: tuple(calls) for key, calls in scopes.items()}
+
+    def calls(self, scope: Node) -> tuple[RustMacroCall, ...]:
+        """Return the macro invocations of one scope in source order."""
+        return self._scopes.get(scope.id, ())
+
+    def captured_bindings(self, index: SemanticIndex) -> frozenset[int]:
+        """Collect the bindings an inline capture names at its own macro call site.
+
+        Every string literal inside a macro token tree contributes the ``{name}`` captures it
+        spells. A name a standard format macro also passes as an explicit named argument still
+        counts, because the macro the analysis cannot see may read the name token. The macro
+        name is never inspected, so treating a non-format macro's literal as captures can only
+        make the analysis report less.
+        """
+        targets: set[int] = set()
+        for call in self._calls():
+            targets.update(self._captures_at(index, call))
+        return frozenset(targets)
+
+    def _calls(self) -> tuple[RustMacroCall, ...]:
+        return tuple(call for calls in self._scopes.values() for call in calls)
+
+    def _captures_at(self, index: SemanticIndex, call: RustMacroCall) -> frozenset[int]:
+        scope = index.locations.get(call.node.id, 0)
+        return frozenset(
+            symbol.node.id
+            for names in call.read_names
+            for name in names
+            for symbol in (index.lookup(name, scope, value=True),)
+            if symbol is not None
+        )
+
+    def internal_capture(
+        self, owner: Node, name: str, values: ImportValues, names: RustScopeNames
+    ) -> bool:
+        """Report a capture of this binding whose macro is not a standard print macro."""
+        declaration = _binding_declaration(owner)
+        if declaration is None:
+            return False
+        scope = _enclosing_function(owner) or _tree_root(owner)
+        return declaration.id in self._internal_targets(scope, name, values, names)
+
+    def _internal_targets(
+        self, scope: Node, name: str, values: ImportValues, names: RustScopeNames
+    ) -> frozenset[int]:
+        key = (scope.id, name)
+        targets = self._internal.get(key)
+        if targets is None:
+            targets = frozenset(
+                resolved.id
+                for call in self.calls(scope)
+                if not call.standard_print
+                and call.captures_name(name)
+                and (resolved := _visible_binding(call.node, name, values, names)) is not None
+            )
+            self._internal[key] = targets
+        return targets
+
+
+@runtime_checkable
+class CaptureEvidenceOwner(Protocol):
+    """Expose the per-snapshot macro capture evidence of one syntax adapter."""
+
+    def capture_evidence(self, root: Node) -> RustCaptureEvidence: ...
+
+
+def _capture_evidence(index: SemanticIndex) -> RustCaptureEvidence:
+    """Reuse the session's capture evidence, or build one for a foreign syntax adapter."""
+    syntax = index.syntax
+    if isinstance(syntax, CaptureEvidenceOwner):
+        return syntax.capture_evidence(index.context.root)
+    return RustCaptureEvidence(index.context.root)

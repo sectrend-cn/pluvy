@@ -1,5 +1,7 @@
 """Spelling of Rust paths through import aliases and transparent expressions."""
 
+from typing import Protocol, runtime_checkable
+
 from tree_sitter import Node
 
 from pluvy.languages.alias_syntax import GrammarNames
@@ -7,6 +9,7 @@ from pluvy.languages.rust.captures import _token_groups
 from pluvy.languages.rust.imports import COMMENTS, PATHS
 from pluvy.parsing.treesitter import field, node_text
 from pluvy.semantics.aliases import QualifiedNames
+from pluvy.semantics.index import SemanticIndex
 from pluvy.semantics.model import ImportedName
 
 _PATHS = PATHS
@@ -22,6 +25,15 @@ _WRAPPERS = frozenset(
 TRANSPARENT_CALLS = {"unwrap": 0, "expect": 1}
 _COMMENTS = COMMENTS
 _SPELLING_STEPS = 64
+
+
+@runtime_checkable
+class ImportedEntryOwner(Protocol):
+    """Expose the first import binding of one syntax adapter."""
+
+    def imported_entry(
+        self, index: SemanticIndex, node_id: int, name: str
+    ) -> ImportedName | None: ...
 
 
 class RustPathNames(GrammarNames):
@@ -132,9 +144,15 @@ def _root(node: Node, names: QualifiedNames, steps: int) -> str:
 
 def _imported_entry(names: QualifiedNames, node_id: int, name: str) -> ImportedName | None:
     """Select the import binding by node and name; configured roots share one policy node."""
-    entries = names.index.syntax.imports(names.index.context)
+    syntax = names.index.syntax
+    if isinstance(syntax, ImportedEntryOwner):
+        return syntax.imported_entry(names.index, node_id, name)
     return next(
-        (entry for entry in entries if entry.node.id == node_id and entry.name == name),
+        (
+            entry
+            for entry in names.index.import_entries()
+            if entry.node.id == node_id and entry.name == name
+        ),
         None,
     )
 

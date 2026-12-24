@@ -8,6 +8,7 @@ from pathlib import Path
 
 from pluvy.diagnostics import GateError
 from pluvy.engine import registry
+from pluvy.git_blobs import GitBlob, GitBlobReader, index_entries, staged_blob, tree_entries
 from pluvy.plugins.registry import AnalyzerRegistry
 from pluvy.policy.models import Policy
 from pluvy.policy.paths import matches, prunable
@@ -25,6 +26,10 @@ _ENVIRONMENT = frozenset(
         ".ruff_cache",
     }
 )
+_MAX_PATH_BYTES = 12 * 1024
+_DIFF_PREFIX = b"diff --git "
+_MALFORMED_DIFF = "Git returned a malformed diff"
+_ESCAPES = dict(zip(b'abtnvfr"\\', (7, 8, 9, 10, 11, 12, 13, 34, 92), strict=True))
 
 
 @dataclass(frozen=True)
@@ -52,6 +57,11 @@ def _paths(output: bytes) -> tuple[str, ...]:
     if output and not output.endswith(b"\0"):
         raise GateError("Git returned a malformed filename list")
     return tuple(path.decode("utf-8") for path in output.split(b"\0") if path)
+
+
+def _untracked_paths(root: Path) -> frozenset[str]:
+    """List untracked non-ignored working-tree paths."""
+    return frozenset(_paths(git(root, ("ls-files", "--others", "--exclude-standard", "-z"))))
 
 
 def selected(path: str, policy: Policy, analyzers: AnalyzerRegistry) -> bool:
@@ -119,20 +129,14 @@ def _git_paths(selection: Selection) -> tuple[str, ...]:
                 ("diff", "--cached", "--name-only", "-z", "--no-renames", "--diff-filter=ACMT"),
             )
         )
-    if selection.base is None:
-        raise GateError("Base mode requires a commit reference")
-    revision = (
-        git(root, ("rev-parse", "--verify", "--end-of-options", f"{selection.base}^{{commit}}"))
-        .decode()
-        .strip()
-    )
+    revision = _baseline_revision(selection)
     changed = _paths(
         git(
             root,
             ("diff", "--name-only", "-z", "--no-renames", "--diff-filter=ACMT", revision, "--"),
         )
     )
-    untracked = _paths(git(root, ("ls-files", "--others", "--exclude-standard", "-z")))
+    untracked = _untracked_paths(root)
     return tuple(sorted(set((*changed, *untracked))))
 
 
@@ -150,11 +154,9 @@ def read_disk(root: Path, path: str) -> bytes:
 
 def read_index(root: Path, path: str) -> bytes:
     """Check index mode before reading a blob; staged symlinks are not source."""
-    entries = git(root, ("ls-files", "--stage", "-z", "--", path)).split(b"\0")
-    exact = [entry for entry in entries if entry and entry.split(b"\t", 1)[1].decode() == path]
-    if len(exact) != 1 or exact[0].split(b" ", 1)[0] not in {b"100644", b"100755"}:
-        raise GateError(f"Expected one regular staged file: {path}")
-    return git(root, ("show", f":{path}"))
+    entries = index_entries(git(root, ("ls-files", "--stage", "-z")))
+    with GitBlobReader(root) as reader:
+        return reader.read(staged_blob(entries, path).blob)
 
 
 def sources(
@@ -167,7 +169,8 @@ def sources(
         if selection.mode == "all"
         else _git_paths(selection)
     )
-    inputs = _read_sources(selection, paths, policy, analyzers)
+    with GitBlobReader(selection.root) as reader:
+        inputs = _read_sources(selection, paths, policy, analyzers, reader)
     return inputs if selection.mode == "all" else _changed_sources(selection, inputs)
 
 
@@ -179,7 +182,8 @@ def usage_sources(
         paths = _paths(git(selection.root, ("ls-files", "--cached", "-z")))
     else:
         paths = _disk_paths(selection.root, policy, analyzers)
-    return _read_sources(selection, paths, policy, analyzers)
+    with GitBlobReader(selection.root) as reader:
+        return _read_sources(selection, paths, policy, analyzers, reader)
 
 
 def deleted_sources(
@@ -187,64 +191,38 @@ def deleted_sources(
 ) -> tuple[Source, ...]:
     """Read baseline blobs for files removed by the selected comparison."""
     revision = _baseline_revision(selection)
-    comparison = ("--cached",)
     if selection.mode == "staged":
         if git(selection.root, ("ls-files", "--unmerged", "-z")):
             raise GateError("Resolve unmerged index entries before checking staged files")
-    else:
-        comparison = (revision,)
-    entries = _name_status(
-        git(
-            selection.root,
-            (
-                "diff",
-                "--diff-filter=D",
-                "--name-status",
-                "--find-renames=100%",
-                "-z",
-                *comparison,
-                "--",
-            ),
-        )
-    )
+    entries = _diff_status(selection, revision, ("--diff-filter=D",))
     result: list[Source] = []
-    for status, paths in entries:
-        if status[:1] != "D" or len(paths) != 1:
-            continue
-        path = paths[0]
-        if not selected(path, policy, analyzers):
-            continue
-        language = analyzers.language_for(path)
-        if language is None:
-            raise GateError(f"Selected source has no registered language: {path}")
-        content = git(selection.root, ("show", f"{revision}:{path}"))
-        result.append(Source(path, analyzers.to_utf8(language, path, content), language))
+    tree: dict[str, GitBlob] | None = None
+    with GitBlobReader(selection.root) as reader:
+        for status, paths in entries:
+            if status[:1] != "D" or len(paths) != 1:
+                continue
+            path = paths[0]
+            if not selected(path, policy, analyzers):
+                continue
+            language = analyzers.language_for(path)
+            if language is None:
+                raise GateError(f"Selected source has no registered language: {path}")
+            if tree is None:
+                tree = tree_entries(git(selection.root, ("ls-tree", "-r", "-z", revision)))
+            blob = tree.get(path)
+            if blob is None:
+                raise GateError(f"Deleted path is not in the baseline tree: {path}")
+            content = reader.read(blob)
+            result.append(Source(path, analyzers.to_utf8(language, path, content), language))
     return tuple(result)
 
 
 def changed_paths(selection: Selection) -> tuple[str, ...]:
     """List every changed path while ignoring exact renames and including untracked files."""
-    revision = _baseline_revision(selection)
-    comparison = ("--cached",) if selection.mode == "staged" else (revision,)
-    entries = _name_status(
-        git(
-            selection.root,
-            (
-                "diff",
-                "--name-status",
-                "--find-renames=100%",
-                "-z",
-                *comparison,
-                "--",
-            ),
-        )
-    )
+    entries = _diff_status(selection, _baseline_revision(selection))
     paths = [path for status, names in entries if status != "R100" for path in names]
     if selection.mode != "staged":
-        untracked = _paths(
-            git(selection.root, ("ls-files", "--others", "--exclude-standard", "-z"))
-        )
-        paths.extend(untracked)
+        paths.extend(_untracked_paths(selection.root))
     return tuple(sorted(set(paths)))
 
 
@@ -253,16 +231,15 @@ def baseline_sources(
 ) -> tuple[Source, ...]:
     """Read baseline blobs that still exist for given current paths."""
     revision = _baseline_revision(selection)
-    present = frozenset(
-        _paths(git(selection.root, ("ls-tree", "-r", "--name-only", "-z", revision)))
-    )
+    entries = tree_entries(git(selection.root, ("ls-tree", "-r", "-z", revision)))
     result: list[Source] = []
-    for path in paths:
-        language = analyzers.language_for(path)
-        if language is None or path not in present:
-            continue
-        content = git(selection.root, ("show", f"{revision}:{path}"))
-        result.append(Source(path, analyzers.to_utf8(language, path, content), language))
+    with GitBlobReader(selection.root) as reader:
+        for path in paths:
+            language = analyzers.language_for(path)
+            if language is None or path not in entries:
+                continue
+            content = reader.read(entries[path])
+            result.append(Source(path, analyzers.to_utf8(language, path, content), language))
     return tuple(result)
 
 
@@ -279,6 +256,15 @@ def _baseline_revision(selection: Selection) -> str:
         .decode()
         .strip()
     )
+
+
+def _diff_status(
+    selection: Selection, revision: str, filter_option: tuple[str, ...] = ()
+) -> tuple[tuple[str, tuple[str, ...]], ...]:
+    """Run the exact-rename-aware name-status diff used by changed and deleted views."""
+    comparison = ("--cached",) if selection.mode == "staged" else (revision,)
+    arguments = ("diff", *filter_option, "--name-status", "--find-renames=100%", "-z")
+    return _name_status(git(selection.root, (*arguments, *comparison, "--")))
 
 
 def _name_status(output: bytes) -> tuple[tuple[str, tuple[str, ...]], ...]:
@@ -300,17 +286,26 @@ def _name_status(output: bytes) -> tuple[tuple[str, tuple[str, ...]], ...]:
 
 
 def _read_sources(
-    selection: Selection, paths: tuple[str, ...], policy: Policy, analyzers: AnalyzerRegistry
+    selection: Selection,
+    paths: tuple[str, ...],
+    policy: Policy,
+    analyzers: AnalyzerRegistry,
+    reader: GitBlobReader,
 ) -> tuple[Source, ...]:
+    """Read selected sources from the index batch or the working tree."""
+    index = (
+        index_entries(git(selection.root, ("ls-files", "--stage", "-z")))
+        if selection.mode == "staged"
+        else None
+    )
     result: list[Source] = []
     for path in paths:
         if not selected(path, policy, analyzers):
             continue
-        content = (
-            read_index(selection.root, path)
-            if selection.mode == "staged"
-            else read_disk(selection.root, path)
-        )
+        if index is not None:
+            content = reader.read(staged_blob(index, path).blob)
+        else:
+            content = read_disk(selection.root, path)
         language = analyzers.language_for(path)
         if language is None:
             raise GateError(f"Selected source has no registered language: {path}")
@@ -318,47 +313,153 @@ def _read_sources(
     return tuple(result)
 
 
+def _diff_view(selection: Selection) -> tuple[tuple[str, ...], frozenset[str]]:
+    """Return comparison arguments and untracked paths for zero-context diffs."""
+    if selection.mode == "staged":
+        return ("--cached",), frozenset()
+    return (_baseline_revision(selection),), _untracked_paths(selection.root)
+
+
 def _changed_sources(selection: Selection, inputs: tuple[Source, ...]) -> tuple[Source, ...]:
     """Use zero-context diffs from the same index or working view as source reads."""
-    comparison = ("--cached",)
-    untracked: frozenset[str] = frozenset()
-    if selection.mode != "staged":
-        if selection.base is None:
-            raise GateError("Base mode requires a commit reference")
-        revision = (
-            git(
-                selection.root,
-                ("rev-parse", "--verify", "--end-of-options", f"{selection.base}^{{commit}}"),
-            )
-            .decode()
-            .strip()
-        )
-        comparison = (revision,)
-        untracked = frozenset(
-            _paths(git(selection.root, ("ls-files", "--others", "--exclude-standard", "-z")))
-        )
-    result: list[Source] = []
-    for source in inputs:
-        if source.path in untracked:
-            result.append(source)
-            continue
-        diff = git(
-            selection.root,
-            (
-                "diff",
-                *comparison,
-                "--no-ext-diff",
-                "--no-textconv",
-                "--no-renames",
-                "--text",
-                "--no-color",
-                "--unified=0",
-                "--",
-                f":(literal){source.path}",
-            ),
-        )
-        result.append(replace(source, changed_lines=_changed_lines(diff)))
-    return tuple(result)
+    comparison, untracked = _diff_view(selection)
+    tracked = tuple(source.path for source in inputs if source.path not in untracked)
+    changes: dict[str, frozenset[int] | None] = {}
+    for chunk in _path_chunks(tracked):
+        diff = git(selection.root, _diff_arguments(comparison, chunk))
+        changes.update(_diff_changes(diff, chunk))
+    return tuple(
+        source
+        if source.path in untracked
+        else replace(source, changed_lines=changes.get(source.path, frozenset()))
+        for source in inputs
+    )
+
+
+def _diff_arguments(comparison: tuple[str, ...], chunk: tuple[str, ...]) -> tuple[str, ...]:
+    """Build the fixed zero-context diff command for one pathspec chunk.
+
+    Exclude deletions because a literal pathspec also recurses into matching
+    baseline directory paths whose removed files belong to the deletion view.
+    """
+    return (
+        "diff",
+        *comparison,
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-renames",
+        "--diff-filter=ACMT",
+        "--src-prefix=a/",
+        "--dst-prefix=b/",
+        "--text",
+        "--no-color",
+        "--unified=0",
+        "--",
+        *(f":(literal){path}" for path in chunk),
+    )
+
+
+def _path_chunks(paths: tuple[str, ...]) -> tuple[tuple[str, ...], ...]:
+    """Split pathspec arguments so each batch stays within command-line limits."""
+    chunks: list[tuple[str, ...]] = []
+    current: list[str] = []
+    size = 0
+    for path in paths:
+        argument = len(f":(literal){path}".encode())
+        if current and size + argument > _MAX_PATH_BYTES:
+            chunks.append(tuple(current))
+            current, size = [], 0
+        current.append(path)
+        size += argument
+    if current:
+        chunks.append(tuple(current))
+    return tuple(chunks)
+
+
+def _diff_changes(output: bytes, chunk: tuple[str, ...]) -> dict[str, frozenset[int] | None]:
+    """Split one batch diff into per-path segments and map changed lines."""
+    if not output:
+        return {}
+    if not output.startswith(_DIFF_PREFIX):
+        raise GateError(_MALFORMED_DIFF)
+    body = output[len(_DIFF_PREFIX) :]
+    if body.endswith(b"\n"):
+        body = body[:-1]
+    candidates = frozenset(chunk)
+    changes: dict[str, frozenset[int] | None] = {}
+    for segment in body.split(b"\ndiff --git "):
+        path = _diff_path(segment)
+        if path not in candidates:
+            raise GateError(f"Git returned a diff for an unexpected path: {path}")
+        changes[path] = _changed_lines(_DIFF_PREFIX + segment + b"\n")
+    return changes
+
+
+def _diff_path(segment: bytes) -> str:
+    """Recover the exact path from a symmetric diff header line."""
+    line = segment.split(b"\n", 1)[0]
+    if line.startswith(b'"'):
+        return _quoted_diff_path(line)
+    return _symmetric_diff_path(line)
+
+
+def _symmetric_diff_path(line: bytes) -> str:
+    """Recover an unquoted symmetric ``a/path b/path`` header path."""
+    if len(line) < 7 or (len(line) - 5) % 2:
+        raise GateError(_MALFORMED_DIFF)
+    width = (len(line) - 5) // 2
+    if line[:2] != b"a/" or line[2 + width : 5 + width] != b" b/":
+        raise GateError(_MALFORMED_DIFF)
+    path = line[2 : 2 + width]
+    if line[5 + width :] != path:
+        raise GateError(_MALFORMED_DIFF)
+    return path.decode("utf-8")
+
+
+def _quoted_diff_path(line: bytes) -> str:
+    """Recover a C-quoted symmetric header path and verify both sides match."""
+    left, remainder = _quoted_bytes(line)
+    if not remainder.startswith(b" "):
+        raise GateError(_MALFORMED_DIFF)
+    right, trailing = _quoted_bytes(remainder[1:])
+    if trailing or not left.startswith(b"a/") or not right.startswith(b"b/"):
+        raise GateError(_MALFORMED_DIFF)
+    if left[2:] != right[2:]:
+        raise GateError(_MALFORMED_DIFF)
+    return left[2:].decode("utf-8")
+
+
+def _quoted_bytes(line: bytes) -> tuple[bytes, bytes]:
+    """Decode one C-quoted byte string and return the remaining header bytes."""
+    if not line.startswith(b'"'):
+        raise GateError(_MALFORMED_DIFF)
+    result = bytearray()
+    index = 1
+    while index < len(line) and line[index] != 34:
+        if line[index] == 92:
+            byte, index = _escaped_byte(line, index + 1)
+        else:
+            byte, index = line[index], index + 1
+        result.append(byte)
+    if index >= len(line):
+        raise GateError(_MALFORMED_DIFF)
+    return bytes(result), line[index + 1 :]
+
+
+def _escaped_byte(line: bytes, index: int) -> tuple[int, int]:
+    """Decode one Git C escape sequence starting after its backslash."""
+    if index >= len(line):
+        raise GateError(_MALFORMED_DIFF)
+    simple = _ESCAPES.get(line[index])
+    if simple is not None:
+        return simple, index + 1
+    digits = line[index : index + 3]
+    if len(digits) != 3 or any(digit not in b"01234567" for digit in digits):
+        raise GateError(_MALFORMED_DIFF)
+    value = int(digits, 8)
+    if value > 255:
+        raise GateError(_MALFORMED_DIFF)
+    return value, index + 3
 
 
 def _changed_lines(diff: bytes) -> frozenset[int] | None:

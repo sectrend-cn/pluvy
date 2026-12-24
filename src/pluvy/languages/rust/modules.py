@@ -1,11 +1,13 @@
 """In-file Rust module scopes and the qualified paths that reach their items."""
 
 from dataclasses import dataclass
+from typing import Protocol, runtime_checkable
 
 from tree_sitter import Node
 
 from pluvy.languages.rust.imports import MODULES, PATHS
 from pluvy.parsing.treesitter import field, node_text, walk
+from pluvy.semantics.index import SemanticIndex
 
 _ITEMS = frozenset(
     {
@@ -24,12 +26,61 @@ _MODULE_OWNERS = frozenset({"mod_item", "impl_item", "trait_item"})
 _ABSOLUTE = ""
 
 
+class RustModuleItems:
+    """Index each module container's named items once for a snapshot."""
+
+    def __init__(self) -> None:
+        self._tables: dict[int, dict[str, tuple[Node, ...]]] = {}
+
+    def named(self, container: Node, name: str) -> tuple[Node, ...]:
+        """Return every item one container declares under a name, in source order."""
+        key = container.id
+        table = self._tables.get(key)
+        if table is None:
+            table = self._build_index(container)
+            self._tables[key] = table
+        return table.get(name, ())
+
+    def _build_index(self, container: Node) -> dict[str, tuple[Node, ...]]:
+        grouped: dict[str, list[Node]] = {}
+        for child in _members(container):
+            if child.type not in _ITEMS:
+                continue
+            declared = field(child, "name")
+            if declared is not None:
+                grouped.setdefault(node_text(declared), []).append(child)
+        return {name: tuple(items) for name, items in grouped.items()}
+
+
+@runtime_checkable
+class ModuleItemsOwner(Protocol):
+    """Expose the per-snapshot module item index of one syntax adapter."""
+
+    def module_items(self, root: Node) -> RustModuleItems: ...
+
+
+def _module_items(index: SemanticIndex) -> RustModuleItems:
+    """Reuse the session's module item index, or build one for a foreign syntax adapter."""
+    syntax = index.syntax
+    if isinstance(syntax, ModuleItemsOwner):
+        return syntax.module_items(index.context.root)
+    return RustModuleItems()
+
+
 @dataclass(frozen=True)
 class ModuleUses:
     """One snapshot's in-file module evidence, resolved once per analysis."""
 
     unresolved: frozenset[str]
     external: bool
+    items: RustModuleItems
+
+
+def _module_uses_for(cache: dict[int, ModuleUses], root: Node) -> ModuleUses:
+    """Reuse or create one snapshot's module evidence in the session cache."""
+    if root.id not in cache:
+        cache[root.id] = _module_uses(root)
+    return cache[root.id]
 
 
 def _module_reachable(node: Node, uses: ModuleUses) -> bool:
@@ -67,6 +118,7 @@ def _module_uses(root: Node) -> ModuleUses:
     keeps the same-named declarations of the file reachable. A path spelled as a macro name
     names a macro instead of a value, so it keeps no declaration reachable.
     """
+    items = RustModuleItems()
     unresolved: set[str] = set()
     for node in walk(root):
         if node.type not in PATHS or _names_a_macro(node):
@@ -74,9 +126,9 @@ def _module_uses(root: Node) -> ModuleUses:
         segments = _segments(node)
         if len(segments) < 2 or segments[0] not in MODULES:
             continue
-        if not _targets(node, segments):
+        if not _targets(node, segments, items):
             unresolved.add(segments[-1])
-    return ModuleUses(frozenset(unresolved), _external_module(root))
+    return ModuleUses(frozenset(unresolved), _external_module(root), items)
 
 
 def _names_a_macro(node: Node) -> bool:
@@ -107,36 +159,36 @@ def _module_rooted(node: Node) -> bool:
     return node_text(root) in MODULES
 
 
-def _path_target(node: Node) -> Node | None:
+def _path_target(node: Node, items: RustModuleItems) -> Node | None:
     """Resolve a keyword-rooted path to the name node of the declaration it reaches."""
-    return _target(node, _segments(node))
+    return _target(node, _segments(node), items)
 
 
-def _target(node: Node, segments: tuple[str, ...]) -> Node | None:
+def _target(node: Node, segments: tuple[str, ...], items: RustModuleItems) -> Node | None:
     """Resolve a keyword-rooted path to the name node of the declaration it reaches."""
-    targets = _targets(node, segments)
+    targets = _targets(node, segments, items)
     return targets[0] if targets else None
 
 
-def _targets(node: Node, segments: tuple[str, ...]) -> tuple[Node, ...]:
+def _targets(node: Node, segments: tuple[str, ...], items: RustModuleItems) -> tuple[Node, ...]:
     """Resolve every declaration one keyword-rooted path reaches by its last name.
 
     The type and the value namespace keep separate declarations, so one final segment can
     name two items in the same container. A path this file cannot confirm through its own
     inline modules reaches no item at all.
     """
-    container = _container(node, segments)
+    container = _container(node, segments, items)
     if container is None:
         return ()
     return tuple(
         name
-        for item in _items(container, segments[-1])
+        for item in items.named(container, segments[-1])
         for name in (field(item, "name"),)
         if name is not None
     )
 
 
-def _container(node: Node, segments: tuple[str, ...]) -> Node | None:
+def _container(node: Node, segments: tuple[str, ...], items: RustModuleItems) -> Node | None:
     """Resolve the item list a keyword-rooted path reaches before its last segment.
 
     A missing middle segment leaves the path unknown, so no caller reads its last name as a
@@ -145,24 +197,24 @@ def _container(node: Node, segments: tuple[str, ...]) -> Node | None:
     if len(segments) < 2 or segments[0] not in MODULES:
         return None
     start = _start_container(node, segments[0])
-    return _descend_all(start, segments[1:-1]) if start is not None else None
+    return _descend_all(start, segments[1:-1], items) if start is not None else None
 
 
-def _descend_all(container: Node, names: tuple[str, ...]) -> Node | None:
+def _descend_all(container: Node, names: tuple[str, ...], items: RustModuleItems) -> Node | None:
     """Descend the middle segments of a path through the inline modules this file declares."""
     for name in names:
-        descended = _descend(container, name)
+        descended = _descend(container, name, items)
         if descended is None:
             return None
         container = descended
     return container
 
 
-def _descend(container: Node, name: str) -> Node | None:
+def _descend(container: Node, name: str, items: RustModuleItems) -> Node | None:
     """Descend one path segment, which only a module can continue a path through."""
     if name == "super":
         return _parent_container(container)
-    return next((item for item in _items(container, name) if item.type == "mod_item"), None)
+    return next((item for item in items.named(container, name) if item.type == "mod_item"), None)
 
 
 def _start_container(node: Node, keyword: str) -> Node | None:
@@ -199,18 +251,6 @@ def _segments(node: Node) -> tuple[str, ...]:
     if path is not None and path.type not in PATHS:
         prefix = (node_text(path),)
     return (*prefix, node_text(name))
-
-
-def _items(container: Node, name: str) -> tuple[Node, ...]:
-    """Collect every item one container declares under a name, in source order."""
-    return tuple(
-        child for child in _members(container) if child.type in _ITEMS and _named(child, name)
-    )
-
-
-def _named(item: Node, name: str) -> bool:
-    declared = field(item, "name")
-    return declared is not None and node_text(declared) == name
 
 
 def _members(container: Node) -> tuple[Node, ...]:

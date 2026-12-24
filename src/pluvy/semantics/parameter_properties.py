@@ -43,7 +43,7 @@ class ParameterPropertyEvidence:
             self.resolution.close_queries(opened)
 
     def _collect_used(self, index: SemanticIndex, syntax: SemanticSyntax, used: set[int]) -> None:
-        for node in walk(index.context.root):
+        for node in index.context.nodes:
             if not syntax.member_expression(node) or not syntax.read(node):
                 continue
             receiver, name = syntax.member_parts(node)

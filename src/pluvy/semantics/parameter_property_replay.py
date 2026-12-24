@@ -7,7 +7,6 @@ from typing import TYPE_CHECKING
 
 from tree_sitter import Node
 
-from pluvy.parsing.treesitter import walk
 from pluvy.semantics.index import SemanticIndex
 from pluvy.semantics.model import Scope, SemanticSyntax, Symbol, SymbolKind
 from pluvy.semantics.parameter_property_evidence import ParameterPropertyDeclarationEvidence
@@ -239,14 +238,14 @@ class ParameterPropertyReplay:
 
     def _apply_assignments(self, index: SemanticIndex) -> None:
         syntax = self._syntax[id(index)]
-        for node in walk(index.context.root):
+        for node in index.context.nodes:
             left, right = syntax.assignment(node)
             if left is not None:
                 self._apply_assignment(index, left, right, syntax.annotation(node))
 
     def _apply_iterations(self, index: SemanticIndex) -> None:
         syntax = self._syntax[id(index)]
-        for node in walk(index.context.root):
+        for node in index.context.nodes:
             targets, iterable = syntax.iteration(node)
             if iterable is None:
                 continue

@@ -80,7 +80,8 @@
           "name": "CLI and snapshots",
           "paths": [
             "src/pluvy/cli.py",
-            "src/pluvy/snapshots.py"
+            "src/pluvy/snapshots.py",
+            "src/pluvy/git_blobs.py"
           ]
         },
         {
@@ -231,7 +232,9 @@
             "pluvy.cli",
             "pluvy.snapshots",
             "pluvy.cli.*",
-            "pluvy.snapshots.*"
+            "pluvy.snapshots.*",
+            "pluvy.git_blobs",
+            "pluvy.git_blobs.*"
           ]
         }
       ]

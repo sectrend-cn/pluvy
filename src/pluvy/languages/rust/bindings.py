@@ -3,7 +3,7 @@
 from tree_sitter import Node
 
 from pluvy.languages.rust.imports import MODULES, ImportValues, UseEntry
-from pluvy.languages.rust.modules import _targets
+from pluvy.languages.rust.modules import RustModuleItems, _targets
 from pluvy.languages.rust.patterns import _pattern_names
 from pluvy.parsing.treesitter import field, node_text
 
@@ -24,7 +24,55 @@ _HOISTED = frozenset(
 _TYPE_ONLY = frozenset({"enum_item", "trait_item", "type_item", "union_item", "mod_item"})
 
 
-def _visible_binding(node: Node, name: str, values: ImportValues) -> Node | None:
+class RustScopeNames:
+    """Index each lexical scope's candidate binding names once for a session."""
+
+    def __init__(self) -> None:
+        self._tables: dict[int, dict[str, tuple[Node, ...]]] = {}
+
+    @classmethod
+    def for_root(cls, cache: dict[int, "RustScopeNames"], root: Node) -> "RustScopeNames":
+        """Reuse or create one snapshot's scope index in the session cache."""
+        if root.id not in cache:
+            cache[root.id] = cls()
+        return cache[root.id]
+
+    def candidates(self, scope: Node, name: str, values: ImportValues) -> tuple[Node, ...]:
+        """Return the scope children that may bind one name, in source order."""
+        key = scope.id
+        table = self._tables.get(key)
+        if table is None:
+            table = self._build_index(scope, values)
+            self._tables[key] = table
+        return table.get(name, ())
+
+    def _build_index(self, scope: Node, values: ImportValues) -> dict[str, tuple[Node, ...]]:
+        if _member_list(scope):
+            return {}
+        grouped: dict[str, list[Node]] = {}
+        for child in scope.named_children:
+            for bound_name in self._binding_names(child, values):
+                grouped.setdefault(bound_name, []).append(child)
+        return {name: tuple(items) for name, items in grouped.items()}
+
+    def _binding_names(self, child: Node, values: ImportValues) -> frozenset[str]:
+        if child.type in _DECLARATIONS:
+            pattern = field(child, "pattern")
+            if pattern is None:
+                return frozenset()
+            return frozenset(node_text(binding) for binding in _pattern_names(pattern))
+        if child.type in _HOISTED or _constructor(child):
+            declared = field(child, "name")
+            names = set(values.get(child.id, ()))
+            if declared is not None:
+                names.add(node_text(declared))
+            return frozenset(names)
+        return frozenset()
+
+
+def _visible_binding(
+    node: Node, name: str, values: ImportValues, names: RustScopeNames
+) -> Node | None:
     """Locate the declaration a name resolves to at one point, innermost scope first.
 
     A Rust module does not inherit the names of the module that declares it, so the walk
@@ -36,7 +84,7 @@ def _visible_binding(node: Node, name: str, values: ImportValues) -> Node | None
     point = node
     current = node.parent
     while current is not None:
-        found = _scope_binding(current, point, name, values)
+        found = _scope_binding(current, point, name, values, names)
         if found is not None:
             return found
         if current.type == "mod_item":
@@ -47,7 +95,9 @@ def _visible_binding(node: Node, name: str, values: ImportValues) -> Node | None
     return None
 
 
-def _scope_binding(scope: Node, point: Node, name: str, values: ImportValues) -> Node | None:
+def _scope_binding(
+    scope: Node, point: Node, name: str, values: ImportValues, names: RustScopeNames
+) -> Node | None:
     if scope.type in _FUNCTIONS:
         return _parameter_binding(field(scope, "parameters"), name)
     if scope.type in _PATTERN_SCOPES:
@@ -55,7 +105,7 @@ def _scope_binding(scope: Node, point: Node, name: str, values: ImportValues) ->
         return _guard_binding(scope, name, point) or found
     if scope.type in _GUARDED:
         return _condition_binding(scope, name, point)
-    return _item_binding(scope, point, name, values)
+    return _item_binding(scope, point, name, values, names)
 
 
 def _condition_binding(scope: Node, name: str, point: Node) -> Node | None:
@@ -130,7 +180,9 @@ def _pattern_binding(scope: Node, pattern: Node | None, name: str, point: Node) 
     return scope if _binds(pattern, name) else None
 
 
-def _item_binding(scope: Node, point: Node, name: str, values: ImportValues) -> Node | None:
+def _item_binding(
+    scope: Node, point: Node, name: str, values: ImportValues, names: RustScopeNames
+) -> Node | None:
     """Locate the value binding or item one item list declares under a name.
 
     ``let`` declarations apply only after their own end, while functions, constants,
@@ -141,23 +193,12 @@ def _item_binding(scope: Node, point: Node, name: str, values: ImportValues) -> 
     """
     item: Node | None = None
     local: Node | None = None
-    for child in _bindable_items(scope):
+    for child in names.candidates(scope, name, values):
         if child.type in _DECLARATIONS:
             local = _visible_local(child, point, name) or local
             continue
         item = _visible_item(child, name, values) or item
     return local or item
-
-
-def _bindable_items(scope: Node) -> tuple[Node, ...]:
-    """Collect the item-list children that can bind a value name.
-
-    A type's member list contributes no bare names, because an associated item is
-    reachable only through its own type in both an impl and a trait body.
-    """
-    if _member_list(scope):
-        return ()
-    return tuple(scope.named_children)
 
 
 def _visible_local(child: Node, point: Node, name: str) -> Node | None:
@@ -185,7 +226,7 @@ def _imports_name(declaration: Node, name: str, values: ImportValues) -> bool:
     return name in values.get(declaration.id, frozenset())
 
 
-def _value_entry(declaration: Node, entry: UseEntry) -> bool:
+def _value_entry(declaration: Node, entry: UseEntry, items: RustModuleItems) -> bool:
     """Report an imported entry whose in-file target also binds a value.
 
     A scope may declare one name in both namespaces, so the imported name binds a
@@ -197,7 +238,7 @@ def _value_entry(declaration: Node, entry: UseEntry) -> bool:
     segments = tuple(entry.module.split("::"))
     if not segments or segments[0] not in MODULES:
         return True
-    targets = _targets(declaration, segments)
+    targets = _targets(declaration, segments, items)
     if not targets:
         return True
     return any(target.parent is None or not _type_only(target.parent) for target in targets)

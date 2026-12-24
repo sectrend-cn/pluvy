@@ -9,7 +9,7 @@ from pluvy.analysis.requirements import RuleRequirements
 from pluvy.architecture.design_contracts import DesignSyntax
 from pluvy.architecture.options import DISPATCH, OBJECT_MODEL, DispatchSelector
 from pluvy.diagnostics import Finding
-from pluvy.parsing.treesitter import spelling, walk
+from pluvy.parsing.treesitter import spelling
 from pluvy.policy.paths import matches
 from pluvy.source import Source
 
@@ -43,7 +43,7 @@ class ObjectDesignRule:
         self, context: TreeContext, selectors: tuple[DispatchSelector, ...]
     ) -> tuple[Finding, ...]:
         findings: list[Finding] = []
-        for node in walk(context.root):
+        for node in context.nodes:
             if self.syntax.dispatch(node, context.source, selectors):
                 findings.append(
                     self._finding(

@@ -7,7 +7,7 @@ from tree_sitter import Node
 from pluvy.analysis.context import TreeContext
 from pluvy.analysis.requirements import RuleRequirements
 from pluvy.diagnostics import Finding
-from pluvy.parsing.treesitter import field, walk
+from pluvy.parsing.treesitter import field
 from pluvy.policy.type_options import NULLABLE, TYPE_CONTRACT, UNION
 
 _FUNCTION_TYPES = frozenset(
@@ -36,17 +36,33 @@ class TypeScriptContractRule:
 
     def check(self, context: TreeContext) -> tuple[Finding, ...]:
         options = context.policy.checkers.type_contract
+        declarations, functions, unions = self._domains(context.nodes)
         findings: list[Finding] = []
-        findings.extend(self._declaration_findings(context, options.optional_fields))
-        findings.extend(self._default_findings(context, options.null_defaults))
-        findings.extend(self._union_findings(context, options.max_members))
+        findings.extend(self._declaration_findings(context, declarations, options.optional_fields))
+        findings.extend(self._default_findings(context, functions, options.null_defaults))
+        findings.extend(self._union_findings(context, unions, options.max_members))
         return tuple(findings)
 
-    def _declaration_findings(self, context: TreeContext, maximum: int) -> tuple[Finding, ...]:
+    def _domains(
+        self, nodes: tuple[Node, ...]
+    ) -> tuple[tuple[Node, ...], tuple[Node, ...], tuple[Node, ...]]:
+        declarations: list[Node] = []
+        functions: list[Node] = []
+        unions: list[Node] = []
+        for node in nodes:
+            if node.type in _DECLARATION_TYPES:
+                declarations.append(node)
+            elif node.type in _FUNCTION_TYPES:
+                functions.append(node)
+            elif node.type == "union_type" and not self._is_union_prefix(node):
+                unions.append(node)
+        return tuple(declarations), tuple(functions), tuple(unions)
+
+    def _declaration_findings(
+        self, context: TreeContext, domains: tuple[Node, ...], maximum: int
+    ) -> tuple[Finding, ...]:
         findings: list[Finding] = []
-        for domain in walk(context.root):
-            if domain.type not in _DECLARATION_TYPES:
-                continue
+        for domain in domains:
             members = self._nullable_members(domain)
             if len(members) > maximum:
                 findings.append(
@@ -91,11 +107,11 @@ class TypeScriptContractRule:
             node,
         )
 
-    def _default_findings(self, context: TreeContext, maximum: int) -> tuple[Finding, ...]:
+    def _default_findings(
+        self, context: TreeContext, functions: tuple[Node, ...], maximum: int
+    ) -> tuple[Finding, ...]:
         findings: list[Finding] = []
-        for function in walk(context.root):
-            if function.type not in _FUNCTION_TYPES:
-                continue
+        for function in functions:
             body = field(function, "body")
             if body is None:
                 continue
@@ -134,11 +150,11 @@ class TypeScriptContractRule:
         right = field(node, "right")
         return right is not None and self._is_nullish(right)
 
-    def _union_findings(self, context: TreeContext, maximum: int) -> tuple[Finding, ...]:
+    def _union_findings(
+        self, context: TreeContext, unions: tuple[Node, ...], maximum: int
+    ) -> tuple[Finding, ...]:
         findings: list[Finding] = []
-        for union in walk(context.root):
-            if union.type != "union_type" or self._is_union_prefix(union):
-                continue
+        for union in unions:
             members = tuple(
                 member for member in self._union_members(union) if not self._is_nullish(member)
             )

@@ -1,12 +1,12 @@
-"""Tree-sitter grammar selection and shared traversal operations."""
+"""Tree-sitter grammar selection, shared node syntax access and the traversal export."""
 
-from collections.abc import Iterator
 from dataclasses import dataclass
 
 from tree_sitter import Language as Grammar
 from tree_sitter import Node, Parser, Tree
 
 from pluvy.analysis.context import TreeContext
+from pluvy.analysis.context import walk as walk
 from pluvy.analysis.contracts import ContextParser
 from pluvy.diagnostics import ParseWarning
 from pluvy.policy.models import Policy
@@ -26,14 +26,14 @@ class TreeParser(ContextParser):
         return Parser(self.grammar).parse(self.content(source))
 
     def parse(self, source: Source, policy: Policy) -> TreeContext:
-        tree = self.tree(source)
-        root = tree.root_node
-        if root.has_error:
-            for warning in self._rejections(root, source):
+        context = TreeContext(source, self.tree(source), policy)
+        if context.root.has_error:
+            for warning in self._rejections(context):
                 warning.emit()
-        return TreeContext(source, tree, policy)
+        return context
 
-    def _rejections(self, root: Node, source: Source) -> tuple[ParseWarning, ...]:
+    def _rejections(self, context: TreeContext) -> tuple[ParseWarning, ...]:
+        source = context.source
         warnings = tuple(
             ParseWarning(
                 path=source.path,
@@ -41,7 +41,7 @@ class TreeParser(ContextParser):
                 column=node.start_point.column + 1,
                 message=f"Parser rejected {node.type}; continuing checks on the recovered tree",
             )
-            for node in walk(root)
+            for node in context.nodes
             if node.is_error or node.is_missing
         )
         return warnings or (
@@ -52,16 +52,6 @@ class TreeParser(ContextParser):
                 message="Parser recovered from invalid syntax; continuing checks",
             ),
         )
-
-
-def walk(root: Node) -> Iterator[Node]:
-    """Visit every named syntax node without grammar-specific classification."""
-    pending = [root]
-    while pending:
-        node = pending.pop()
-        yield node
-        children = node.named_children
-        pending.extend(reversed(children))
 
 
 def node_text(node: Node) -> str:

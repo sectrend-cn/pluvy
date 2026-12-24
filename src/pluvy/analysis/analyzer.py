@@ -14,7 +14,12 @@ from pluvy.plugins.profiles import AnalysisProfile
 from pluvy.policy.models import Policy
 from pluvy.semantics.model import SemanticSyntax
 from pluvy.source import LanguageDefinition, Source
-from pluvy.suppressions import CommentSuppressions, DirectiveSyntax, ParsedSuppressions
+from pluvy.suppressions import (
+    CommentSuppressions,
+    DirectiveSyntax,
+    ParsedSuppressions,
+    SuppressionEvidence,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -82,6 +87,8 @@ class TypedAnalyzer(Analyzer):
         return self._findings(context, disabled)
 
     def _findings(self, context: TreeContext, disabled: frozenset[str]) -> tuple[Finding, ...]:
+        if self.directives is not None:
+            context.suppression_evidence = SuppressionEvidence.prepare(self.directives, context)
         findings = self.bundles.run(context, disabled)
         suppressions = (
             CommentSuppressions(self.directives, self.rule_ids).parse(context)

@@ -6,17 +6,14 @@ from tree_sitter import Node
 
 from pluvy.languages.encoding_syntax import GrammarEncoding
 from pluvy.languages.rust.captures import (
+    _capture_evidence,
     _capture_names,
     _enclosing_function,
     _format_string,
     _named_argument,
     _positional_arguments,
-    _scope_nodes,
     _standard_print,
     _token_groups,
-)
-from pluvy.languages.rust.captures import (
-    _captures_name as _captures_value,
 )
 from pluvy.languages.rust.captures import (
     _format_name as _argument_name,
@@ -221,12 +218,11 @@ class RustEncodingSyntax(GrammarEncoding):
         scope = _enclosing_function(symbol.node) or index.context.root
         return tuple(
             (node_text(macro), macro)
-            for node in _scope_nodes(scope)
-            if node.type == "macro_invocation"
-            for macro in (field(node, "macro"),)
+            for call in _capture_evidence(index).calls(scope)
+            for macro in (field(call.node, "macro"),)
             if macro is not None
-            and _captures_value(node, symbol.name)
-            and self._captures_binding(index, node, symbol)
+            and call.captures_name(symbol.name)
+            and self._captures_binding(index, call.node, symbol)
         )
 
     def _captures_binding(self, index: SemanticIndex, node: Node, symbol: Symbol) -> bool:

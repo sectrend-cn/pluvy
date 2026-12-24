@@ -6,7 +6,7 @@ from pluvy.analysis.context import TreeContext
 from pluvy.languages.go.consumed_fields import GoConsumedFields
 from pluvy.languages.go.project_values import GoProjectValues
 from pluvy.languages.semantic_nodes import SemanticNodes
-from pluvy.parsing.treesitter import field, spelling, walk
+from pluvy.parsing.treesitter import field, spelling
 from pluvy.semantics.index import SemanticIndex
 from pluvy.semantics.model import ImportedName
 
@@ -152,7 +152,7 @@ class GoSemanticSyntax(SemanticNodes):
 
     def imports(self, context: TreeContext) -> tuple[ImportedName, ...]:
         result: list[ImportedName] = []
-        for node in walk(context.root):
+        for node in context.nodes:
             path = field(node, "path") if node.type == "import_spec" else None
             if path is None:
                 continue

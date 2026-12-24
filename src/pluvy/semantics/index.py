@@ -3,7 +3,7 @@
 from tree_sitter import Node
 
 from pluvy.analysis.context import TreeContext
-from pluvy.parsing.treesitter import spelling, walk
+from pluvy.parsing.treesitter import spelling
 from pluvy.semantics.declarations import ScopeDeclarations
 from pluvy.semantics.model import ImportedName, Scope, SemanticSyntax, Symbol, SymbolKind
 from pluvy.semantics.packages import PackageSymbols
@@ -180,7 +180,7 @@ class SemanticIndex:
             self.attached_members[method.node.id] = method
 
     def _assignments(self) -> None:
-        for node in walk(self.context.root):
+        for node in self.context.nodes:
             left, right = self.syntax.assignment(node)
             if left is not None:
                 self._assign(left, right, self.syntax.annotation(node))
@@ -373,7 +373,7 @@ class SemanticIndex:
         return None
 
     def _iterations(self) -> None:
-        for node in walk(self.context.root):
+        for node in self.context.nodes:
             targets, iterable = self.syntax.iteration(node)
             if iterable is None:
                 continue
@@ -386,7 +386,7 @@ class SemanticIndex:
 
     def _reads(self) -> None:
         self.unresolved_reads.clear()
-        for node in walk(self.context.root):
+        for node in self.context.nodes:
             if not self.syntax.identifier(node) and not self.syntax.member_expression(node):
                 continue
             if node.id in self.declarations or self.in_annotation(node):

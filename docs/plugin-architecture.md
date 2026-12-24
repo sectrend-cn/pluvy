@@ -10,18 +10,32 @@ compatibility behavior.
 | Boundary | Owner and contract |
 | --- | --- |
 | Language identity | `LanguageDefinition` declares an open identity, suffixes and the `SourceEncoding` that turns stored bytes into snapshot UTF-8; required rules belong to an application profile |
-| Parsing | `ContextParser` produces `TreeContext` backed by a concrete tree-sitter `Tree`; `.root` exposes its root `Node` |
+| Parsing | `ContextParser` produces `TreeContext` backed by a concrete tree-sitter `Tree`; `.root` exposes its root `Node` and `.nodes` lazily materializes an immutable document-preorder `tuple[Node, ...]` of named nodes once per snapshot, released with the context and its `AnalysisSession` |
 | Grammar interpretation | Language adapters implement the consuming domain's narrow syntax protocols |
 | Rule behavior | `RuleBundle` consumes `TreeContext` and declares identity, API version, diagnostic IDs and `RuleRequirements` |
 | Checker configuration | Owner-local typed fragments declare schemas and identities; `policy.models.Checkers` explicitly composes them |
 | Application policy | `AnalysisProfile` specifies required diagnostic coverage and explicitly unavailable optional analysis |
 | Composition | `plugins/builtins.py` connects language adapters, shared rules and language-specific checks |
-| Execution | `TypedAnalyzer` validates its composition, uses the session's parse and runs enabled bundles |
-| Session lifetime | `AnalysisSession` owns exact snapshot parsing, reusable semantic evidence and session-scoped adapter instances created by `for_session()` within one execution |
+| Execution | `TypedAnalyzer` validates its composition, uses the session's parse, prepares `SuppressionEvidence` for its `DirectiveSyntax` instance and runs enabled bundles |
+| Session lifetime | `AnalysisSession` owns exact snapshot parsing (including cached `SyntaxFailure` outcomes), reusable semantic evidence and session-scoped adapter instances created by `for_session()` within one execution, shared by the CLI across `AnalyzerRegistry.analyze_sources()` and `TestDeletionGate` |
 | Registration | Language discovery and rule ownership are registered separately; `AnalyzerRegistry` validates composed analyzers |
 
 Checker configuration and its compatibility contract are described in
 [Checker-owned registration](#checker-owned-registration).
+
+`TreeContext.nodes` (`analysis/context.py`, with `walk` re-exported from
+`parsing/treesitter.py`) lazily materializes an immutable document-preorder
+`tuple[Node, ...]` of named syntax nodes on first access, caches it once per
+snapshot context, and releases it together with that context and its
+`AnalysisSession`. When `TypedAnalyzer` is composed with a `DirectiveSyntax`, it
+prepares `SuppressionEvidence` on `context.suppression_evidence` before running
+enabled bundles; both `SuppressionRule` and `CommentSuppressions.parse()` reuse
+those prepared candidates only when `evidence.syntax is syntax` (isolated by
+exact `DirectiveSyntax` instance identity) and otherwise fall back to
+`syntax.candidates(context)`. In changed modes (`--base` and `--staged`),
+sharing one `AnalysisSession` parses each current changed snapshot once, though
+`TestIntegrityRule` and `TestDeletionGate` still each call
+`TestSyntax.declarations()` once on that current tree.
 
 Required capabilities are explicit. A rule declares its evidence needs through
 `RuleRequirements` at two levels: `semantic_evidence` (semantic indexes, project
@@ -48,8 +62,9 @@ the grammar they interpret, and there is no root-level catch-all rule package.
 Language plugins do not assemble analyzers or select shared rule sets, and shared
 analysis and rules do not import concrete language plugins. Application
 composition imports concrete languages and rules, binds them through typed
-construction and dispatches on no language identity; the CLI and snapshot
-infrastructure stay outside domain analysis. Snapshot identity includes content
+construction and dispatches on no language identity; the CLI, snapshot and
+Git-blob infrastructure (`cli.py`, `snapshots.py`, `git_blobs.py`) stay outside
+domain analysis. Snapshot identity includes content
 and grammar, so staged and working-tree sources never share stale evidence.
 Conflicting contents for one semantic module within one execution are rejected
 explicitly, sessions reject a different policy, and a selected source snapshot
@@ -57,7 +72,14 @@ takes precedence over a reference with the same language and path.
 
 Java is registered through the same composition. Its grammar interpretation
 and type policy live in `languages/java/`; shared engines never import that
-package. `BindingSyntax.inherited_types` returns `tuple[Node, ...]` so a language
+package. `JavaSemanticSyntax.for_session()` shallow-copies (`copy.copy`) the
+composed adapter—preserving subclasses and instance configuration—and resets an
+independent session-scoped `_overload_tables` cache (grouped by snapshot root
+`context.root.id` and enclosing class-body `parent.id`) so overload counting
+stays isolated to the active `AnalysisSession`. `JavaTypeChecks` (used by
+`JavaTypeRule`) reuses `SemanticIndex.import_entries()` from the prepared
+context instead of constructing a fresh semantic adapter per type node.
+`BindingSyntax.inherited_types` returns `tuple[Node, ...]` so a language
 can expose multiple independent inheritance clauses. Custom semantic adapters
 must return an empty tuple when there are no bases. Java's checked scope and
 resolution limits follow the shared per-checker coverage in
@@ -116,21 +138,43 @@ Session-scoped adapter instances are created through `for_session()`.
 `AnalysisSession` caches one session-scoped instance per composed adapter
 instance by object identity (holding the composed instance so dataclass-derived
 adapters work without custom equality handling), calling `for_session()` once
-per composed adapter per session. `RustSemanticSyntax.for_session()` returns a
-fresh instance per `AnalysisSession` whose `ModuleUses`, `ImportEvidence`,
-renamed/aliased type-name (`_renamed`) and expanded `use`/declaration
-(`_expanded`) caches are plain dictionaries keyed by snapshot root
-(`context.root.id`) and released with the session, while the composition-time
-instance holds no per-snapshot evidence. `GoSemanticSyntax.for_session()`
-likewise returns an independent session-scoped instance that caches
-`GoProjectValues` keyed by the exact full-project root set
+per composed adapter per session. `RustSemanticSyntax.for_session()`
+shallow-copies (`copy.copy`) the composed adapter per `AnalysisSession` and
+resets six independent plain-dictionary caches keyed by snapshot root
+(`context.root.id` / `root.id`) and released with the session:
+`_module_evidence` (`ModuleUses`, carrying `RustModuleItems`), `_imports`
+(`ImportEvidence`), `_renamed` (renamed/aliased type names), `_expanded`
+(expanded `use` and `extern crate` declarations), `_captures`
+(`RustCaptureEvidence`) and `_names` (`RustScopeNames`), while the
+composition-time instance holds no per-snapshot evidence.
+`RustCaptureEvidence` (`languages/rust/captures.py`) indexes macro invocations
+per enclosing function/root scope and caches internal non-print capture targets;
+`RustModuleItems` (`languages/rust/modules.py`) lazily indexes each module
+container's direct named items in source order; and `RustScopeNames`
+(`languages/rust/bindings.py`) lazily indexes each lexical scope's candidate
+binding children by name. Downstream Rust consumers access those session caches
+through three narrow `@runtime_checkable` protocols with standalone fallback
+paths for foreign syntax adapters: `CaptureEvidenceOwner` (`capture_evidence` in
+`languages/rust/captures.py`, falling back to a fresh `RustCaptureEvidence`),
+`ModuleItemsOwner` (`module_items` in `languages/rust/modules.py`, falling back
+to a fresh `RustModuleItems`) and `ImportedEntryOwner` (`imported_entry` in
+`languages/rust/paths.py`, falling back to scanning
+`SemanticIndex.import_entries()`). `ImportEvidence` and `ImportNamespaces` live
+canonically in `languages/rust/imports.py`: `RustSemanticSyntax` retains session
+caching and computes each declaration's value/type namespaces using
+`RustModuleItems`, passing that `ImportNamespaces` map into
+`imports._import_evidence()` to assemble `ImportEvidence`; `ImportEvidence.primary`
+retains the first `ImportedName` declared for each binding `node.id` so path
+resolution selects the same primary binding as linear lookup.
+`GoSemanticSyntax.for_session()` likewise returns an independent session-scoped
+instance that caches `GoProjectValues` keyed by the exact full-project root set
 (`GoProjectValues.root_identity(index)`), confining project-level Go value
 evidence to the active `AnalysisSession` while keeping the composed instance
-stateless. Semantic alias target lookup reuses
-`ImportEvidence.aliases`, and lexical binding competition
-(`bindings._visible_binding`) receives the session's `ImportEvidence.values`
-instead of re-expanding `use` declarations directly. `_expand_use` is held only
-by `languages/rust/imports.py` (snapshot-cached declaration expansion),
+stateless. Semantic alias target lookup reuses `ImportEvidence.aliases`, and
+lexical binding competition (`bindings._visible_binding`) receives the session's
+`ImportEvidence.values` and `RustScopeNames` instead of re-expanding `use`
+declarations directly. `_expand_use` is held only by
+`languages/rust/imports.py` (snapshot-cached declaration expansion),
 `languages/rust/consumed_fields.py` (`RustConsumedFields`) and
 `languages/rust/syntax.py` (`RustImports`), expanded once per snapshot per
 holder; `languages/rust/modules.py` and `languages/rust/semantic_syntax.py` do
@@ -294,12 +338,19 @@ resolutions across top-level queries (`ProjectUsage.evidence()` clears
 preparation-probe entries via `index.clear_resolution()` while staying frozen),
 and any later `index.refresh()` calls `ResolutionCache.reset()` to clear
 entries and reopen transient query-scoped resolution.
-The CLI reuses `AnalyzerRegistry.needs_usage(sources, policy)` (which inspects
-selected sources only) to decide whether to read unchanged usage reference
-snapshots. In built-in composition, Python registers `imports.wildcard` as the
-separate pure-syntax `PythonImportRule` bundle (`RuleRequirements()`) alongside
-the semantic `PythonTypeRule` bundle, so enabling only `imports.wildcard`
-triggers no semantic indexing.
+The CLI creates a single `AnalysisSession` per run and shares it across
+`AnalyzerRegistry.analyze_sources(inputs, policy, evidence, session)` (which
+accepts an optional `session` and creates one when omitted) and, in changed
+modes, `TestDeletionGate` (via `replace(builtin_deletion_gate(),
+session=session)`). That lets `TestDeletionGate` reuse each current changed
+snapshot's cached `TreeContext` (and cached `SyntaxFailure`) from the session
+while parsing baseline and deleted snapshots independently outside the session
+cache. The CLI also reuses `AnalyzerRegistry.needs_usage(sources, policy)`
+(which inspects selected sources only) to decide whether to read unchanged usage
+reference snapshots. In built-in composition, Python registers
+`imports.wildcard` as the separate pure-syntax `PythonImportRule` bundle
+(`RuleRequirements()`) alongside the semantic `PythonTypeRule` bundle, so
+enabling only `imports.wildcard` triggers no semantic indexing.
 
 For a new language, declare its identity, suffixes, grammar and adapters; build an
 application profile and compatible rule bundle registry; then compose and register
@@ -362,6 +413,16 @@ snapshot-based and gate execution stays read-only.
 Every `Source` carries UTF-8 content. Snapshot reading converts each current,
 unchanged-evidence, baseline and deleted blob through its language's
 `SourceEncoding`; `Utf8Encoding`, the default, accepts only valid UTF-8 unchanged.
+For Git-backed reads (`read_index`, staged `sources` and `usage_sources`,
+`baseline_sources` and `deleted_sources`), `snapshots.py` loads index or tree
+entries once (`git ls-files --stage -z` or `git ls-tree -r -z`) and streams
+exact blob bytes through `GitBlobReader` (`git_blobs.py`). `GitBlobReader`
+lazily starts a single `git cat-file --batch` subprocess on the first `read()`,
+routes child stderr to a reader-owned `tempfile.TemporaryFile()` to avoid
+pipe-buffer deadlock while retaining diagnostics, validates each response header
+and trailing newline, and closes stdin, reaps the subprocess and closes its
+temporary stderr file on context exit (raising `GateError` on a non-zero exit
+when no earlier exception is active).
 Python registers `PythonSourceEncoding`, which follows PEP 263 through
 `tokenize.detect_encoding`: UTF-8 sources, with or without a byte order mark, are
 unchanged, and a source with a `coding` declaration on its first or second line is

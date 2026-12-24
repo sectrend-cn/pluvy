@@ -1,17 +1,16 @@
 """Rust grammar interpretation for shared lexical and project usage evidence."""
 
+import copy
 import posixpath
-from dataclasses import dataclass
 
 from tree_sitter import Node
 
 from pluvy.analysis.context import TreeContext
 from pluvy.languages.rust.attributes import _attribute_paths
-from pluvy.languages.rust.bindings import _value_entry, _visible_binding
+from pluvy.languages.rust.bindings import RustScopeNames, _value_entry, _visible_binding
 from pluvy.languages.rust.captures import (
+    RustCaptureEvidence,
     _argument_name_token,
-    _captured_bindings,
-    _internal_capture,
 )
 from pluvy.languages.rust.consumed_fields import RustConsumedFields
 from pluvy.languages.rust.imports import (
@@ -24,21 +23,19 @@ from pluvy.languages.rust.imports import (
     PATHS as _PATHS,
 )
 from pluvy.languages.rust.imports import (
+    ImportEvidence,
     UseEntry,
     _declaration_entries,
-    _item_absolute,
+    _import_evidence,
     _module_root,
-    _qualified_root,
-    _root_node,
-    _scope_modules,
 )
 from pluvy.languages.rust.modules import (
     ModuleUses,
+    RustModuleItems,
     _container,
-    _items,
     _module_reachable,
     _module_rooted,
-    _module_uses,
+    _module_uses_for,
     _names_a_macro,
     _path_target,
     _segments,
@@ -210,18 +207,6 @@ _JSON_VALUES = frozenset({"serde_json::Value", "serde_json::value::Value"})
 _CLIMB = frozenset({"generic_function", "parenthesized_expression", "reference_expression"})
 
 
-@dataclass(frozen=True)
-class ImportEvidence:
-    """One snapshot's expanded use tree, binding identities and module links."""
-
-    entries: tuple[ImportedName, ...]
-    modules: dict[int, str]
-    aliases: dict[int, tuple[tuple[str, str], ...]]
-    external: frozenset[int]
-    values: dict[int, frozenset[str]]
-    type_only: frozenset[int]
-
-
 class RustSemanticSyntax(SemanticNodes):
     """Resolve explicit Rust bindings without claiming trait or borrow resolution."""
 
@@ -251,41 +236,62 @@ class RustSemanticSyntax(SemanticNodes):
         self._imports: dict[int, ImportEvidence] = {}
         self._renamed: dict[int, frozenset[str]] = {}
         self._expanded: dict[int, tuple[tuple[Node, tuple[UseEntry, ...]], ...]] = {}
+        self._captures: dict[int, RustCaptureEvidence] = {}
+        self._names: dict[int, RustScopeNames] = {}
 
     def for_session(self) -> "RustSemanticSyntax":
-        """Give each analysis session its own per-snapshot evidence."""
-        return RustSemanticSyntax()
+        """Give each analysis session its own copy that owns its per-snapshot evidence."""
+        session = copy.copy(self)
+        caches = ("_module_evidence", "_imports", "_renamed", "_expanded", "_captures", "_names")
+        for name in caches:
+            object.__setattr__(session, name, {})
+        return session
 
     def module_uses(self, context: TreeContext) -> ModuleUses:
         """Reuse each snapshot's resolved module paths instead of rescanning per declaration."""
-        key = context.root.id
-        uses = self._module_evidence.get(key)
-        if uses is None:
-            uses = _module_uses(context.root)
-            self._module_evidence[key] = uses
-        return uses
+        return _module_uses_for(self._module_evidence, context.root)
+
+    def module_items(self, root: Node) -> RustModuleItems:
+        """Reuse one snapshot's module item index for every reader."""
+        return _module_uses_for(self._module_evidence, root).items
+
+    def capture_evidence(self, root: Node) -> RustCaptureEvidence:
+        """Reuse one snapshot's macro capture evidence for every reader."""
+        return RustCaptureEvidence.for_root(self._captures, root)
+
+    def scope_names(self, root: Node) -> RustScopeNames:
+        """Reuse one snapshot's scope candidate index for every reader."""
+        return RustScopeNames.for_root(self._names, root)
 
     def import_evidence(self, context: TreeContext) -> ImportEvidence:
         """Expand each snapshot's use tree once and reuse it for bindings and identities."""
         key = context.root.id
         evidence = self._imports.get(key)
         if evidence is None:
-            evidence = _import_evidence(context, self._expanded_entries(context.root))
-            self._imports[key] = evidence
+            declarations = self._expanded_entries(context)
+            items = self.module_items(context.root)
+            namespaces = {d.id: _import_namespaces(d, e, items) for d, e in declarations}
+            evidence = self._imports[key] = _import_evidence(context, declarations, namespaces)
         return evidence
 
-    def _expanded_entries(self, root: Node) -> tuple[tuple[Node, tuple[UseEntry, ...]], ...]:
+    def imported_entry(self, index: SemanticIndex, node_id: int, name: str) -> ImportedName | None:
+        """Select the first import binding one node declares under a name."""
+        entry = self.import_evidence(index.context).primary.get(node_id)
+        return entry if entry is not None and entry.name == name else None
+
+    def _expanded_entries(
+        self, context: TreeContext
+    ) -> tuple[tuple[Node, tuple[UseEntry, ...]], ...]:
         """Expand one snapshot's binding declarations once for every reader of them."""
-        key = root.id
-        expanded = self._expanded.get(key)
-        if expanded is None:
-            expanded = _declaration_entries(root)
-            self._expanded[key] = expanded
+        key = context.root.id
+        if (expanded := self._expanded.get(key)) is None:
+            expanded = self._expanded[key] = _declaration_entries(context.nodes)
         return expanded
 
     def consumed_fields(self, index: SemanticIndex) -> frozenset[int]:
         """Count derived, destructured and inline-captured reads of this snapshot."""
-        return RustConsumedFields(index).used_declarations() | _captured_bindings(index)
+        consumed = RustConsumedFields(index).used_declarations()
+        return consumed | self.capture_evidence(index.context.root).captured_bindings(index)
 
     def binds_value(self, node: Node) -> bool:
         """Report a declared name that a bare lexical value reference reaches as a value.
@@ -414,7 +420,7 @@ class RustSemanticSyntax(SemanticNodes):
         renamed = self._renamed_names(_tree_root(annotation))
         for child in walk(outer):
             if child.type == "scoped_type_identifier":
-                if _alias_path(child):
+                if _alias_path(child, self.module_items(_tree_root(annotation))):
                     return True
             elif child.type == "type_identifier" and node_text(child) in renamed:
                 return True
@@ -492,7 +498,7 @@ class RustSemanticSyntax(SemanticNodes):
         if node.type == "generic_function":
             return field(node, "function")
         if node.type in _PATHS and _module_rooted(node):
-            return _path_value(node)
+            return _path_target(node, self.module_items(_tree_root(node)))
         if node.type in _PATHS and _absolute_path(node):
             return field(node, "name")
         return super().wrapped_value(node)
@@ -562,10 +568,12 @@ class RustSemanticSyntax(SemanticNodes):
         evidence = self._evidence_for(name)
         if evidence is None:
             return None
-        declaration = _visible_binding(name, node_text(name), evidence.values)
+        names = self.scope_names(_tree_root(name))
+        declaration = _visible_binding(name, node_text(name), evidence.values, names)
         if declaration is None or declaration.type != "use_declaration":
             return None
-        return _declared_alias(declaration, node_text(name), evidence)
+        items = self.module_items(_tree_root(name))
+        return _declared_alias(declaration, node_text(name), evidence, items)
 
     def _evidence_for(self, node: Node) -> ImportEvidence | None:
         """Reuse the expanded use evidence of the snapshot that owns one node."""
@@ -698,8 +706,8 @@ class RustSemanticSyntax(SemanticNodes):
         if pattern.type != "identifier":
             return False
         evidence = self._evidence_for(pattern)
-        return evidence is not None and _internal_capture(
-            pattern, node_text(pattern), evidence.values
+        return evidence is not None and self.capture_evidence(_tree_root(pattern)).internal_capture(
+            pattern, node_text(pattern), evidence.values, self.scope_names(_tree_root(pattern))
         )
 
     def conversion(self, node: Node) -> Node | None:
@@ -802,113 +810,22 @@ class RustSemanticSyntax(SemanticNodes):
         """Link only a keyword-rooted import to the file-level declaration it names."""
         if _module_root(entry.module) not in _MODULES:
             return ""
-        target = _target(entry.node, tuple(entry.module.split("::")))
+        items = self.module_items(context.root)
+        target = _target(entry.node, tuple(entry.module.split("::")), items)
         if target is None or target.parent is None or target.parent.type != "source_file":
             return ""
         return posixpath.splitext(context.source.path)[0]
 
 
-def _import_evidence(
-    context: TreeContext, declarations: tuple[tuple[Node, tuple[UseEntry, ...]], ...]
-) -> ImportEvidence:
-    """Expand every use declaration once and resolve the identities its bindings carry."""
-    own = posixpath.splitext(context.source.path)[0]
-    entries: list[ImportedName] = []
-    modules: dict[int, str] = {}
-    aliases: dict[int, tuple[tuple[str, str], ...]] = {}
-    external: set[int] = set()
-    values: dict[int, frozenset[str]] = {}
-    type_only: set[int] = set()
-    for declaration, expanded in declarations:
-        value_names, type_nodes = _import_namespaces(declaration, expanded)
-        values[declaration.id] = value_names
-        type_only.update(type_nodes)
-        local = _scope_modules(declaration)
-        root = _root_node(field(declaration, "argument") or declaration)
-        aliases[declaration.id] = tuple(
-            (entry.name, entry.module) for entry in expanded if not entry.wildcard
-        )
-        for entry in expanded:
-            absolute = _item_absolute(entry.node)
-            module = entry.module if absolute else _local_identity(entry.module, local, own)
-            if entry.wildcard:
-                entries.append(ImportedName(_module_root(module), _module_root(module), entry.node))
-                continue
-            entries.append(ImportedName(entry.name, module, entry.node, entry.original))
-            modules[entry.node.id] = module
-            if module == entry.module:
-                external.add(entry.node.id)
-            entries.extend(_root_binding(root, entry.name, local, own, absolute))
-    for module, node in _configured_roots(context):
-        entries.append(ImportedName(module, module, node))
-    return ImportEvidence(
-        tuple(entries), modules, aliases, frozenset(external), values, frozenset(type_only)
-    )
-
-
 def _import_namespaces(
-    declaration: Node, expanded: tuple[UseEntry, ...]
+    owner: Node, expanded: tuple[UseEntry, ...], items: RustModuleItems
 ) -> tuple[frozenset[str], frozenset[int]]:
     """Split one declaration's imported names into value names and type-only nodes."""
     values = {
-        entry.name for entry in expanded if not entry.wildcard and _value_entry(declaration, entry)
+        entry.name for entry in expanded if not entry.wildcard and _value_entry(owner, entry, items)
     }
-    types = {entry.node.id for entry in expanded if not _value_entry(declaration, entry)}
+    types = {entry.node.id for entry in expanded if not _value_entry(owner, entry, items)}
     return frozenset(values), frozenset(types)
-
-
-def _root_binding(
-    root: Node | None,
-    name: str,
-    local: frozenset[str],
-    own: str,
-    absolute: bool,
-) -> tuple[ImportedName, ...]:
-    """Bind the crate root that makes qualified paths resolve to the declaring crate."""
-    if root is None:
-        return ()
-    text = node_text(root)
-    if text == name:
-        return ()
-    module = text if absolute else _local_identity(text, local, own)
-    return (ImportedName(text, module, root),)
-
-
-def _local_identity(module: str, local: frozenset[str], own: str) -> str:
-    """Keep a file-declared module's references out of external crate identities."""
-    return f"{own}::{module}" if _module_root(module) in local else module
-
-
-def _configured_roots(context: TreeContext) -> tuple[tuple[str, Node], ...]:
-    """Bind every configured crate root once per external use site."""
-    configured = {module for module in context.policy.third_party_modules if "::" not in module}
-    if not configured:
-        return ()
-    sites = (
-        (node_text(node), node)
-        for node in walk(context.root)
-        if node.type == "identifier"
-        and _qualified_root(node)
-        and node_text(node) in configured
-        and _root_external(node)
-    )
-    return tuple(sorted(sites, key=lambda site: (site[0], site[1].start_byte)))
-
-
-def _root_external(node: Node) -> bool:
-    """Report a crate root that names an external crate at this site."""
-    return _root_absolute(node) or node_text(node) not in _scope_modules(node)
-
-
-def _root_absolute(node: Node) -> bool:
-    """Report whether a path root was written with a leading ::."""
-    parent = node.parent
-    return (
-        parent is not None
-        and parent.type in _PATHS
-        and field(parent, "path") is None
-        and any(child.type == "::" for child in parent.children)
-    )
 
 
 def _tree_root(node: Node) -> Node:
@@ -1069,19 +986,16 @@ def _parenthesized_value(node: Node) -> Node | None:
     return node
 
 
-def _declared_alias(declaration: Node, name: str, evidence: ImportEvidence) -> Node | None:
+def _declared_alias(
+    declaration: Node, name: str, evidence: ImportEvidence, items: RustModuleItems
+) -> Node | None:
     for alias, module in evidence.aliases.get(declaration.id, ()):
         if alias != name or _module_root(module) not in _MODULES:
             continue
-        target = _target(declaration, tuple(module.split("::")))
+        target = _target(declaration, tuple(module.split("::")), items)
         if target is not None:
             return target
     return None
-
-
-def _path_value(node: Node) -> Node | None:
-    """Resolve a keyword-rooted path to the declaration whose name it reaches."""
-    return _path_target(node)
 
 
 def _transparent_receiver(node: Node) -> bool:
@@ -1234,7 +1148,7 @@ def _outer_type(annotation: Node) -> Node | None:
     return outer
 
 
-def _alias_path(path: Node) -> bool:
+def _alias_path(path: Node, items: RustModuleItems) -> bool:
     """Report a qualified type path this file cannot confirm or confirms as a type alias.
 
     Only a terminal that names a type declaration of the reached inline module confirms the
@@ -1243,20 +1157,13 @@ def _alias_path(path: Node) -> bool:
     stays unconfirmed, because the declaration it names lives outside the spelled module.
     """
     segments = _segments(path)
-    container = _container(path, segments) if segments else None
+    container = _container(path, segments, items) if segments else None
     if container is None:
         return True
-    items = _type_items(container, segments[-1])
-    return not items or any(item.type == "type_item" for item in items)
-
-
-def _type_items(container: Node, name: str) -> tuple[Node, ...]:
-    """Collect the type declarations one container declares under a name.
-
-    A function, constant, static or module of the same name is no type evidence, so a type
-    path naming it is left as unconfirmed as a path only a re-export reaches.
-    """
-    return tuple(item for item in _items(container, name) if item.type in _TYPE_DECLARATIONS)
+    types = tuple(
+        item for item in items.named(container, segments[-1]) if item.type in _TYPE_DECLARATIONS
+    )
+    return not types or any(item.type == "type_item" for item in types)
 
 
 def _declared_type_names(root: Node) -> frozenset[str]:

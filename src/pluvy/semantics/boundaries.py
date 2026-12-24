@@ -5,7 +5,6 @@ from tree_sitter import Node
 from pluvy.analysis.context import TreeContext
 from pluvy.analysis.requirements import RuleRequirements
 from pluvy.diagnostics import Finding
-from pluvy.parsing.treesitter import walk
 from pluvy.semantics.flow import Destination, ValueFlow
 from pluvy.semantics.index import SemanticIndex
 from pluvy.semantics.model import Symbol
@@ -24,6 +23,7 @@ class BoundaryEvidence:
         self.exemptions: list[Node] = []
         self.findings: list[Finding] = []
         self._external_calls()
+        self.untyped_calls: frozenset[int] = frozenset(self.calls.difference(self.typed_calls))
         self._callback_returns()
         self._carriers()
         self._incoming()
@@ -53,7 +53,7 @@ class BoundaryEvidence:
         return receiver is not None and self._library(receiver)
 
     def _external_calls(self) -> None:
-        for node in walk(self.index.context.root):
+        for node in self.index.context.nodes:
             callee = self.index.syntax.call(node)
             if callee is None or not self._library(callee):
                 continue
@@ -139,10 +139,8 @@ class BoundaryEvidence:
         return False
 
     def _incoming(self) -> None:
-        for node in walk(self.index.context.root):
-            if node.id in self.calls.difference(self.typed_calls) and self._unconverted_result(
-                node
-            ):
+        for node in self.index.context.nodes:
+            if node.id in self.untyped_calls and self._unconverted_result(node):
                 self._issue(
                     node, "Convert the third-party result into a typed object before returning it"
                 )
@@ -190,7 +188,7 @@ class BoundaryEvidence:
     def _external_input(self, value: Node) -> bool:
         """Report third-party call values among one binding's assigned evidence."""
         node = self.index.syntax.single_value(value)
-        return node.id in self.calls.difference(self.typed_calls)
+        return node.id in self.untyped_calls
 
     def _issue(self, node: Node, message: str) -> None:
         self.findings.append(

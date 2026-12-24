@@ -68,7 +68,6 @@ def test_session_derives_one_syntax_instance_for_all_snapshots() -> None:
     "syntax",
     [
         PythonSemanticSyntax(),
-        JavaSemanticSyntax(),
         JavaScriptSemanticSyntax(),
         TypeScriptSemanticSyntax(),
     ],
@@ -85,6 +84,17 @@ def test_go_semantic_syntax_derives_a_session_instance() -> None:
     second = composed.for_session()
     assert first is not composed
     assert isinstance(first, GoSemanticSyntax)
+    assert second is not composed
+    assert second is not first
+
+
+def test_java_semantic_syntax_derives_a_session_instance() -> None:
+    """Java overload evidence lives on each session-derived syntax, not the shared composition."""
+    composed = JavaSemanticSyntax()
+    first = composed.for_session()
+    second = composed.for_session()
+    assert first is not composed
+    assert isinstance(first, JavaSemanticSyntax)
     assert second is not composed
     assert second is not first
 

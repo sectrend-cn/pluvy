@@ -1,5 +1,7 @@
 """Shared diagnostic suppression and prohibition of unsupported directives."""
 
+from __future__ import annotations
+
 import re
 from dataclasses import dataclass
 from typing import Protocol
@@ -26,6 +28,26 @@ class DirectiveSyntax(Protocol):
 
     def candidates(self, context: TreeContext) -> tuple[Node, ...]: ...
     def directive_text(self, node: Node, context: TreeContext) -> str | None: ...
+
+
+@dataclass(frozen=True)
+class SuppressionEvidence:
+    """Bind candidate directive nodes to one syntax and source context snapshot."""
+
+    syntax: DirectiveSyntax
+    candidates: tuple[Node, ...]
+
+    @classmethod
+    def prepare(cls, syntax: DirectiveSyntax, context: TreeContext) -> SuppressionEvidence:
+        return cls(syntax, syntax.candidates(context))
+
+
+def _directive_candidates(syntax: DirectiveSyntax, context: TreeContext) -> tuple[Node, ...]:
+    """Reuse prepared candidates only when they belong to this exact syntax instance."""
+    evidence = context.suppression_evidence
+    if evidence is not None and evidence.syntax is syntax:
+        return evidence.candidates
+    return syntax.candidates(context)
 
 
 @dataclass(frozen=True)
@@ -110,7 +132,7 @@ class CommentSuppressions:
     def parse(self, context: TreeContext) -> ParsedSuppressions:
         directives: list[LineSuppression] = []
         errors: list[Finding] = []
-        for node in self.syntax.candidates(context):
+        for node in _directive_candidates(self.syntax, context):
             text = self.syntax.directive_text(node, context)
             match = _DIRECTIVE.fullmatch(text) if text is not None else None
             if match is None or match[1] not in self.rule_ids or match[1] == SUPPRESSION.name:
@@ -163,7 +185,9 @@ class SuppressionRule:
         return self.syntax.requirements
 
     def check(self, context: TreeContext) -> tuple[Finding, ...]:
-        candidates = self.directives.candidates(context) if self.directives is not None else ()
+        candidates = (
+            _directive_candidates(self.directives, context) if self.directives is not None else ()
+        )
         comments = tuple(
             Finding(
                 path=context.source.path,
