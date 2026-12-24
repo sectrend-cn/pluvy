@@ -273,6 +273,13 @@ def test_feedback_skill_commands_parse_with_shipped_cli() -> None:
     assert _rejected_commands(FEEDBACK_SKILL_PATH) == []
 
 
+@pytest.mark.parametrize("document", [SKILL_PATH, FEEDBACK_SKILL_PATH])
+def test_skills_document_the_version_command(document: Path) -> None:
+    text = document.read_text(encoding="utf-8")
+    assert "pluvy --version" in _documented_commands(text)
+    assert "no version flag" not in text.lower()
+
+
 def test_feedback_skill_targets_the_issue_tracker() -> None:
     assert "https://github.com/sectrend-cn/pluvy/issues/new" in FEEDBACK_SKILL_PATH.read_text(
         encoding="utf-8"

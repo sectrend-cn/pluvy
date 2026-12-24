@@ -87,6 +87,13 @@ implementation paths rather than relying on the default, and use `exclude` to
 narrow that same check. `owners`, `boundaries` and `placements` likewise enforce
 nothing until configured.
 
+The top-level `version` field is optional and defaults to `2` when omitted.
+Validation is strict: `version` accepts only the JSON integer `2`; other
+integers and non-integer values such as strings, floats or booleans fail
+validation. An invalid policy is rejected before any check runs, printing
+`Architecture gate error: ...` to stderr and exiting with status `2`. No
+automatic migration exists; an older version is rejected rather than upgraded.
+
 ## Options by checker
 
 Every checker supports a strict boolean `enabled`, defaulting to `true`. Omission
@@ -307,14 +314,22 @@ resolution limits are described in
 
 `test.deletion` is a run-level gate, not an analyzer registration. It activates
 only for `--base` and `--staged`; `--all` does not run it. A deleted test file
-reports one error with its baseline declaration and assertion counts. A surviving
-changed test file is compared with its baseline: a missing declaration name in
-the multiset or an assertion count fall greater than `removed_assertions` reports
-one error per file. A changed path matching `snapshot_paths` reports one warning
-per path. Snapshot warnings are path signals over the changed set; global
-`include`/`exclude` do not filter them, so tighten `snapshot_paths` or disable the
-checker instead. Exact 100% renames are excluded from both the deletion and
-changed-path sets, so a partial rename still appears as a deletion.
+reports one error; its message includes the baseline declaration and assertion
+counts only when the baseline parses cleanly. When the baseline raises
+`SyntaxFailure` or yields a recovered tree with syntax errors, the deletion is
+still reported but those counts are unavailable. A surviving changed test file
+is compared with its baseline: a missing declaration name in the multiset or an
+assertion count fall greater than `removed_assertions` reports one error per
+file. Only `SyntaxFailure` skips that comparison for a file. The built-in
+tree-sitter parser warns on invalid syntax and returns a recovered tree; it
+never raises `SyntaxFailure`, so the recovered tree still drives the erosion
+comparison and the result may be inaccurate. When a syntax warning for a file
+accompanies a `test.deletion` erosion finding for the same file, fix that
+file's syntax errors and rerun. A changed path matching `snapshot_paths` reports
+one warning per path. Snapshot warnings are path signals over the changed set;
+global `include`/`exclude` do not filter them, so tighten `snapshot_paths` or
+disable the checker instead. Exact 100% renames are excluded from both the
+deletion and changed-path sets, so a partial rename still appears as a deletion.
 
 Next-line suppression is unavailable. A deleted file has no current snapshot, and
 an erosion finding has no corresponding current defect node, so
