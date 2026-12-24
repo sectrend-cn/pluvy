@@ -87,6 +87,16 @@ def _chain_has_not(function: Node) -> bool:
     return False
 
 
+def _mirrored(left: Node, right: Node) -> bool:
+    left = _unwrapped(left)
+    right = _unwrapped(right)
+    return (
+        left.type != "call_expression"
+        and right.type != "call_expression"
+        and node_text(left) == node_text(right)
+    )
+
+
 def _pair_mirrored(call: Node) -> bool:
     arguments = _arguments(call)
     if len(arguments) == 2:
@@ -95,7 +105,7 @@ def _pair_mirrored(call: Node) -> bool:
         pair = arguments[:2]
     else:
         return False
-    return node_text(_unwrapped(pair[0])) == node_text(_unwrapped(pair[1]))
+    return _mirrored(pair[0], pair[1])
 
 
 def _negated(function: Node, name: str) -> bool:
@@ -129,7 +139,7 @@ def _equality_mirrored(call: Node, function: Node) -> bool:
         and node_text(callee) == "expect"
         and len(expected) == 1
         and len(actual) == 1
-        and node_text(_unwrapped(expected[0])) == node_text(_unwrapped(actual[0]))
+        and _mirrored(expected[0], actual[0])
     )
 
 

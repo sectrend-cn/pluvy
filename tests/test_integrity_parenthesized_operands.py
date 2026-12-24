@@ -69,14 +69,14 @@ fn test_parenthesized() {
 
 _RUST_GENERIC_OPERANDS = """#[test]
 fn test_generic_operands() {
-    assert!(Result::<i32, u8>::Ok(1) == Result::<i32, u8>::Ok(1));
-    assert!((Result::<i32, u8>::Ok(1) == Result::<i32, u8>::Ok(1)));
-    debug_assert!((Result::<i32, u8>::Ok(1) == Result::<i32, u8>::Ok(1)));
-    assert_eq!((Result::<i32, u8>::Ok(1)), Result::<i32, u8>::Ok(1));
-    assert_eq!(Result::<i32, u8>::Ok(1), (Result::<i32, u8>::Ok(1)));
-    debug_assert_eq!((Result::<i32, u8>::Ok(1)), Result::<i32, u8>::Ok(1));
-    debug_assert_eq!(Result::<i32, u8>::Ok(1), (Result::<i32, u8>::Ok(1)));
-    assert_eq!(Result::<i32, u8>::Ok(1), (Result::<i32, u8>::Ok(2)));
+    assert!(Result::<i32, u8>::Ok == Result::<i32, u8>::Ok);
+    assert!((Result::<i32, u8>::Ok == Result::<i32, u8>::Ok));
+    debug_assert!((Result::<i32, u8>::Ok == Result::<i32, u8>::Ok));
+    assert_eq!((Result::<i32, u8>::Ok), Result::<i32, u8>::Ok);
+    assert_eq!(Result::<i32, u8>::Ok, (Result::<i32, u8>::Ok));
+    debug_assert_eq!((Result::<i32, u8>::Ok), Result::<i32, u8>::Ok);
+    debug_assert_eq!(Result::<i32, u8>::Ok, (Result::<i32, u8>::Ok));
+    assert_eq!(Result::<i32, u8>::Ok, (Result::<i32, u8>::Err));
     assert!((x == x));
 }
 """

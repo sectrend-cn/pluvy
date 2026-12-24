@@ -1,0 +1,323 @@
+"""Behavioral contracts for call operands in mirrored tautology detection."""
+
+import pytest
+
+from pluvy.engine import check
+from pluvy.policy.models import Policy
+from pluvy.source import Language, Source
+
+_TEST_PATHS = {
+    Language.PYTHON: "tests/test_sample.py",
+    Language.JAVA: "SampleTest.java",
+    Language.JAVASCRIPT: "sample.test.js",
+    Language.TYPESCRIPT: "sample.test.ts",
+    Language.TSX: "sample.test.tsx",
+    Language.RUST: "tests/sample.rs",
+}
+
+
+def _tautologies(language: Language, code: str) -> list[tuple[str, int, str]]:
+    source = Source(_TEST_PATHS[language], code.encode(), language)
+    return [
+        (finding.rule, finding.line, finding.severity)
+        for finding in check(source, Policy())
+        if finding.rule == "test.tautology"
+    ]
+
+
+def _lines(*numbers: int) -> list[tuple[str, int, str]]:
+    return [("test.tautology", line, "error") for line in numbers]
+
+
+def _python(statement: str) -> str:
+    return f"def test_case():\n    {statement}\n"
+
+
+def _javascript(statement: str) -> str:
+    return f'test("case", () => {{\n  {statement}\n}});\n'
+
+
+def _java(imports: tuple[str, ...], statement: str) -> str:
+    header = "".join(f"{entry}\n" for entry in imports)
+    return header + f"class SampleTest {{\n  @Test void checked() {{\n    {statement}\n  }}\n}}\n"
+
+
+def _rust(statement: str) -> str:
+    return f"#[test]\nfn checks() {{\n    {statement}\n}}\n"
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        pytest.param(
+            _python("values = iter((1, 2))\n    assert next(values) == next(values)"),
+            id="repeated-read",
+        ),
+        pytest.param(_python("assert _run() == _run()"), id="run"),
+        pytest.param(_python("assert self.service.run() == self.service.run()"), id="method"),
+        pytest.param(_python("self.assertEqual(len(items), len(items))"), id="equal"),
+        pytest.param(
+            _python('self.assertEqual(service.run(), service.run(), "message")'),
+            id="equal-message",
+        ),
+        pytest.param(_python("self.assertIs(x.m(), x.m())"), id="assert-is"),
+        pytest.param(_python("assert (next(values)) == (next(values))"), id="parenthesized"),
+    ],
+)
+def test_python_call_operands_are_not_tautologies(code: str) -> None:
+    assert _tautologies(Language.PYTHON, code) == []
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        pytest.param(_python("assert x == x"), id="variable"),
+        pytest.param(_python("assert a.b == a.b"), id="attribute"),
+        pytest.param(_python("assert True"), id="literal-true"),
+        pytest.param(_python("assert items[0] == items[0]"), id="index"),
+        pytest.param(_python("self.assertEqual(x, x)"), id="equal"),
+        pytest.param(_python('self.assertEqual(a.b, a.b, "msg")'), id="equal-message"),
+        pytest.param(_python("self.assertTrue(True)"), id="assert-true"),
+    ],
+)
+def test_python_non_call_mirrors_remain_tautologies(code: str) -> None:
+    assert _tautologies(Language.PYTHON, code) == _lines(2)
+
+
+@pytest.mark.parametrize(
+    "language",
+    [Language.JAVASCRIPT, Language.TYPESCRIPT, Language.TSX],
+    ids=["javascript", "typescript", "tsx"],
+)
+@pytest.mark.parametrize(
+    "code",
+    [
+        pytest.param(_javascript("expect(next(values)).toBe(next(values));"), id="expect-to-be"),
+        pytest.param(
+            _javascript("expect(service.run()).toEqual(service.run());"),
+            id="expect-to-equal",
+        ),
+        pytest.param(
+            _javascript("expect(service.load()).toStrictEqual(service.load());"),
+            id="expect-to-strict-equal",
+        ),
+        pytest.param(
+            _javascript("assert.equal(service.run(), service.run());"),
+            id="assert-equal",
+        ),
+        pytest.param(
+            _javascript('assert.strictEqual(a.m(), a.m(), "message");'),
+            id="assert-strict-equal-message",
+        ),
+        pytest.param(
+            _javascript("assert.deepStrictEqual(f(), f());"),
+            id="assert-deep-strict-equal",
+        ),
+    ],
+)
+def test_javascript_call_operands_are_not_tautologies(language: Language, code: str) -> None:
+    assert _tautologies(language, code) == []
+
+
+@pytest.mark.parametrize(
+    "language",
+    [Language.JAVASCRIPT, Language.TYPESCRIPT, Language.TSX],
+    ids=["javascript", "typescript", "tsx"],
+)
+@pytest.mark.parametrize(
+    "code",
+    [
+        pytest.param(_javascript("expect(x).toBe(x);"), id="expect-to-be"),
+        pytest.param(_javascript("expect(a.b).toEqual(a.b);"), id="expect-to-equal"),
+        pytest.param(_javascript("assert.equal(x, x);"), id="assert-equal"),
+        pytest.param(_javascript("assert.strictEqual(a.b, a.b);"), id="assert-strict-equal"),
+        pytest.param(
+            _javascript("assert.strictEqual(v[0], v[0]);"), id="assert-strict-equal-index"
+        ),
+    ],
+)
+def test_javascript_non_call_mirrors_remain_tautologies(language: Language, code: str) -> None:
+    assert _tautologies(language, code) == _lines(2)
+
+
+@pytest.mark.parametrize(
+    ("imports", "statement"),
+    [
+        pytest.param(
+            ("import static org.junit.jupiter.api.Assertions.assertEquals;",),
+            "assertEquals(service.run(), service.run());",
+            id="equal",
+        ),
+        pytest.param(
+            ("import static org.junit.jupiter.api.Assertions.assertSame;",),
+            "assertSame(a.m(), a.m());",
+            id="same",
+        ),
+        pytest.param(
+            ("import static org.junit.jupiter.api.Assertions.assertEquals;",),
+            'assertEquals(service.run(), service.run(), "message");',
+            id="jupiter-message",
+        ),
+        pytest.param(
+            ("import static org.junit.Assert.assertEquals;",),
+            'assertEquals("message", service.run(), service.run());',
+            id="junit4-message",
+        ),
+        pytest.param((), "assert service.run() == service.run();", id="assert-statement"),
+    ],
+)
+def test_java_call_operands_are_not_tautologies(imports: tuple[str, ...], statement: str) -> None:
+    assert _tautologies(Language.JAVA, _java(imports, statement)) == []
+
+
+@pytest.mark.parametrize(
+    ("imports", "statement", "expected"),
+    [
+        pytest.param(
+            ("import static org.junit.jupiter.api.Assertions.assertEquals;",),
+            "assertEquals(x, x);",
+            _lines(4),
+            id="equal",
+        ),
+        pytest.param(
+            ("import static org.junit.jupiter.api.Assertions.assertSame;",),
+            "assertSame(a.b, a.b);",
+            _lines(4),
+            id="same",
+        ),
+        pytest.param((), "assert x == x;", _lines(3), id="assert-statement"),
+        pytest.param(
+            ("import static org.junit.jupiter.api.Assertions.assertTrue;",),
+            "assertTrue(true);",
+            _lines(4),
+            id="assert-true",
+        ),
+    ],
+)
+def test_java_non_call_mirrors_remain_tautologies(
+    imports: tuple[str, ...], statement: str, expected: list[tuple[str, int, str]]
+) -> None:
+    assert _tautologies(Language.JAVA, _java(imports, statement)) == expected
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        pytest.param(_rust("assert_eq!(values.next(), values.next());"), id="method"),
+        pytest.param(
+            _rust("assert_eq!(pick::<u8, u8>(value), pick::<u8, u8>(value));"),
+            id="turbofish",
+        ),
+        pytest.param(_rust("assert!(service.run() == service.run());"), id="assert-equality"),
+        pytest.param(
+            _rust("assert_eq!(Result::<i32, u8>::Ok(1), Result::<i32, u8>::Ok(1));"),
+            id="tuple-variant",
+        ),
+        pytest.param(_rust("assert_eq!(Vec::<u8>::new(), Vec::<u8>::new());"), id="associated-fn"),
+        pytest.param(
+            _rust("debug_assert_eq!(values.next(), values.next());"),
+            id="debug-equality",
+        ),
+        pytest.param(
+            _rust("debug_assert!(service.run() == service.run());"),
+            id="debug-assert-equality",
+        ),
+        pytest.param(_rust("assert_eq!((values.next()), (values.next()));"), id="parenthesized"),
+    ],
+)
+def test_rust_call_operands_are_not_tautologies(code: str) -> None:
+    assert _tautologies(Language.RUST, code) == []
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        pytest.param(_rust("assert_eq!(x, x);"), id="variable"),
+        pytest.param(_rust("assert!(x == x);"), id="assert-equality"),
+        pytest.param(_rust("assert_eq!(v[0], v[0]);"), id="index"),
+        pytest.param(_rust("assert_eq!(Point { x: 1 }, Point { x: 1 });"), id="struct-literal"),
+        pytest.param(_rust("assert!(true);"), id="literal-true"),
+    ],
+)
+def test_rust_non_call_mirrors_remain_tautologies(code: str) -> None:
+    assert _tautologies(Language.RUST, code) == _lines(3)
+
+
+_RUST_CALL_OPERANDS = (
+    pytest.param("values.next()", id="method"),
+    pytest.param("pick::<u8, u8>(value)", id="turbofish"),
+    pytest.param("pick::<Vec<Vec<u8>>, u8>(value)", id="nested-turbofish"),
+    pytest.param("Result::<i32, u8>::Ok(1)", id="tuple-variant"),
+    pytest.param("Vec::<u8>::new()", id="associated-fn"),
+    pytest.param("Vec::<Vec<u8>>::new()", id="nested-associated-fn"),
+    pytest.param("f(1)(2)", id="chained-call"),
+    pytest.param("(|| 1)()", id="closure-call"),
+    pytest.param("self.f()", id="self-method"),
+    pytest.param("arr[0].clone()", id="indexed-method"),
+    pytest.param("x.0.clone()", id="tuple-field-method"),
+    pytest.param("v.iter().next()", id="iterator-chain"),
+)
+
+_RUST_NON_CALL_OPERANDS = (
+    pytest.param("x", id="variable"),
+    pytest.param("v[0]", id="index"),
+    pytest.param("Foo { a: 1 }", id="struct-literal"),
+    pytest.param("(a, b)", id="tuple"),
+    pytest.param("x > (y)", id="greater-than"),
+    pytest.param("x >> (y)", id="right-shift"),
+    pytest.param("x << (y)", id="left-shift"),
+    pytest.param("x > y + 1", id="greater-than-sum"),
+    pytest.param("&mut (x)", id="mutable-reference"),
+    pytest.param("f() + 1", id="call-plus-one"),
+    pytest.param("(f()) + 1", id="parenthesized-call-plus-one"),
+    pytest.param("f().field", id="call-field"),
+    pytest.param("f()[0]", id="call-index"),
+    pytest.param("&f()", id="call-reference"),
+    pytest.param("x as u8", id="cast"),
+    pytest.param("if (x) { 1 } else { 2 }", id="conditional"),
+    pytest.param('format!("{}", x)', id="macro-invocation"),
+)
+
+
+@pytest.mark.parametrize(
+    "macro",
+    ["assert_eq!", "debug_assert_eq!"],
+    ids=["assert-eq", "debug-assert-eq"],
+)
+@pytest.mark.parametrize("operand", _RUST_CALL_OPERANDS)
+def test_rust_equality_macro_call_operands_are_not_tautologies(macro: str, operand: str) -> None:
+    assert _tautologies(Language.RUST, _rust(f"{macro}({operand}, {operand});")) == []
+
+
+@pytest.mark.parametrize(
+    "macro",
+    ["assert_eq!", "debug_assert_eq!"],
+    ids=["assert-eq", "debug-assert-eq"],
+)
+@pytest.mark.parametrize("operand", _RUST_NON_CALL_OPERANDS)
+def test_rust_equality_macro_non_call_mirrors_remain_tautologies(macro: str, operand: str) -> None:
+    assert _tautologies(Language.RUST, _rust(f"{macro}({operand}, {operand});")) == _lines(3)
+
+
+@pytest.mark.parametrize(
+    "macro",
+    ["assert!", "debug_assert!"],
+    ids=["assert", "debug-assert"],
+)
+@pytest.mark.parametrize("operand", _RUST_CALL_OPERANDS)
+def test_rust_equality_assertion_call_operands_are_not_tautologies(
+    macro: str, operand: str
+) -> None:
+    assert _tautologies(Language.RUST, _rust(f"{macro}({operand} == {operand});")) == []
+
+
+@pytest.mark.parametrize(
+    "macro",
+    ["assert!", "debug_assert!"],
+    ids=["assert", "debug-assert"],
+)
+@pytest.mark.parametrize("operand", _RUST_NON_CALL_OPERANDS)
+def test_rust_equality_assertion_non_call_mirrors_remain_tautologies(
+    macro: str, operand: str
+) -> None:
+    assert _tautologies(Language.RUST, _rust(f"{macro}({operand} == {operand});")) == _lines(3)

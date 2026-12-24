@@ -210,7 +210,13 @@ class _AssertionSources:
 
 
 def _mirrored(left: Node, right: Node) -> bool:
-    return node_text(_unwrapped(left)) == node_text(_unwrapped(right))
+    left = _unwrapped(left)
+    right = _unwrapped(right)
+    return (
+        left.type != "method_invocation"
+        and right.type != "method_invocation"
+        and node_text(left) == node_text(right)
+    )
 
 
 def _pair_mirrored(call: Node, sources: _AssertionSources, name: str) -> bool:
@@ -248,7 +254,7 @@ def _assert_statement_mirrored(statement: Node) -> bool:
         and operator.type == "=="
         and left is not None
         and right is not None
-        and node_text(_unwrapped(left)) == node_text(_unwrapped(right))
+        and _mirrored(left, right)
     )
 
 

@@ -9,7 +9,7 @@ from pluvy.analysis.context import TreeContext
 from pluvy.analysis.requirements import RuleRequirements
 from pluvy.diagnostics import Finding
 from pluvy.policy.paths import matches
-from pluvy.semantics.testing.contracts import TestAssertion, TestSyntax
+from pluvy.semantics.testing.contracts import TestAssertion, TestDeclaration, TestSyntax
 from pluvy.semantics.testing.options import TAUTOLOGY, TEST_INTEGRITY, VACUOUS
 
 
@@ -26,18 +26,40 @@ class TestIntegrityRule:
     def check(self, context: TreeContext) -> tuple[Finding, ...]:
         if not matches(context.source.path, context.policy.checkers.test_integrity.paths):
             return ()
+        declarations = self.syntax.declarations(context.root)
+        collected = tuple(
+            (declaration, self.syntax.assertions(declaration.node)) for declaration in declarations
+        )
+        owners = self._owners(collected)
         findings: list[Finding] = []
-        for declaration in self.syntax.declarations(context.root):
-            assertions = self.syntax.assertions(declaration.node)
+        for declaration, assertions in collected:
             findings.extend(
                 self._assertion_finding(context, declaration.name, assertion)
                 for assertion in assertions
-                if assertion.mirrored or assertion.always_true
+                if owners.get(assertion.node.id) == declaration.node.id
             )
             body = self._body_finding(context, declaration.name, declaration.node, assertions)
             if body is not None:
                 findings.append(body)
         return tuple(findings)
+
+    def _owners(
+        self,
+        collected: tuple[tuple[TestDeclaration, tuple[TestAssertion, ...]], ...],
+    ) -> dict[int, int]:
+        """Map each defective assertion site to the innermost declaration collecting it."""
+        owners: dict[int, tuple[int, int]] = {}
+        for declaration, assertions in collected:
+            node = declaration.node
+            span = node.end_byte - node.start_byte
+            for assertion in assertions:
+                if not (assertion.mirrored or assertion.always_true):
+                    continue
+                site = assertion.node.id
+                current = owners.get(site)
+                if current is None or span < current[0]:
+                    owners[site] = (span, node.id)
+        return {site: owner for site, (_, owner) in owners.items()}
 
     def _assertion_finding(
         self, context: TreeContext, test: str, assertion: TestAssertion

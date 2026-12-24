@@ -62,6 +62,12 @@ def _callee_name(call: Node) -> str:
     return node_text(callee)
 
 
+def _mirrored(left: Node, right: Node) -> bool:
+    left = _unwrapped(left)
+    right = _unwrapped(right)
+    return left.type != "call" and right.type != "call" and node_text(left) == node_text(right)
+
+
 def _comparison_mirrored(comparison: Node) -> bool:
     operators = comparison.children_by_field_name("operators")
     operands = _operands(comparison)
@@ -69,7 +75,7 @@ def _comparison_mirrored(comparison: Node) -> bool:
         len(operators) == 1
         and operators[0].type in _EQUALITY_OPERATORS
         and len(operands) == 2
-        and node_text(_unwrapped(operands[0])) == node_text(_unwrapped(operands[1]))
+        and _mirrored(operands[0], operands[1])
     )
 
 
@@ -101,9 +107,7 @@ def _call_mirrored(call: Node) -> bool:
     if name not in _EQUALITY_CALLS:
         return False
     operands = _equality_operands(arguments)
-    return operands is not None and node_text(_unwrapped(operands[0])) == node_text(
-        _unwrapped(operands[1])
-    )
+    return operands is not None and _mirrored(operands[0], operands[1])
 
 
 def _assert_statement_mirrored(statement: Node) -> bool:
