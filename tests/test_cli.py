@@ -1,6 +1,7 @@
 """Verify fail-closed CLI behavior and exact Git snapshot selection in isolated repos."""
 
 import importlib.metadata
+import io
 import subprocess
 import sys
 from pathlib import Path
@@ -295,3 +296,73 @@ def test_help_lists_version_option(
         sys.exit(main(["--help"]))
     assert excinfo.value.code == 0
     assert "-V, --version" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("output", ["text", "json"])
+def test_unencodable_report_stdout_is_a_gate_error(
+    repository: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    output: str,
+) -> None:
+    (repository / "报告.py").write_text("def read() -> int:\n    return 1\nread()\n")
+    monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(io.BytesIO(), encoding="ascii"))
+
+    assert main(["--root", str(repository), "--all", "--format", output]) == 2
+
+    lines = capsys.readouterr().err.splitlines()
+    assert len(lines) == 1
+    assert lines[0].startswith("Architecture gate error: ")
+    assert "Traceback" not in lines[0]
+
+
+def test_utf8_report_keeps_non_ascii_path(
+    repository: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (repository / "报告.py").write_text("def read() -> int:\n    return 1\nread()\n")
+
+    assert main(["--root", str(repository), "--all"]) == 0
+
+    assert "报告.py:3:1: warning: unused.return:" in capsys.readouterr().out
+
+
+def test_text_report_escapes_path_control_characters(
+    repository: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (repository / "a\nb\x1b[31m.py").write_text("x: object\n")
+
+    assert main(["--root", str(repository), "--all"]) == 1
+
+    captured = capsys.readouterr()
+    lines = captured.out.splitlines()
+    assert len(lines) == 4
+    assert lines[0].startswith("a\\nb\\x1b[31m.py:1:4: type.annotation: ")
+    assert "\x1b" not in captured.out
+    assert "\r" not in captured.out
+
+    assert main(["--root", str(repository), "--all", "--format", "json"]) == 1
+    report = Report.model_validate_json(capsys.readouterr().out)
+    finding = next(finding for finding in report.findings if finding.rule == "type.annotation")
+    assert finding.path == "a\nb\x1b[31m.py"
+    assert finding.message == "Preserve a concrete contract instead of object"
+
+
+def test_text_report_escapes_message_control_characters(
+    repository: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (repository / "handler.py").write_text(
+        'try:\n    int("oops")\nexcept (\n    ValueError,\n    Exception,\n):\n    pass\n'
+    )
+
+    assert main(["--root", str(repository), "--all"]) == 1
+    captured = capsys.readouterr()
+    text_lines = captured.out.splitlines()
+    diagnostic_lines = [line for line in text_lines if "flow.swallow" in line]
+    assert len(diagnostic_lines) == 1
+    assert "The except (\\n    ValueError,\\n    Exception,\\n)" in diagnostic_lines[0]
+
+    assert main(["--root", str(repository), "--all", "--format", "json"]) == 1
+    report = Report.model_validate_json(capsys.readouterr().out)
+    finding = next(finding for finding in report.findings if finding.rule == "flow.swallow")
+    assert "except (\n    ValueError,\n    Exception,\n)" in finding.message
+    assert len(text_lines) == len(report.findings) + 3

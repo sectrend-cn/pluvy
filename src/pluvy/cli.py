@@ -90,6 +90,13 @@ def _sort_key(finding: Finding) -> tuple[str, int, int, str, str]:
     return finding.path, finding.line, finding.column, finding.rule, finding.message
 
 
+_CONTROL_ESCAPES: dict[int, str] = {code: repr(chr(code))[1:-1] for code in (*range(0x20), 0x7F)}
+
+
+def _printable(value: str) -> str:
+    return value.translate(_CONTROL_ESCAPES)
+
+
 def _report(report: Report, output: str) -> None:
     if output == "json":
         print(report.model_dump_json(indent=2))
@@ -97,8 +104,8 @@ def _report(report: Report, output: str) -> None:
     for finding in report.findings:
         label = "warning: " if finding.severity == "warning" else ""
         print(
-            f"{finding.path}:{finding.line}:{finding.column}: "
-            f"{label}{finding.rule}: {finding.message}"
+            f"{_printable(finding.path)}:{finding.line}:{finding.column}: "
+            f"{label}{finding.rule}: {_printable(finding.message)}"
         )
     print(f"Diagnostic scope: {report.scope}.")
     if report.usage_files:
@@ -140,10 +147,10 @@ def main(arguments: list[str] | None = None, analyzers: AnalyzerRegistry | None 
             findings=findings,
             disabled_checkers=tuple(sorted(policy.checkers.disabled_checkers())),
         )
+        _report(report, options.format)
     except (AnalysisError, GateError, OSError, UnicodeError, ValidationError, ValueError) as error:
         print(f"Architecture gate error: {error}", file=sys.stderr)
         return 2
-    _report(report, options.format)
     return int(any(finding.severity == "error" for finding in report.findings))
 
 
