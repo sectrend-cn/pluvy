@@ -20,10 +20,11 @@ labels its warning at `.pluvy/pluvy.json:1:1`.
 Each evaluable diagnostic currently has **one minimal variant** (one `bad` case
 and one `good` case). This establishes end-to-end coverage of
 every evaluable diagnostic ID, but it is **not** a full
-diagnostic × language matrix across all six analyzers: Go, Java,
-JavaScript/JSX and TSX have no corpus cases yet, and language-specific variants
-beyond the selected language are not yet represented. Rule semantics, per-language
-availability and options remain owned by the linked checker reference pages.
+diagnostic × language matrix across all seven analyzers: Go, Java,
+JavaScript/JSX, TSX and Rust have no corpus cases yet, and language-specific
+variants beyond the selected language are not yet represented. Rule semantics,
+per-language availability and options remain owned by the linked checker
+reference pages.
 
 ### Coverage matrix
 
@@ -72,7 +73,7 @@ declares `"expected": []`.
 - **Single minimal variant per diagnostic**: Each of the 30 evaluable
   diagnostics currently has one Python or TypeScript pair rather than full
   diagnostic × language coverage across Python, Go, Java, JavaScript/JSX,
-  TypeScript and TSX.
+  TypeScript, TSX and Rust.
 - **`test.deletion` covers file deletion only**: the
   [`test.deletion`](../.agents/skills/pluvy/references/checkers/test.deletion.md)
   pair covers a deleted test file; assertion erosion, renamed declarations and

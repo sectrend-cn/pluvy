@@ -65,11 +65,11 @@ findings, `1` error-severity findings present, `2` configuration, filesystem,
 encoding or Git failure.
 
 Also collect the environment facts the issue needs: how pluvy was installed;
-the version that installation exposes — `uv tool list`,
-`python -m pip show pluvy`, or `git describe --tags` inside a checkout (the
-CLI has no version flag; when none of these prints a version, record the
-version as unavailable); and the operating system and language/runtime of the
-scanned sources.
+the version — `pluvy --version` (or `pluvy -V`) prints it from installed
+package metadata; otherwise try `uv tool list`, `python -m pip show pluvy`,
+or `git describe --tags` inside a Pluvy source checkout, never the scanned
+project (its own tags are not pluvy versions); when none prints a version,
+record the version as unavailable, plus OS and scanned source language/runtime.
 
 ## Step 2 — Triage universality
 

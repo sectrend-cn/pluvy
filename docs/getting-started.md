@@ -111,6 +111,8 @@ modes). Pluvy has no subcommand that generates or initializes a policy; write an
 directly. The CLI defines only `--all`, `--staged`, `--base`, `--root`, `--config` and `--format`,
 plus `-h, --help` and `-V, --version`.
 
+See [Checker configuration](checker-configuration.md) for the top-level `version` field contract.
+
 Derive the policy from the repository's business domains and the objects that own their state and
 behavior, not from top-level technical directories. An empty (or omitted) `checkers` object leaves
 all 22 checkers enabled with their defaults, which is only a starting point: `owners`, `boundaries`,
