@@ -41,7 +41,7 @@ initial baseline on an existing codebase; see
 [First full audit of an existing repository](#first-full-audit-of-an-existing-repository).
 
 If your sources live outside `src/` and `tests/`, update `include`: `--all` exits `2` when `include`
-matches no supported source files. After reviewing the initial audit, commit `.pluvy/pluvy.json` and
+matches no selected source files. After reviewing the initial audit, commit `.pluvy/pluvy.json` and
 gate new changes against a base commit such as `pluvy --base origin/main`. The sections below cover
 each step in detail.
 
@@ -360,6 +360,13 @@ Additional runtime rules:
    [Approved next-line diagnostic exceptions](comment-suppressions.md).
 3. **Policy revision**: changing thresholds, exclusions or owners requires a standalone `--all`
    audit and architecture review; never weaken the policy to manufacture a passing run.
+
+Full audits (`--all`) also report non-blocking policy liveness warnings anchored at
+`.pluvy/pluvy.json:1:1`: `policy.include` (a run-level warning with no checker switch of its
+own) and unmatched path patterns in `architecture.owner`, `architecture.import`,
+`architecture.structure` and `architecture.object_model`. Architecture violations remain errors;
+only patterns that match no selected source file warn, and warnings never change the exit code.
+Fix or remove stale patterns instead of suppressing them.
 
 ### Debt semantics
 

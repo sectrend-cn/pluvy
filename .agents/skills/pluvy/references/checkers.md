@@ -1,13 +1,15 @@
 # Checker reference — pluvy skill
 
 Index of the built-in checkers. The schema has 22 logical checkers, which produce
-29 built-in diagnostic IDs. Some checker keys group related diagnostics:
+29 diagnostic IDs. Some checker keys group related diagnostics:
 `function_size` owns the five `size.*` IDs, `test.integrity` owns
 `test.tautology` and `test.vacuous`, `flow.handling` owns `flow.swallow` and
 `flow.fallback`, and `type.contract` owns `type.nullable`
 and `type.union`. The run-level `test.deletion` owns its single diagnostic
-outside analyzer registration. Every other checker name matches its diagnostic
-ID. Each
+outside analyzer registration. Full audits (`--all`) can also emit the run-level
+`policy.include` warning, which has no checker switch of its own; together these
+are the 30 built-in diagnostic IDs. Every other checker name matches its
+diagnostic ID. Each
 checker has its own page under `checkers/`, holding what it reports, which
 analyzers register it, where its behavior differs between languages, every
 option with its default and type, and correct versus incorrect configuration
@@ -23,10 +25,14 @@ entries and omitted options keep their defaults, so `enabled: true` and
 default-only entries are unnecessary. `include` and `exclude` are the only global
 file selectors, except that changed snapshot paths reported by run-level
 `test.deletion` follow the changed set instead (see
-[its page](checkers/test.deletion.md)). Except for `unused.return`, the
-snapshot-only case of `test.vacuous`, and changed snapshot paths reported by
-`test.deletion`, which are warnings, findings are errors and fail the gate with
-exit code 1; warnings alone leave exit code 0.
+[its page](checkers/test.deletion.md)). Findings are errors and fail the gate
+with exit code 1, except warnings that leave exit code 0: `unused.return`; the
+snapshot-only case of `test.vacuous`; changed snapshot paths reported by
+`test.deletion`; and full-audit (`--all`) liveness warnings for `policy.include`
+and unmatched path patterns in `architecture.owner`, `architecture.import`,
+`architecture.structure` and `architecture.object_model`. `policy.include` is a
+run-level warning with no checker switch; architecture violations remain errors,
+and only dead path patterns warn.
 
 Disabling a checker removes its diagnostics from every selected file. Text
 reports list disabled checker names and JSON reports include a

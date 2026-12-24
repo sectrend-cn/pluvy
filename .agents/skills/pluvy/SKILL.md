@@ -174,12 +174,14 @@ the corresponding checker pages and remain review obligations.
 
 ## Checkers and per-language coverage
 
-The schema has 22 logical checkers, which produce 29 built-in diagnostic IDs.
+The schema has 22 logical checkers, which produce 29 diagnostic IDs.
 `function_size` owns the five `size.*` IDs, `test.integrity` owns
 `test.tautology` and `test.vacuous`, `flow.handling` owns `flow.swallow` and
 `flow.fallback`, and `type.contract` owns `type.nullable` and `type.union`;
 the run-level `test.deletion` owns its single diagnostic outside analyzer
-registration, and every other checker name matches its diagnostic ID.
+registration, and every other checker name matches its diagnostic ID. Full
+audits (`--all`) can also emit the run-level `policy.include` warning, which has
+no checker switch of its own and brings the built-in diagnostic IDs to 30.
 
 | Checker | Reports | Languages |
 |---|---|---|
@@ -231,8 +233,13 @@ diagnostic can only report for the analyzer that registered it:
 Key differences:
 
 - `unused.return` is always a warning, snapshot-only `test.vacuous` findings are
-  warnings, and `test.deletion` reports a changed snapshot path as a warning;
-  every other diagnostic reports errors. Warnings never change the exit code.
+  warnings, `test.deletion` reports a changed snapshot path as a warning, and
+  full audits (`--all`) emit liveness warnings for `policy.include` and for
+  unmatched path patterns in `architecture.owner`, `architecture.import`,
+  `architecture.structure` and `architecture.object_model`. `policy.include` is
+  a run-level warning with no checker switch of its own; architecture violations
+  remain errors, and only dead path patterns warn. Warnings never change the
+  exit code.
 - One Python annotation can report twice: `typing.Any` triggers both
   `type.annotation` and `type.broad`.
 - `architecture.object_model` is registered by every analyzer, but candidate
@@ -425,7 +432,7 @@ first read `.agents/skills/pluvy/SKILL.md` and follow it.
 
 - [Agent integration notes](references/agent-integration.md) — integration
   paths for any agent and the limits that apply.
-- [Checker index](references/checkers.md) — the 22 checkers and the 29
+- [Checker index](references/checkers.md) — the 22 checkers and the 30
   diagnostic IDs, with coverage tables and one page per checker.
 - [Approved next-line diagnostic exceptions](references/comment-suppressions.md)
   — suppression directive syntax, validation rules and snapshot scope.

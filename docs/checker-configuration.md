@@ -210,8 +210,14 @@ The default is `["test_*.py", "*/test_*.py", "*_test.py", "tests/*", "*/tests/*"
 apply: matching is case-sensitive, `*` spans `/`, and `**` or brace alternation
 have no special meaning. An empty list selects no files.
 
-The schema covers 22 logical checkers, which produce 29 built-in diagnostic IDs.
-Language syntax, region boundaries and a configuration example are documented in
+The schema covers 22 logical checkers, which produce 29 diagnostic IDs. Full
+audits (`--all`) can also emit the run-level `policy.include` warning, which has
+no checker switch of its own and brings the built-in diagnostic IDs to 30.
+Full-audit liveness warnings also cover unmatched path patterns in
+`architecture.owner`, `architecture.import`, `architecture.structure` and
+`architecture.object_model`; architecture violations remain errors, only dead
+path patterns warn, and warnings do not change the exit code. Language syntax,
+region boundaries and a configuration example are documented in
 [the guarded projection checker reference](../.agents/skills/pluvy/references/checkers/structure.guarded_projection.md).
 Custom plugin settings continue
 to belong to their typed plugin constructors; arbitrary custom checker names in
@@ -256,6 +262,8 @@ Every analyzer registers the same base set of 19 diagnostic IDs:
 
 `test.deletion` is not part of that per-language set: no analyzer registers it,
 and it is produced by the run-level deletion gate in `--base` and `--staged` mode.
+`policy.include` is not part of that set either: it is a run-level full-audit
+warning with no checker switch.
 
 The remaining nine diagnostic IDs are registered per language:
 

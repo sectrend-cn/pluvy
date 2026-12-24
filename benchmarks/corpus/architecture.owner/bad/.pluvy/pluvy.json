@@ -1,1 +1,1 @@
-{"version": 2, "include": ["src/*"], "checkers": {"architecture.owner": {"owners": [{"name": "domain", "paths": ["domain/*"]}]}}}
+{"version": 2, "include": ["src/*"], "checkers": {"architecture.owner": {"owners": [{"name": "first", "paths": ["src/*"]}, {"name": "second", "paths": ["src/*"]}]}}}

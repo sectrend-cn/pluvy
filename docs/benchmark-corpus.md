@@ -69,10 +69,10 @@ Each `ExpectedFinding` element in `expected` accepts only:
 
 | Field | Type | Constraints |
 | --- | --- | --- |
-| `path` | `str` | Normalized relative POSIX path to an existing file inside the case directory that is selected by the case's `.pluvy/pluvy.json` and the CLI analyzer registry (`pluvy.engine.registry()` + `pluvy.snapshots.selected()`). Absolute paths, backslashes (`\`), `.` or `..` segments, redundant slashes (`//`), trailing slashes, missing files and unselected files (such as `case.json` or excluded/unsupported files) are rejected as corpus errors. |
+| `path` | `str` | Normalized relative POSIX path to an existing file inside the case directory that is selected by the case's `.pluvy/pluvy.json` and the CLI analyzer registry (`pluvy.engine.registry()` + `pluvy.snapshots.selected()`). Absolute paths, backslashes (`\`), `.` or `..` segments, redundant slashes (`//`), trailing slashes, missing files and unselected files (such as `case.json` or excluded/unsupported files) are rejected as corpus errors. Two exceptions apply: a policy-file warning label in `POLICY_WARNING_RULES` (full-audit cases only) uses `.pluvy/pluvy.json` with `severity` `"warning"`; a run-level `test.deletion` label in a change case follows the deletion gate's own path globs, so its path may exist only in `before/` (see [Change cases](#change-cases)). |
 | `line` | `int` | One-based line number (`>= 1`) within the UTF-8 source file's LF (`\n`) line bounds (canonically read via `pluvy.snapshots.read_disk()`), matching diagnostic coordinates: empty files have `0` lines, non-empty content without a trailing LF counts as the last line, a trailing LF does not create an extra blank line, and separators such as `U+2028`, `U+2029` or `U+0085` do not increase the diagnostic line count. Unreadable or non-UTF-8 source files and `expected` lines beyond the LF line bounds fail before execution with `CorpusError`. |
-| `rule` | `str` | Non-empty diagnostic ID registered on Pluvy's built-in analyzers (`builtin_analyzers()`), or, in change cases only, a run-level diagnostic of the deletion gate (`run_level_rules()`, currently `test.deletion`). Unknown IDs, checker group keys that are not diagnostic IDs (such as `function_size`) and `test.deletion` in an `"all"` case are rejected. |
-| `severity` | `"error" \| "warning"` | Optional; defaults to `"error"`. |
+| `rule` | `str` | Non-empty diagnostic ID registered on Pluvy's built-in analyzers (`builtin_analyzers()`), a run-level diagnostic of the deletion gate (`run_level_rules()`, currently `test.deletion`) in change cases only, or a policy-file warning in `POLICY_WARNING_RULES` (currently `policy.include`, `architecture.owner`, `architecture.import`, `architecture.structure` and `architecture.object_model`) in `"all"` cases only, requiring `path` to be `.pluvy/pluvy.json` and `severity` to be `"warning"`; the warning is anchored at `line` `1`, so a label on another line is accepted by the loader but does not match. Unknown IDs, checker group keys that are not diagnostic IDs (such as `function_size`) and `test.deletion` in an `"all"` case are rejected. |
+| `severity` | `"error" \| "warning"` | Optional; defaults to `"error"`. Policy-file warning labels require `"warning"`. |
 
 ### Change cases
 
@@ -152,11 +152,12 @@ Example `good` manifest (`benchmarks/corpus/imports.wildcard/good/case.json`):
 ## Contributing corpus cases
 
 - **Single source of truth for coverage**: The evaluable diagnostic set is
-  derived directly from analyzer and deletion-gate registration via
-  `pluvy.benchmark.corpus.evaluable_rules()` (`builtin_analyzers()` and
-  `builtin_deletion_gate()`). Do not
+  derived directly from analyzer registration, the deletion gate and policy-file
+  warning rules via `pluvy.benchmark.corpus.evaluable_rules()`
+  (`builtin_analyzers()`, `builtin_deletion_gate()` and
+  `POLICY_WARNING_RULES`). Do not
   maintain a third, hard-coded diagnostic list in tests or scripts; update
-  `benchmarks/corpus/` whenever a registered diagnostic is added or removed.
+  `benchmarks/corpus/` whenever an evaluable diagnostic is added or removed.
 - **Repository pair convention vs. generic runner schema**: The runner's generic
   `case.json` schema allows arbitrary relative case directories, single-case or
   partial-pair subsets, multiple variants per diagnostic and any non-empty,
