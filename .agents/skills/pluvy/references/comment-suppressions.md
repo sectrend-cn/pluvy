@@ -127,7 +127,7 @@ foreign-marker reason case. `tests/test_suppression_evidence.py` covers
 single-pass candidate scanning per file with `type.suppression` enabled and
 disabled, multi-file session and changed-line isolation, distinct
 `DirectiveSyntax` instance isolation and unprepared-context fallback. CLI
-regressions in `tests/test_cli.py` cover
+regressions in `tests/test_suppression_directives.py` cover
 additions, removals and replacements in both changed modes plus disk/index
 isolation for the JavaScript family, the full Python matrix and sampled Go and
 Java operations. Rust suppression acceptance, block-comment and invalid-directive

@@ -96,7 +96,11 @@ checks one snapshot. Custom registries can register a `SemanticParser` explicitl
 Every finding includes `severity`, defaulting to `error`. `unused.return` is
 always a `warning`, `test.vacuous` is a `warning` when a test's only assertions
 are snapshot matchers, and `test.deletion` reports a changed snapshot path as a
-`warning`; text labels them and JSON retains them in `findings`. A known
+`warning`; text labels them and JSON retains them in `findings`. Full audits
+(`--all`) also emit liveness `warning`s anchored at the policy file for patterns
+that select no source file (`policy.include` and the `architecture.owner`,
+`architecture.import`, `architecture.structure` and `architecture.object_model`
+path checks). A known
 non-void local or resolved imported function result discarded as a standalone
 call, Python/Go `_` assignment, Rust `let _ = call;`, or JS `void` expression
 produces a warning.

@@ -30,7 +30,7 @@ export const docPages: readonly DocPageSpec[] = [
     slug: 'checker-configuration',
     filename: 'checker-configuration.md',
     section: 'Configure & Run',
-    summary: 'Policy schema, all 22 built-in checkers and 29 diagnostic IDs, per-language coverage, deletion gate, and source placement.',
+    summary: 'Policy schema, all 22 built-in checkers with their 29 diagnostic IDs plus the policy.include full-audit warning, per-language coverage, deletion gate, and source placement.',
   },
   {
     slug: 'serialization-boundaries',

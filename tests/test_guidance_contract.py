@@ -65,6 +65,7 @@ DIAGNOSTIC_IDS = frozenset(
         "flow.fallback",
         "flow.swallow",
         "imports.wildcard",
+        "policy.include",
         "size.complexity",
         "size.lines",
         "size.nesting",

@@ -7,6 +7,8 @@ from tree_sitter import Node
 from pluvy.parsing.treesitter import field
 from pluvy.semantics.aliases import QualifiedNames
 
+_AUXILIARY_NODES = frozenset({"comment", "line_continuation"})
+
 
 @dataclass(frozen=True)
 class PythonOutputs:
@@ -91,14 +93,23 @@ class PythonOutputs:
         if self.names.qualified(callee) not in {"open", "builtins.open", "io.open"}:
             return False
         mode = self._mode(arguments)
-        if mode is None or mode.type != "string":
+        if mode is None or not self._literal_string(mode):
             return False
         text = self.names.index.text(mode).strip("\"'")
         return bool(set(text).intersection("wax+")) and "b" not in text
 
+    @staticmethod
+    def _literal_string(mode: Node) -> bool:
+        """Only a literal string mode can prove a text-mode destination."""
+        return mode.type == "string" and not any(
+            child.type == "interpolation" for child in mode.named_children
+        )
+
     def _mode(self, arguments: Node) -> Node | None:
         positional = [
-            child for child in arguments.named_children if child.type != "keyword_argument"
+            child
+            for child in arguments.named_children
+            if child.type != "keyword_argument" and child.type not in _AUXILIARY_NODES
         ]
         mode = positional[1] if len(positional) > 1 else None
         for argument in arguments.named_children:

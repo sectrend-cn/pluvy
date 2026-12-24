@@ -334,6 +334,10 @@ def test_cli_uses_broad_checker_switch_for_json(
         "from pathlib import Path as FilePath\noutput = FilePath('out.json')\n"
         "output.write_text(json.dumps({'count': 1}))",
         "with open('out.json', 'w') as stream:\n    stream.write(json.dumps({'count': 1}))",
+        "with open('out.json',  # note\n    'w') as stream:\n"
+        "    stream.write(json.dumps({'count': 1}))",
+        "with open('out.json',  # note\n    'w') as stream:\n"
+        "    print(json.dumps({'count': 1}), file=stream)",
         "with open('out.json', mode='a') as stream:\n"
         "    print(json.dumps({'count': 1}), file=stream)",
         "import builtins\nbuiltins.print(json.dumps({'count': 1}))",
@@ -357,6 +361,13 @@ def test_proven_json_output_is_permitted(body: str) -> None:
         "def send(open: Opener) -> None:\n    with open('out', 'w') as stream:\n"
         "        stream.write(json.dumps({}))",
         "with open('in.json') as stream:\n    stream.write(json.dumps({}))",
+        "with open('out', 'wb') as stream:\n    stream.write(json.dumps({}))",
+        'suffix = "b"\nwith open("out",  # mode\n'
+        '    f"w{suffix}") as stream:\n    stream.write(json.dumps({}))',
+        'suffix = "b"\nwith open("out", f"w{suffix}") as stream:\n    stream.write(json.dumps({}))',
+        'suffix = "b"\nwith open("out", mode=f"w{suffix}") as stream:\n'
+        "    stream.write(json.dumps({}))",
+        'with open("out",  # mode\n    "wb") as stream:\n    stream.write(json.dumps({}))',
         "with open('out', 'w') as stream:\n    stream = custom\n    stream.write(json.dumps({}))",
         "with open('out', 'w') as stream:\n    with other() as stream:\n"
         "        stream.write(json.dumps({}))",

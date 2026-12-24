@@ -6,16 +6,19 @@ Current corpus coverage and scope limitations of the benchmark described in
 
 ## Current coverage and limitations
 
-`benchmarks/corpus/` currently covers all **29** evaluable diagnostic IDs
+`benchmarks/corpus/` currently covers all **30** evaluable diagnostic IDs
 (`pluvy.benchmark.corpus.evaluable_rules()`): the **28** IDs registered on
-Pluvy's built-in analyzers (`registered_rules()`) plus the run-level
-`test.deletion` (`run_level_rules()`). It holds **29** `good` / `bad` pairs
-(**58** cases total): **26** Python pairs and **3** TypeScript pairs
+Pluvy's built-in analyzers (`registered_rules()`), the run-level
+`test.deletion` (`run_level_rules()`), and the policy-file warning set
+(`POLICY_WARNING_RULES`), whose additional ID is the run-level `policy.include`
+full-audit warning. It holds **30** `good` / `bad` pairs
+(**60** cases total): **27** Python pairs and **3** TypeScript pairs
 (`flow.fallback`, `type.nullable`, `type.union`). The `test.deletion` pair is a
-change case; all others are full-audit cases.
+change case; all others are full-audit cases, and the `policy.include` pair
+labels its warning at `.pluvy/pluvy.json:1:1`.
 
-Each registered diagnostic currently has **one minimal single-language variant**
-(one `bad` case and one `good` case). This establishes end-to-end coverage of
+Each evaluable diagnostic currently has **one minimal variant** (one `bad` case
+and one `good` case). This establishes end-to-end coverage of
 every evaluable diagnostic ID, but it is **not** a full
 diagnostic × language matrix across all six analyzers: Go, Java,
 JavaScript/JSX and TSX have no corpus cases yet, and language-specific variants
@@ -27,9 +30,9 @@ availability and options remain owned by the linked checker reference pages.
 Pair paths (`bad` / `good`) below are relative to `benchmarks/corpus/`; source
 file paths are relative to each case directory. Each `bad` case declares a
 single closed-world expectation for its diagnostic (`severity: "warning"` for
-`unused.return`, and `severity: "error"` for the remaining 28 diagnostics,
-matching their checker specifications); each `good` case declares
-`"expected": []`.
+`unused.return` and `policy.include`, and `severity: "error"` for the remaining
+28 diagnostics, matching their checker specifications); each `good` case
+declares `"expected": []`.
 
 | Diagnostic | Language | Pair (`bad` / `good`) | Source file | Checker reference |
 | --- | --- | --- | --- | --- |
@@ -41,6 +44,7 @@ matching their checker specifications); each `good` case declares
 | `flow.fallback` | TypeScript | `flow.fallback/bad`, `flow.fallback/good` | `src/module.ts` | [`flow.handling`](../.agents/skills/pluvy/references/checkers/flow.handling.md) |
 | `flow.swallow` | Python | `flow.swallow/bad`, `flow.swallow/good` | `src/module.py` | [`flow.handling`](../.agents/skills/pluvy/references/checkers/flow.handling.md) |
 | `imports.wildcard` | Python | `imports.wildcard/bad`, `imports.wildcard/good` | `src/module.py` | [`imports.wildcard`](../.agents/skills/pluvy/references/checkers/imports.wildcard.md) |
+| `policy.include` | All; run-level | `policy.include/bad`, `policy.include/good` | `.pluvy/pluvy.json` | [Triage](getting-started.md#triage) |
 | `size.complexity` | Python | `size.complexity/bad`, `size.complexity/good` | `src/module.py` | [`function_size`](../.agents/skills/pluvy/references/checkers/function_size.md) |
 | `size.lines` | Python | `size.lines/bad`, `size.lines/good` | `src/module.py` | [`function_size`](../.agents/skills/pluvy/references/checkers/function_size.md) |
 | `size.nesting` | Python | `size.nesting/bad`, `size.nesting/good` | `src/module.py` | [`function_size`](../.agents/skills/pluvy/references/checkers/function_size.md) |
@@ -65,7 +69,7 @@ matching their checker specifications); each `good` case declares
 
 ### Scope limitations
 
-- **Single minimal variant per diagnostic**: Each of the 29 evaluable
+- **Single minimal variant per diagnostic**: Each of the 30 evaluable
   diagnostics currently has one Python or TypeScript pair rather than full
   diagnostic × language coverage across Python, Go, Java, JavaScript/JSX,
   TypeScript and TSX.

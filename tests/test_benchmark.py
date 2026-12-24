@@ -32,7 +32,8 @@ _CORPUS = Path(__file__).resolve().parents[1] / "benchmarks" / "corpus"
 _POLICY = '{"version": 2, "include": ["src/*"]}'
 _OWNER_POLICY = (
     '{"version": 2, "include": ["src/*"], "checkers": '
-    '{"architecture.owner": {"owners": [{"name": "other", "paths": ["other/*"]}]}}}'
+    '{"architecture.owner": {"owners": [{"name": "first", "paths": ["src/*"]}, '
+    '{"name": "second", "paths": ["src/*"]}]}}}'
 )
 _EMPTY_REPORT = (
     '{"mode":"all","scope":"full_files","files":1,"usage_files":1,'
