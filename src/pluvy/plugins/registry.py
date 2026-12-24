@@ -10,6 +10,7 @@ from pluvy.diagnostics import AnalysisError, Finding
 from pluvy.plugins.languages import LanguageRegistry
 from pluvy.policy.models import Policy
 from pluvy.semantics.model import SemanticSyntax
+from pluvy.semantics.testing.contracts import TestBinding
 from pluvy.source import Language, Source
 
 
@@ -21,8 +22,9 @@ class AnalyzerRegistry:
         self._analyzers: dict[Language, Analyzer] = {}
         self._languages = LanguageRegistry()
         self._semantics: dict[Language, SemanticBinding] = {}
+        self._test_bindings: dict[Language, TestBinding] = {}
 
-    def register(self, analyzer: Analyzer) -> None:
+    def register(self, analyzer: Analyzer, test_binding: TestBinding | None = None) -> None:
         """Validate a whole registration before publishing any of its state."""
         self._validate(analyzer)
         definition = analyzer.definition
@@ -31,6 +33,8 @@ class AnalyzerRegistry:
         self._analyzers[definition.language] = analyzer
         if analyzer.semantic_binding is not None:
             self._semantics[definition.language] = analyzer.semantic_binding
+        if test_binding is not None:
+            self._test_bindings[definition.language] = test_binding
 
     def _validate(self, analyzer: Analyzer) -> None:
         if not analyzer.name or analyzer.name in self._names:
@@ -96,6 +100,10 @@ class AnalyzerRegistry:
     def to_utf8(self, language: Language, path: str, content: bytes) -> bytes:
         """Convert stored source bytes to snapshot UTF-8 with the language's own encoding."""
         return self._languages.to_utf8(language, path, content)
+
+    def binding_for(self, language: Language) -> TestBinding | None:
+        """Resolve the test binding registered with a language analyzer, if any."""
+        return self._test_bindings.get(language)
 
     def analyze(
         self, source: Source, policy: Policy, session: AnalysisSession | None = None

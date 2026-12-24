@@ -184,18 +184,41 @@ items, attributed items, trait and trait-impl methods, root `fn main` outside
 `_`-prefixed names, matching rustc's dead-code conventions. Rust registers no
 failure-flow rule because it has no exception handlers.
 
-Shared semantic analysis exposes nine narrow adapter hooks with safe defaults
-on `SemanticNodes` so existing languages retain unchanged behavior:
+Shared semantic analysis exposes eleven narrow adapter hooks with safe defaults
+on `SemanticNodes` (which inherits reusable function-signature and
+parameter-slot interpretation from `SemanticSignatures` in
+`languages/semantic_signatures.py`) so existing languages retain unchanged
+behavior:
 `BindingSyntax.sequential_scope(node)` defaults to `False` (when `True`, a
 declaration, `let` condition/chain with binding leaves, or `match_pattern`
 whose guard contains a `let` condition opens a new scope region so its targets
-become visible only to subsequent siblings and guarded branches);
+become visible only to subsequent siblings and guarded branches; in Go,
+`type_switch_statement` guards, `short_var_declaration` outside a type-switch
+initializer, `for_clause`, `labeled_statement`, and `:=` forms of `range_clause`
+and `receive_statement` open sequential regions);
 `BindingSyntax.scope_exterior(node)` defaults to `()` (subtrees inside a
 scope-owning node placed in the enclosing scope before the node's own bindings,
 including in Rust `for` iterables, the first `let` value of an
-`if let`/`while let` chain, `if` `else` branches and item name nodes);
+`if let`/`while let` chain, `if` `else` branches and item name nodes, and in Go
+the `right` expression of a `type_switch_statement`'s `short_var_declaration`
+initializer as well as the type annotations of function `receiver`, `parameters`
+and `result` clauses—excluding `type_parameters`—so signature types resolve in
+the enclosing lexical scope rather than being shadowed by same-named parameters
+or named results);
 `BindingSyntax.hoisted(node)` defaults to `False` (items declared in the
-enclosing block scope across sequential regions);
+enclosing block scope across sequential regions, and in Go a
+`type_switch_statement`'s asserted `value` expression so it evaluates before the
+type-switch guard binds);
+`BindingSyntax.named_results(node)` defaults to `()` on `SemanticSignatures`
+(Go returns the `name` nodes of `parameter_declaration` entries inside a
+`parameter_list` `result`, which `ScopeDeclarations._function()` binds as typed
+`"variable"` symbols in the function's own scope);
+`BindingSyntax.declares_unresolved(node)` defaults to `True` (controlling
+whether an unresolved assignment target creates a new symbol in
+`SemanticIndex._declares()`; Go returns `True` only for `name` fields of
+`var_spec`/`const_spec` declarations and local short-declaration/type-switch
+guard targets, so plain `=`, `range =` and `receive =` assignments do not
+declare new symbols);
 `BindingSyntax.binds_value(node)` defaults to `True` (a declared name is
 visible to bare value references; Rust returns `False` for associated functions
 inside `impl`/`trait` bodies, for `extern crate` declarations—with or without
@@ -244,6 +267,20 @@ TypeScript and TSX, inherited by TypeScript and TSX, keeping binding selection
 language-scoped without pulling unrelated languages from the shared `""` interop
 group); and `BindingSyntax.result_type(node, declared)` separates a
 function's declared result from its type evidence.
+
+In `SemanticIndex`, `_write_value()` and `_refresh_assignment_type()` preserve
+prior evidence only for a non-declaring write (`not declares_unresolved(target)`)
+that supplies neither a value nor an annotation (`value is None` and
+`annotation is None`): such a write keeps `symbol.value`, skips type
+recomputation when `symbol.annotation` is absent, and still recomputes type
+evidence from an existing `symbol.annotation` when one is present. Declaring
+writes and other languages' default paths continue to clear and recompute value
+and type evidence as before. In Go, `iteration()` supplies element/received-value
+type evidence only for `:=` `range_clause` (second target of a two-target range)
+and `:=` `receive_statement` (first target) bindings; multi-name `var_spec` and
+`const_spec` declarations bind each `name` individually with `value=None` so a
+multi-result call or expression list is not misattributed to every name (leaving
+per-name initializer type evidence unknown as a known limit).
 
 `BindingSyntax.result_type(node, declared)` defaults to returning `declared`
 itself. A function's `Symbol.annotation`/`annotation_text` keep the result it
@@ -301,11 +338,15 @@ A rule requiring a normalized concept such as executable statements must consume
 the appropriate typed syntax capability instead of assuming identical node shapes.
 
 `builtin_analyzers()` returns concrete `TypedAnalyzer` objects. Extend their
-`bundles` before registering them in an `AnalyzerRegistry`. Use `builtin_registry()`
-for the standard application composition. Pass the same registry to discovery and
-execution; `cli.main(arguments, analyzers=registry)` provides that integration.
-Rules do not declare a list of language identities. Applicability and grammar
-capability bindings belong to application composition.
+`bundles` before registering them in an `AnalyzerRegistry` via
+`AnalyzerRegistry.register(analyzer, test_binding=None)`. `AnalyzerRegistry`
+structurally implements `BaselineParsing` through `binding_for(language)`, so a
+custom language obtains baseline test parsing only when registered with a
+`TestBinding`. Use `builtin_registry()` for the standard application
+composition. Pass the same registry to discovery and execution;
+`cli.main(arguments, analyzers=registry)` provides that integration. Rules do
+not declare a list of language identities. Applicability and grammar capability
+bindings belong to application composition.
 
 `AnalyzerRegistry.analyze_sources()` scopes semantic preparation by language
 rather than activating every registered semantic adapter when one rule needs
@@ -341,11 +382,10 @@ entries and reopen transient query-scoped resolution.
 The CLI creates a single `AnalysisSession` per run and shares it across
 `AnalyzerRegistry.analyze_sources(inputs, policy, evidence, session)` (which
 accepts an optional `session` and creates one when omitted) and, in changed
-modes, `TestDeletionGate` (via `replace(builtin_deletion_gate(),
-session=session)`). That lets `TestDeletionGate` reuse each current changed
-snapshot's cached `TreeContext` (and cached `SyntaxFailure`) from the session
-while parsing baseline and deleted snapshots independently outside the session
-cache. The CLI also reuses `AnalyzerRegistry.needs_usage(sources, policy)`
+modes, `TestDeletionGate(analyzers, session=session)`. That lets
+`TestDeletionGate` reuse each current changed snapshot's cached `TreeContext`
+(and cached `SyntaxFailure`) from the session while parsing baseline and deleted
+snapshots independently outside the session cache. The CLI also reuses `AnalyzerRegistry.needs_usage(sources, policy)`
 (which inspects selected sources only) to decide whether to read unchanged usage
 reference snapshots. In built-in composition, Python registers
 `imports.wildcard` as the separate pure-syntax `PythonImportRule` bundle
@@ -354,7 +394,10 @@ enabling only `imports.wildcard` triggers no semantic indexing.
 
 For a new language, declare its identity, suffixes, grammar and adapters; build an
 application profile and compatible rule bundle registry; then compose and register
-its analyzer. The count-dialect
+its analyzer, optionally supplying a `TestBinding` alongside it. When a language
+has no registered `TestBinding` and a changed or deleted path matches
+`test.deletion.paths`, `TestDeletionGate` emits an explicit unavailable error
+rather than skipping the path silently. The count-dialect
 fixture in `tests/test_extensions.py` uses a registered tree-sitter grammar and
 verifies discovery, CLI findings, source selection and session lifetime through
 the same public extension path.

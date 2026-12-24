@@ -3,7 +3,6 @@
 import argparse
 import importlib.metadata
 import sys
-from dataclasses import replace
 from pathlib import Path
 
 from pydantic import ValidationError
@@ -11,10 +10,10 @@ from pydantic import ValidationError
 from pluvy.analysis.session import AnalysisSession
 from pluvy.diagnostics import AnalysisError, Finding, GateError, Report
 from pluvy.engine import registry
-from pluvy.plugins.builtins import builtin_deletion_gate
 from pluvy.plugins.registry import AnalyzerRegistry
 from pluvy.policy.models import Policy
 from pluvy.policy.validation import pattern_warnings
+from pluvy.semantics.testing.gate import TestDeletionGate
 from pluvy.snapshots import (
     Selection,
     baseline_sources,
@@ -180,7 +179,7 @@ def _deletion_findings(
 ) -> tuple[Finding, ...]:
     if selection.mode == "all":
         return ()
-    gate = replace(builtin_deletion_gate(), session=session)
+    gate = TestDeletionGate(analyzers, session=session)
     if all(rule in policy.checkers.disabled_rules() for rule in gate.rule_ids):
         return ()
     changed = changed_paths(selection)

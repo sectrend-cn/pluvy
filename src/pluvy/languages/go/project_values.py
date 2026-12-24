@@ -19,9 +19,11 @@ class GoProjectValues:
         self._indexes = peers
         self._owners = index.snapshot_indexes
         self.roots = self.root_identity(index)
-        self._imports: dict[int, tuple[ImportedName, ...]] = {
-            peer.context.root.id: peer.import_entries() for peer in peers
-        }
+        self._imports: dict[tuple[int, int], ImportedName] = {}
+        for peer in peers:
+            root_id = peer.context.root.id
+            for entry in peer.import_entries():
+                self._imports[(root_id, entry.node.id)] = entry
         self._packages = self._package_tables(peers)
         self._sites: dict[int, tuple[_CallSite, ...]] | None = None
 
@@ -72,11 +74,18 @@ class GoProjectValues:
             receiver, member = field(node, "package"), field(node, "name")
         if receiver is None or member is None:
             return None
-        binding = index.lookup(index.text(receiver), index.locations.get(receiver.id, 0))
-        for entry in self._imports[index.context.root.id]:
-            if binding is not None and binding.node.id == entry.node.id:
-                return self.package_member(entry.module, index.text(member))
-        return None
+        entry = self.import_entry(receiver)
+        if entry is None:
+            return None
+        return self.package_member(entry.module, index.text(member))
+
+    def import_entry(self, package_name: Node) -> ImportedName | None:
+        """Return the import entry bound to a package name at its lexical position."""
+        index = self.owner(package_name)
+        binding = index.lookup(index.text(package_name), index.locations.get(package_name.id, 0))
+        if binding is None:
+            return None
+        return self._imports.get((index.context.root.id, binding.node.id))
 
     def package_member(self, module: str, name: str) -> Symbol | None:
         candidate: Symbol | None = None

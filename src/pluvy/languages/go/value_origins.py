@@ -1,11 +1,16 @@
 """Resolve Go value origins through concrete calls without expanding type constraints."""
 
+from typing import Literal
+
 from tree_sitter import Node
 
 from pluvy.languages.go.project_values import GoProjectValues
+from pluvy.languages.semantic_nodes import SemanticNodes
 from pluvy.parsing.treesitter import field
 from pluvy.semantics.index import SemanticIndex
 from pluvy.semantics.model import Scope, Symbol
+
+type EncoderKind = Literal["json", "xml"]
 
 
 class GoValueOrigins:
@@ -20,6 +25,115 @@ class GoValueOrigins:
 
     def resolve(self, node: Node) -> Symbol | None:
         return self.values.resolve(node)
+
+    def encoder_parameter(self, node: Node) -> EncoderKind | None:
+        """Prove that a bare identifier names a standard encoder parameter at its call position."""
+        index = self.owner(node)
+        identifier = index.syntax.single_value(node)
+        if identifier.type != "identifier":
+            return None
+        symbol = index.resolve(identifier)
+        if symbol is None or symbol.kind != "parameter" or symbol.annotation is None:
+            return None
+        if any(index.syntax.declares_unresolved(write) for write in symbol.writes):
+            return None
+        qualified = self._encoder_type(symbol.annotation)
+        package = self._encoder_package(index, qualified) if qualified is not None else None
+        entry = self.values.import_entry(package) if package is not None else None
+        return self._encoder_module(entry.module) if entry is not None else None
+
+    def encoder_alias(self, node: Node) -> EncoderKind | None:
+        """Prove one untouched `:=` alias of an unwritten standard encoder parameter."""
+        index = self.owner(node)
+        identifier = index.syntax.single_value(node)
+        alias = index.resolve(identifier) if identifier.type == "identifier" else None
+        value = self._alias_value(alias)
+        if value is None:
+            return None
+        kind = self.encoder_parameter(value)
+        parameter = self.owner(value).resolve(value)
+        if kind is None or parameter is None or parameter.writes:
+            return None
+        return kind
+
+    def _alias_value(self, alias: Symbol | None) -> Node | None:
+        """Return the bare right-hand identifier of a variable's only single `:=` declaration."""
+        if alias is None or alias.kind != "variable":
+            return None
+        declaration = self._sole_declaration(alias)
+        if declaration is None:
+            return None
+        right = field(declaration, "right")
+        if right is None:
+            return None
+        value = self.owner(alias.node).syntax.single_value(right)
+        return value if value.type == "identifier" else None
+
+    def _sole_declaration(self, alias: Symbol) -> Node | None:
+        """Return the `:=` short declaration when the variable is its only target and write."""
+        targets = alias.node.parent
+        if targets is None:
+            return None
+        declaration = targets.parent
+        if declaration is None or declaration.type != "short_var_declaration":
+            return None
+        if not self._declares_sole_target(alias, declaration, targets):
+            return None
+        return declaration
+
+    def _declares_sole_target(self, alias: Symbol, declaration: Node, targets: Node) -> bool:
+        """Require one `:=` target whose identity is the variable's only write."""
+        left = field(declaration, "left")
+        if left is None or left.id != targets.id:
+            return False
+        if not any(child.type == ":=" for child in declaration.children):
+            return False
+        sole = self.owner(alias.node).syntax.single_value(targets)
+        return (
+            len(alias.writes) == 1
+            and alias.writes[0].id == alias.node.id
+            and sole.id == alias.node.id
+        )
+
+    def _encoder_type(self, annotation: Node) -> Node | None:
+        nonvalue = SemanticNodes.nonvalue_children
+        pointer = self._unwrapped_type(annotation, nonvalue)
+        if pointer.type != "pointer_type":
+            return None
+        target = self._type_child(pointer, nonvalue)
+        if target is None:
+            return None
+        qualified = self._unwrapped_type(target, nonvalue)
+        return qualified if qualified.type == "qualified_type" else None
+
+    def _unwrapped_type(self, node: Node, nonvalue: frozenset[str]) -> Node:
+        while node.type == "parenthesized_type":
+            child = self._type_child(node, nonvalue)
+            if child is None:
+                break
+            node = child
+        return node
+
+    @staticmethod
+    def _type_child(node: Node, nonvalue: frozenset[str]) -> Node | None:
+        children = [child for child in node.named_children if child.type not in nonvalue]
+        return children[0] if len(children) == 1 else None
+
+    @staticmethod
+    def _encoder_package(index: SemanticIndex, qualified: Node) -> Node | None:
+        package = field(qualified, "package")
+        name = field(qualified, "name")
+        if package is None or name is None or index.text(name) != "Encoder":
+            return None
+        return package
+
+    @staticmethod
+    def _encoder_module(module: str) -> EncoderKind | None:
+        if module == "encoding/json":
+            return "json"
+        if module == "encoding/xml":
+            return "xml"
+        return None
 
     def structural_scopes(
         self, node: Node, seen: frozenset[int] = frozenset()

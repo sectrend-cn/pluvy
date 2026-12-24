@@ -198,17 +198,32 @@ class SemanticIndex:
             if self.syntax.element_target(target):
                 self._element_write(symbol, value)
                 return
+            keep = (
+                value is None and annotation is None and not self.syntax.declares_unresolved(target)
+            )
             if symbol.kind != "function":
-                symbol.value = value
-                symbol.annotation = annotation or symbol.annotation
-            evidence = symbol.type_evidence()
-            symbol.type_name = self._evidence.declared_type(evidence) or self._evidence.value_type(
-                value
-            )
-            symbol.class_scope = self._evidence.annotation_scope(evidence) or self.value_scope(
-                value
-            )
+                self._write_value(symbol, value, annotation, keep)
+            self._refresh_assignment_type(symbol, value, keep)
             self._kept_element_conflict(symbol, value)
+
+    def _write_value(
+        self, symbol: Symbol, value: Node | None, annotation: Node | None, keep: bool
+    ) -> None:
+        """Record a variable write; a non-declaring write without value or annotation keeps the
+        proven evidence."""
+        if not keep:
+            symbol.value = value
+        symbol.annotation = annotation or symbol.annotation
+
+    def _refresh_assignment_type(self, symbol: Symbol, value: Node | None, keep: bool) -> None:
+        """Recompute type evidence from the annotation and the written value."""
+        if keep and symbol.annotation is None:
+            return
+        evidence = symbol.type_evidence()
+        symbol.type_name = self._evidence.declared_type(evidence) or self._evidence.value_type(
+            value
+        )
+        symbol.class_scope = self._evidence.annotation_scope(evidence) or self.value_scope(value)
 
     def _element_write(self, symbol: Symbol, value: Node | None) -> None:
         """Withdraw container evidence a conflicting element write can no longer support."""
@@ -301,7 +316,7 @@ class SemanticIndex:
 
     def _declares(self, target: Node, symbol: Symbol | None, scope: int) -> bool:
         if symbol is None:
-            return True
+            return self.syntax.declares_unresolved(target)
         local = self.scopes[scope].symbols.get(self.text(target))
         if local is not None:
             return local.kind == "import" and local.node != target

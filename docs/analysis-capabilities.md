@@ -139,33 +139,43 @@ itself imports no snapshot, language or plugin module: reading baseline blobs
 belongs to `snapshots.py`, and parser/syntax assembly belongs to application
 composition.
 
-`plugins/builtins.py` exposes `builtin_deletion_gate()`, symmetric with
-`builtin_registry()`. It iterates `builtin_languages()`, attaches each plugin's
-parser, and selects the matching `TestSyntax`; TypeScript and TSX reuse
+`plugins/builtins.py` exposes `builtin_deletion_gate()`, which composes
+`TestDeletionGate(builtin_registry())`. `builtin_registry()` iterates
+`builtin_languages()`, pairs each plugin's parser with its matching `TestSyntax`
+into a `TestBinding`, and registers it alongside the analyzer via
+`AnalyzerRegistry.register(analyzer, test_binding)`; TypeScript and TSX reuse
 `JavaScriptTestSyntax`, and Rust binds `RustTestSyntax`, whose candidates are
 `#[test]` (and `*::test`) functions whose file matches the shared test paths (the
 default globs cover `tests/*` and `*/tests/*`, so inline `#[cfg(test)] mod tests`
 modules under `src/` are not checked by `test.integrity` or `test.deletion` unless
-those source paths are added to `paths`). The private bindings container implements
-`BaselineParsing`. Gate bindings are fixed to the built-in language set: a custom
-`AnalyzerRegistry` passed to `main(..., analyzers=...)` does not participate in
-gate composition, so a deleted file in a language outside that set is selected
-from the diff but has no binding and is skipped silently. The gate is not
-registered by any analyzer, so
+those source paths are added to `paths`). `AnalyzerRegistry` structurally
+implements `BaselineParsing` via `binding_for(language)`, with no private
+parallel bindings container, so a custom `AnalyzerRegistry` passed to
+`main(..., analyzers=...)` participates directly in the deletion gate. When a
+selected deleted, modified, added or untracked test path matching
+`test.deletion.paths` belongs to a language without a registered `TestBinding`,
+the gate emits a fixed unavailable diagnostic (`rule="test.deletion"`,
+`severity="error"`, `scope="file"`, `line=1`, `column=1`), causing the CLI to
+exit with code 1; path filtering and disabling the checker (`enabled: false`)
+still take precedence. The gate is not registered by any analyzer, so
 `AnalysisProfile.required_rules` does not apply to it; this is a deliberate,
 documented exception for run-level checks. Its single diagnostic remains part of
 the policy switch, and `enabled: false` skips the gate.
 
 `cli.py` invokes the gate only for `--base` and `--staged`, creating one
-`AnalysisSession` shared across `AnalyzerRegistry.analyze_sources()` and
-`TestDeletionGate` (via `replace(builtin_deletion_gate(), session=session)`). It
-reads changed paths, asks the gate for current changed test candidates, reads
-their baseline blobs, collects deleted-file baselines, then merges the returned
-findings with analyzer findings under the same sort key. For each current
-changed test snapshot, `TestDeletionGate` obtains its `TreeContext` through the
-shared session rather than reparsing it—so a current snapshot with syntax errors
-is neither reparsed nor reported with duplicate syntax warnings—while baseline
-and deleted snapshots are parsed independently outside the session cache.
+`AnalysisSession` shared across `AnalyzerRegistry.analyze_sources()` and the
+registry-backed `TestDeletionGate(analyzers, session=session)`. It
+reads changed paths, asks `candidates()` for current changed test sources that
+match `test.deletion.paths` and have a registered `TestBinding` so baseline
+blobs are read only for languages with bindings, collects deleted-file
+baselines, then merges the returned findings with analyzer findings under the
+same sort key. Selected changed, added, untracked or deleted test targets
+without a `TestBinding` enter the explicit unavailable diagnostic rather than
+being skipped silently. For each current changed test snapshot with a binding,
+`TestDeletionGate` obtains its `TreeContext` through the shared session rather
+than reparsing it—so a current snapshot with syntax errors is neither reparsed
+nor reported with duplicate syntax warnings—while baseline and deleted snapshots
+are parsed independently outside the session cache.
 `--all` never activates the gate.
 Deleted files are not analyzed inputs, so report `files` counts current selected
 sources only; deletion findings are file-scoped and anchored at line 1, column 1.

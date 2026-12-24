@@ -5,8 +5,9 @@ from dataclasses import dataclass
 from typing import ClassVar, Literal
 
 from pluvy.analysis.context import TreeContext
+from pluvy.analysis.contracts import ContextParser
 from pluvy.analysis.session import AnalysisSession
-from pluvy.diagnostics import Finding, SyntaxFailure
+from pluvy.diagnostics import AnalysisError, Finding, SyntaxFailure
 from pluvy.policy.models import Policy
 from pluvy.policy.paths import matches
 from pluvy.semantics.testing.contracts import BaselineParsing, TestBinding, TestSyntax
@@ -38,7 +39,9 @@ class TestDeletionGate:
         return tuple(
             source
             for source in current
-            if source.path in changed_paths and matches(source.path, paths)
+            if source.path in changed_paths
+            and matches(source.path, paths)
+            and self.bindings.binding_for(source.language) is not None
         )
 
     def evaluate(
@@ -53,12 +56,13 @@ class TestDeletionGate:
         disabled = policy.checkers.disabled_rules()
         if all(rule in disabled for rule in self.rule_ids):
             return ()
-        findings = (
+        combined = (
             *self._deleted_findings(deleted, policy),
-            *self._erosion_findings(baselines, current, policy),
+            *self._erosion_findings(baselines, current, changed, policy),
             *self._snapshot_findings(changed, policy),
         )
-        return tuple(sorted(findings, key=_finding_key))
+        findings = {_finding_key(finding): finding for finding in combined}
+        return tuple(sorted(findings.values(), key=_finding_key))
 
     def _deleted_findings(self, deleted: tuple[Source, ...], policy: Policy) -> tuple[Finding, ...]:
         paths = policy.checkers.test_deletion.paths
@@ -70,6 +74,7 @@ class TestDeletionGate:
             seen.add(source.path)
             binding = self.bindings.binding_for(source.language)
             if binding is None:
+                findings.append(_unavailable_finding(source))
                 continue
             findings.append(
                 _file_finding(source.path, "error", self._deleted_message(binding, source, policy))
@@ -77,28 +82,57 @@ class TestDeletionGate:
         return tuple(findings)
 
     def _deleted_message(self, binding: TestBinding, source: Source, policy: Policy) -> str:
-        try:
-            context = binding.parser.parse(source, policy)
-        except SyntaxFailure:
+        counts = self._baseline_counts(source, binding, policy)
+        if counts is None:
             return _UNAVAILABLE_COUNTS
-        if context.root.has_error:
-            return _UNAVAILABLE_COUNTS
-        declarations, assertions = _counts(binding.syntax, context)
+        declarations, assertions = counts
         return (
             f"Deleted test file whose baseline contained {declarations} test declaration(s) "
             f"and {assertions} assertion(s). Restore the tests or narrow "
             "test.deletion.paths if the deletion is intentional."
         )
 
+    def _baseline_counts(
+        self, source: Source, binding: TestBinding, policy: Policy
+    ) -> tuple[int, int] | None:
+        try:
+            context = self._parse(source, binding.parser, policy)
+        except SyntaxFailure:
+            return None
+        if context.root.has_error:
+            return None
+        try:
+            return _counts(binding.syntax, context)
+        except AnalysisError:
+            raise
+        except Exception as error:
+            raise AnalysisError(f"Test syntax failed for {source.path}: {error}") from error
+
     def _erosion_findings(
         self,
         baselines: tuple[Source, ...],
         current: tuple[Source, ...],
+        changed: tuple[str, ...],
         policy: Policy,
     ) -> tuple[Finding, ...]:
         current_by_path = {source.path: source for source in current}
-        paths = policy.checkers.test_deletion.paths
         seen: set[str] = set()
+        findings: list[Finding] = []
+        for source in self._unavailable_targets(baselines, current, changed, policy):
+            seen.add(source.path)
+            findings.append(_unavailable_finding(source))
+        findings.extend(self._paired_erosion_findings(baselines, current_by_path, seen, policy))
+        return tuple(findings)
+
+    def _paired_erosion_findings(
+        self,
+        baselines: tuple[Source, ...],
+        current_by_path: dict[str, Source],
+        seen: set[str],
+        policy: Policy,
+    ) -> tuple[Finding, ...]:
+        """Compare paired baseline and current snapshots through registered bindings."""
+        paths = policy.checkers.test_deletion.paths
         findings: list[Finding] = []
         for baseline in baselines:
             if baseline.path in seen or not matches(baseline.path, paths):
@@ -110,23 +144,69 @@ class TestDeletionGate:
             binding = self.bindings.binding_for(baseline.language)
             if binding is None:
                 continue
-            try:
-                before = binding.parser.parse(baseline, policy)
-                after = self._after_context(target, binding, policy)
-            except SyntaxFailure:
-                continue
-            signal = self._erosion_signal(binding.syntax, before, after, policy)
+            signal = self._paired_signal(baseline, target, binding, policy)
             if signal is not None:
                 findings.append(
                     _file_finding(baseline.path, "error", self._erosion_message(*signal))
                 )
         return tuple(findings)
 
+    def _paired_signal(
+        self,
+        baseline: Source,
+        target: Source,
+        binding: TestBinding,
+        policy: Policy,
+    ) -> tuple[tuple[str, ...], int] | None:
+        try:
+            before = self._parse(baseline, binding.parser, policy)
+            after = self._after_context(target, binding, policy)
+        except SyntaxFailure:
+            return None
+        try:
+            return self._erosion_signal(binding.syntax, before, after, policy)
+        except AnalysisError:
+            raise
+        except Exception as error:
+            raise AnalysisError(f"Test syntax failed for {baseline.path}: {error}") from error
+
+    def _unavailable_targets(
+        self,
+        baselines: tuple[Source, ...],
+        current: tuple[Source, ...],
+        changed: tuple[str, ...],
+        policy: Policy,
+    ) -> tuple[Source, ...]:
+        """Select current targets revised or paired with a baseline without a binding."""
+        paths = policy.checkers.test_deletion.paths
+        changed_paths = frozenset(changed)
+        baseline_languages = {source.path: source.language for source in baselines}
+        targets: list[Source] = []
+        seen: set[str] = set()
+        for source in current:
+            if source.path in seen or not matches(source.path, paths):
+                continue
+            paired = baseline_languages.get(source.path) == source.language
+            if source.path not in changed_paths and not paired:
+                continue
+            seen.add(source.path)
+            if self.bindings.binding_for(source.language) is None:
+                targets.append(source)
+        return tuple(targets)
+
     def _after_context(self, target: Source, binding: TestBinding, policy: Policy) -> TreeContext:
         """Parse the current snapshot through the shared session when available."""
         if self.session is not None:
             return self.session.context(target, binding.parser)
-        return binding.parser.parse(target, policy)
+        return self._parse(target, binding.parser, policy)
+
+    def _parse(self, source: Source, parser: ContextParser, policy: Policy) -> TreeContext:
+        try:
+            return parser.parse(source, policy)
+        except AnalysisError:
+            raise
+        except Exception as error:
+            raise AnalysisError(f"Parser failed for {source.path}: {error}") from error
 
     def _erosion_signal(
         self, syntax: TestSyntax, before: TreeContext, after: TreeContext, policy: Policy
@@ -209,3 +289,15 @@ def _file_finding(path: str, severity: Literal["error", "warning"], message: str
 
 def _finding_key(finding: Finding) -> tuple[str, int, int, str, str]:
     return finding.path, finding.line, finding.column, finding.rule, finding.message
+
+
+def _unavailable_finding(source: Source) -> Finding:
+    return _file_finding(
+        source.path,
+        "error",
+        (
+            f"Test deletion analysis is unavailable for language '{source.language.value}': "
+            "no TestBinding is registered. Register a TestBinding or narrow "
+            "test.deletion.paths."
+        ),
+    )

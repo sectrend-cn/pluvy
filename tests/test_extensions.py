@@ -13,12 +13,19 @@ from pluvy.analysis.contracts import ContextParser
 from pluvy.analysis.requirements import RuleRequirements
 from pluvy.analysis.session import AnalysisSession
 from pluvy.cli import main
-from pluvy.diagnostics import AnalysisError, Finding, ParseWarning
+from pluvy.diagnostics import AnalysisError, Finding, ParseWarning, Report
+from pluvy.languages.change_scopes import GrammarScopes
+from pluvy.languages.javascript.test_syntax import JavaScriptTestSyntax
 from pluvy.languages.python import PythonLanguage
 from pluvy.languages.python.semantic_syntax import PythonSemanticSyntax
 from pluvy.languages.python.syntax import PythonSuppressions
 from pluvy.parsing.treesitter import TreeParser
-from pluvy.plugins.builtins import builtin_analyzers
+from pluvy.plugins.builtins import (
+    builtin_analyzers,
+    builtin_deletion_gate,
+    builtin_languages,
+    builtin_registry,
+)
 from pluvy.plugins.bundles import BundleRegistry
 from pluvy.plugins.profiles import AnalysisProfile
 from pluvy.plugins.registry import AnalyzerRegistry
@@ -28,6 +35,19 @@ from pluvy.policy.models import (
     FunctionSizeOptions,
     Policy,
 )
+from pluvy.semantics.testing.contracts import (
+    TestAssertion as _TestAssertion,
+)
+from pluvy.semantics.testing.contracts import (
+    TestBinding as _TestBinding,
+)
+from pluvy.semantics.testing.contracts import (
+    TestDeclaration as _TestDeclaration,
+)
+from pluvy.semantics.testing.contracts import (
+    TestSyntax as _TestSyntax,
+)
+from pluvy.semantics.testing.gate import TestDeletionGate as _TestDeletionGate
 from pluvy.snapshots import Selection, sources
 from pluvy.source import Language, LanguageDefinition, Source
 from pluvy.suppressions import SuppressionRule
@@ -35,10 +55,9 @@ from pluvy.suppressions import SuppressionRule
 _COUNTER = Language("counter")
 
 
-def _count_node(context: TreeContext) -> Node | None:
-    """Recognize the count dialect through concrete tree-sitter evidence."""
-    statements = context.root.named_children
-    if context.root.has_error or len(statements) != 1:
+def _count_value(root: Node) -> Node | None:
+    statements = root.named_children
+    if root.has_error or len(statements) != 1:
         return None
     expression = statements[0]
     if expression.type != "expression_statement" or expression.named_child_count != 1:
@@ -51,6 +70,32 @@ def _count_node(context: TreeContext) -> Node | None:
     if name is None or name.text != b"count" or value is None or value.type != "integer":
         return None
     return value
+
+
+def _count_node(context: TreeContext) -> Node | None:
+    """Recognize the count dialect through concrete tree-sitter evidence."""
+    return _count_value(context.root)
+
+
+class CounterTestSyntax(_TestSyntax):
+    """Interpret count = N as one test declaration with N assertion sites."""
+
+    def declarations(self, root: Node) -> tuple[_TestDeclaration, ...]:
+        if _count_value(root) is None:
+            return ()
+        return (_TestDeclaration(root, "count"),)
+
+    def assertions(self, declaration: Node) -> tuple[_TestAssertion, ...]:
+        value = _count_value(declaration)
+        if value is None or value.text is None:
+            return ()
+        return tuple(_TestAssertion(declaration, "assertion") for _ in range(int(value.text, 0)))
+
+    def unrecognized_calls(self, _: Node) -> tuple[Node, ...]:
+        return ()
+
+    def control_statements(self, _: Node) -> tuple[Node, ...]:
+        return ()
 
 
 @dataclass
@@ -107,12 +152,59 @@ class CounterRule:
         )
 
 
-def _counter_analyzer() -> TypedAnalyzer:
+def _counter_analyzer(
+    parser: CounterParser | None = None, scopes: GrammarScopes | None = None
+) -> TypedAnalyzer:
     bundles = BundleRegistry()
     bundles.register(CounterRule())
     definition = LanguageDefinition(_COUNTER, (".count",))
     return TypedAnalyzer(
-        "counter", definition, CounterParser(), bundles, AnalysisProfile(("counter.limit",))
+        "counter",
+        definition,
+        parser if parser is not None else CounterParser(),
+        bundles,
+        AnalysisProfile(("counter.limit",)),
+        scopes=scopes,
+    )
+
+
+def _scoped_counter_analyzer(parser: CounterParser | None = None) -> TypedAnalyzer:
+    return _counter_analyzer(parser, GrammarScopes(PythonSemanticSyntax()))
+
+
+def _bound_counter_registry(parser: CounterParser) -> AnalyzerRegistry:
+    registry = AnalyzerRegistry()
+    registry.register(_scoped_counter_analyzer(parser), _TestBinding(parser, CounterTestSyntax()))
+    return registry
+
+
+def _git(root: Path, *arguments: str) -> None:
+    subprocess.run(("git", "-C", str(root), *arguments), check=True, capture_output=True)
+
+
+def _commit(root: Path, message: str) -> None:
+    _git(root, "add", "-A")
+    _git(root, "commit", "-qm", message)
+
+
+def _repository(root: Path, files: dict[str, str]) -> Path:
+    _git(root, "init", "-q")
+    _git(root, "config", "user.email", "gate@example.invalid")
+    _git(root, "config", "user.name", "Gate Test")
+    (root / ".pluvy").mkdir()
+    (root / ".pluvy/pluvy.json").write_text("{}\n")
+    for path, content in files.items():
+        target = root / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content)
+    _commit(root, "fixture")
+    return root
+
+
+def _unavailable_message() -> str:
+    return (
+        "Test deletion analysis is unavailable for language 'counter': no TestBinding is "
+        "registered. Register a TestBinding or narrow test.deletion.paths."
     )
 
 
@@ -121,6 +213,7 @@ def test_new_language_runs_through_cli_and_discovery(
 ) -> None:
     registry = AnalyzerRegistry()
     registry.register(_counter_analyzer())
+    assert registry.binding_for(_COUNTER) is None
     (tmp_path / ".pluvy").mkdir(exist_ok=True)
     (tmp_path / ".pluvy/pluvy.json").write_text('{"version": 2}')
     path = tmp_path / "example.count"
@@ -523,3 +616,165 @@ def test_changed_source_requires_custom_scope_capability() -> None:
     source = Source("example.count", b"count = 9", _COUNTER, changed_lines=frozenset({1}))
     with pytest.raises(AnalysisError, match="Affected-scope capability unavailable"):
         _counter_analyzer().analyze(source, Policy())
+
+
+def test_registration_failure_does_not_publish_test_binding() -> None:
+    parser = CounterParser()
+    registry = AnalyzerRegistry()
+    registry.register(_counter_analyzer(parser))
+    with pytest.raises(AnalysisError, match="Duplicate or empty analyzer identity"):
+        registry.register(
+            _counter_analyzer(CounterParser()), _TestBinding(parser, CounterTestSyntax())
+        )
+    assert registry.binding_for(_COUNTER) is None
+
+
+@pytest.mark.parametrize("change", ["deleted", "modified", "added", "untracked"])
+def test_custom_language_without_binding_reports_unavailable_deletion(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], change: str
+) -> None:
+    baseline = {} if change == "added" else {"tests/example.count": "count = 1"}
+    root = _repository(tmp_path, baseline)
+    if change == "added":
+        (root / "tests").mkdir()
+    path = root / "tests/example.count"
+    if change == "deleted":
+        path.unlink()
+    elif change == "untracked":
+        _git(root, "rm", "--cached", "-q", "tests/example.count")
+    else:
+        path.write_text("count = 2")
+    registry = AnalyzerRegistry()
+    registry.register(_scoped_counter_analyzer())
+    assert main(["--root", str(root), "--base", "HEAD", "--format", "json"], registry) == 1
+    report = Report.model_validate_json(capsys.readouterr().out)
+    assert len(report.findings) == 1
+    finding = report.findings[0]
+    assert (finding.path, finding.line, finding.column) == ("tests/example.count", 1, 1)
+    assert (finding.rule, finding.severity, finding.scope) == ("test.deletion", "error", "file")
+    assert finding.message == _unavailable_message()
+
+
+@pytest.mark.parametrize("change", ["deleted", "modified"])
+def test_custom_language_unavailable_diagnostic_respects_paths(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], change: str
+) -> None:
+    root = _repository(tmp_path, {"example.count": "count = 1"})
+    path = root / "example.count"
+    if change == "deleted":
+        path.unlink()
+    else:
+        path.write_text("count = 2")
+    registry = AnalyzerRegistry()
+    registry.register(_scoped_counter_analyzer())
+    assert main(["--root", str(root), "--base", "HEAD", "--format", "json"], registry) == 0
+    assert Report.model_validate_json(capsys.readouterr().out).findings == ()
+
+
+def test_custom_language_unavailable_diagnostic_respects_disabled_checker(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = _repository(tmp_path, {"tests/example.count": "count = 1"})
+    (root / ".pluvy/pluvy.json").write_text('{"checkers":{"test.deletion":{"enabled":false}}}\n')
+    (root / "tests/example.count").unlink()
+    registry = AnalyzerRegistry()
+    registry.register(_scoped_counter_analyzer())
+    assert main(["--root", str(root), "--base", "HEAD"], registry) == 0
+    output = capsys.readouterr().out
+    assert "Disabled checkers: test.deletion" in output
+    assert "test.deletion:" not in output
+
+
+def test_gate_deduplicates_unavailable_findings_and_sorts_paths() -> None:
+    gate = _TestDeletionGate(AnalyzerRegistry())
+    first = Source("tests/a.count", b"count = 1", _COUNTER)
+    second = Source("tests/b.count", b"count = 1", _COUNTER)
+    deleted = gate.evaluate((second, first, second), (), (), (), Policy())
+    assert [finding.path for finding in deleted] == ["tests/a.count", "tests/b.count"]
+    changed = ("tests/b.count", "tests/b.count", "tests/a.count")
+    eroded = gate.evaluate((), (), (second, first, second), changed, Policy())
+    assert [finding.path for finding in eroded] == ["tests/a.count", "tests/b.count"]
+    assert all(finding.message == _unavailable_message() for finding in (*deleted, *eroded))
+
+
+def test_direct_evaluate_reports_missing_binding_for_paired_snapshot() -> None:
+    gate = _TestDeletionGate(AnalyzerRegistry())
+    baseline = Source("tests/example.count", b"count = 5", _COUNTER)
+    current = Source("tests/example.count", b"count = 1", _COUNTER)
+    findings = gate.evaluate((), (baseline,), (current,), (), Policy())
+    assert len(findings) == 1
+    assert findings[0].path == "tests/example.count"
+    assert findings[0].message == _unavailable_message()
+    root_baseline = Source("example.count", b"count = 5", _COUNTER)
+    root_current = Source("example.count", b"count = 1", _COUNTER)
+    assert gate.evaluate((), (root_baseline,), (root_current,), (), Policy()) == ()
+
+
+def test_registered_test_binding_reports_deleted_counter_counts(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = _repository(tmp_path, {"tests/example.count": "count = 4"})
+    (root / "tests/example.count").unlink()
+    registry = _bound_counter_registry(CounterParser())
+    assert main(["--root", str(root), "--base", "HEAD", "--format", "json"], registry) == 1
+    report = Report.model_validate_json(capsys.readouterr().out)
+    assert len(report.findings) == 1
+    finding = report.findings[0]
+    assert finding.rule == "test.deletion"
+    assert "1 test declaration(s)" in finding.message
+    assert "4 assertion(s)" in finding.message
+
+
+def test_test_binding_parser_failure_reaches_cli_as_error(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = _repository(tmp_path, {"tests/example.count": "count = 1"})
+    (root / "tests/example.count").unlink()
+    parser = BrokenCounterParser()
+    original = _counter_analyzer()
+    analyzer = TypedAnalyzer(
+        "counter", original.definition, parser, original.bundles, original.profile
+    )
+    registry = AnalyzerRegistry()
+    registry.register(analyzer, _TestBinding(parser, CounterTestSyntax()))
+    assert main(["--root", str(root), "--base", "HEAD"], registry) == 2
+    assert "parser unavailable" in capsys.readouterr().err
+
+
+def test_registered_test_binding_reports_erosion_and_reuses_cli_session(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = _repository(tmp_path, {"tests/example.count": "count = 5"})
+    (root / "tests/example.count").write_text("count = 1")
+    parser = CounterParser()
+    registry = _bound_counter_registry(parser)
+    assert main(["--root", str(root), "--base", "HEAD", "--format", "json"], registry) == 1
+    report = Report.model_validate_json(capsys.readouterr().out)
+    assert len(report.findings) == 1
+    finding = report.findings[0]
+    assert finding.rule == "test.deletion"
+    assert "Assertion count fell by 4" in finding.message
+    assert parser.calls == 2
+
+
+def test_builtin_deletion_gate_uses_registered_language_bindings() -> None:
+    gate = builtin_deletion_gate()
+    registered = builtin_registry()
+    assert isinstance(gate.bindings, AnalyzerRegistry)
+    plugins = {plugin.definition.language: plugin for plugin in builtin_languages()}
+    assert len(plugins) == 7
+    for language, plugin in plugins.items():
+        binding = gate.bindings.binding_for(language)
+        from_registry = registered.binding_for(language)
+        assert binding is not None
+        assert from_registry is not None
+        assert binding.parser is plugin.parser is from_registry.parser
+        assert type(binding.syntax) is type(from_registry.syntax)
+    javascript = gate.bindings.binding_for(Language.JAVASCRIPT)
+    typescript = gate.bindings.binding_for(Language.TYPESCRIPT)
+    tsx = gate.bindings.binding_for(Language.TSX)
+    assert javascript is not None
+    assert typescript is not None
+    assert tsx is not None
+    assert javascript.syntax is typescript.syntax is tsx.syntax
+    assert isinstance(javascript.syntax, JavaScriptTestSyntax)
