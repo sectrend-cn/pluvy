@@ -10,6 +10,17 @@ from pluvy.semantics.aliases import QualifiedNames
 _AUXILIARY_NODES = frozenset({"comment", "line_continuation"})
 
 
+def _unwrapped(node: Node) -> Node:
+    """Strip only transparent parentheses that wrap a single expression."""
+    current = node
+    while current.type == "parenthesized_expression":
+        children = tuple(child for child in current.named_children if not child.is_extra)
+        if len(children) != 1:
+            break
+        current = children[0]
+    return current
+
+
 @dataclass(frozen=True)
 class PythonOutputs:
     """Identify concrete Python output APIs without owning carrier traversal."""
@@ -77,9 +88,12 @@ class PythonOutputs:
 
     def _binding_expression(self, clause: Node, receiver: Node) -> Node | None:
         for item in clause.named_children:
-            pattern = field(item, "value")
-            alias = field(pattern, "alias") if pattern is not None else None
-            if pattern is None or alias is None:
+            value = field(item, "value")
+            if value is None:
+                continue
+            pattern = _unwrapped(value)
+            alias = field(pattern, "alias")
+            if alias is None:
                 continue
             if self.names.index.text(alias) == self.names.index.text(receiver):
                 return pattern.named_children[0]

@@ -203,3 +203,22 @@ def test_rust_line_span_counts_only_token_lines() -> None:
 
 def test_tsx_line_span_counts_only_token_lines() -> None:
     assert _line_count(Language.TSX, "app.tsx", _TYPESCRIPT_LINES, (2, 1)) == 6
+
+
+@pytest.mark.parametrize(
+    ("signature", "expected"),
+    [
+        ("def total(self: Self, a: int, b: int, c: int, d: int, e: int) -> int: ...", 0),
+        ("def build(cls: type[Self], a: int, b: int, c: int, d: int, e: int) -> int: ...", 0),
+        ("def total(self, a, b, c, d, e): ...", 0),
+        ("def run(self: Self = None, a=1, b=2, c=3, d=4, e=5): ...", 0),
+        ("def run(self: Self, a, b, c, d, e, f): ...", 1),
+        ("def run(a, b, c, d, e, **options: Any): ...", 1),
+    ],
+)
+def test_python_annotated_receivers_do_not_consume_parameter_budget(
+    signature: str, expected: int
+) -> None:
+    findings = check(Source("app.py", signature.encode(), Language.PYTHON), Policy())
+    parameter_findings = [item for item in findings if item.rule == "size.parameters"]
+    assert len(parameter_findings) == expected

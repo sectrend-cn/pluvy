@@ -39,6 +39,18 @@ def _docstring(node: Node) -> bool:
     )
 
 
+def _parameter_name(node: Node, source: Source) -> str:
+    """Read the declared name of a Python parameter node."""
+    if node.type == "typed_parameter":
+        declared = next(
+            (child for child in node.named_children if child.type == "identifier"), node
+        )
+        return spelling(declared, source)
+    if node.type == "typed_default_parameter":
+        return spelling(field(node, "name") or node, source)
+    return spelling(node, source)
+
+
 class PythonMetrics(GrammarMetrics):
     """Exclude docstrings and implicit Python receivers."""
 
@@ -46,7 +58,7 @@ class PythonMetrics(GrammarMetrics):
         return _docstring(node)
 
     def parameter_count(self, node: Node, source: Source) -> int:
-        return int(spelling(node, source) not in {"self", "cls"})
+        return int(_parameter_name(node, source) not in {"self", "cls"})
 
 
 class PythonImports:
