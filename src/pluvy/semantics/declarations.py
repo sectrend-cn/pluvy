@@ -128,4 +128,7 @@ class ScopeDeclarations:
                 parameter, node, self.index.context
             ):
                 self.index.scopes[scope].parameter_properties[symbol.name] = symbol
+        for result in self.syntax.named_results(node):
+            symbol = self.index.bind(result, "variable", own)
+            symbol.annotation = self.syntax.parameter_annotation(result, node)
         return own

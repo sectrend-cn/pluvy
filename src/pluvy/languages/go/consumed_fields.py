@@ -63,6 +63,12 @@ class GoConsumedFields:
         receiver, member = self.index.syntax.member_parts(callee)
         if receiver is None or member is None or self.index.text(member) != "Encode":
             return None
+        receiver = self.index.syntax.single_value(receiver)
+        mode = self.origins.encoder_parameter(receiver)
+        if mode is None:
+            mode = self.origins.encoder_alias(receiver)
+        if mode is not None:
+            return mode
         value = self.names.value(receiver)
         constructor = self.index.syntax.call(value) if value is not None else None
         name = self.names.qualified(constructor) if constructor is not None else ""

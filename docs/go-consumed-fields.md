@@ -10,13 +10,16 @@ consumers and visibility/tag/custom-marshaler rules; `GoProjectValues`
 (`languages/go/project_values.py`), cached per `AnalysisSession` on
 `GoSemanticSyntax.for_session()` by exact full-project root identity
 (`GoProjectValues.root_identity(index)`), owns the shared project-level
-ownership table (`snapshot_indexes`), per-file import tables reusing
-`SemanticIndex.import_entries()`, package-directory symbol tables with unique
-directory-suffix candidate lookup (`package_member`), and a lazily built
-call-site table bucketed by target function node id (`call_sites`); and
-`GoValueOrigins` (`languages/go/value_origins.py`) retains only recursive
-value-origin and structural-equality scope traversal (aliases, return results
-and generic parameter argument lookup through `GoProjectValues.call_sites`).
+ownership table (`snapshot_indexes`), per-file import tables indexed by
+`(root_id, entry.node.id)` from `SemanticIndex.import_entries()` with
+`import_entry()` performing an O(1) dictionary probe after lexical binding
+lookup, package-directory symbol tables with unique directory-suffix candidate
+lookup (`package_member`), and a lazily built call-site table bucketed by target
+function node id (`call_sites`); and `GoValueOrigins`
+(`languages/go/value_origins.py`) owns recursive value-origin and
+structural-equality scope traversal (aliases, return results and generic
+parameter argument lookup through `GoProjectValues.call_sites`) as well as
+standard encoder parameter and single-hop short-declaration alias proof.
 
 Recognized consumers are imported JSON/XML `Marshal`, `MarshalIndent` and
 encoder `Encode`, `reflect.DeepEqual`, Kubernetes
@@ -26,9 +29,45 @@ exact `-` tags. Custom marshal methods prevent blanket storage-field consumption
 Equality does not traverse pointer targets; `DeepEqual` does. Anonymous struct
 embedding permits traversal to exported nested fields.
 
+For `.Encode` calls, `GoConsumedFields` unwraps parentheses on the receiver and
+attempts proof in order: (1) `GoValueOrigins.encoder_parameter()` for a direct
+standard encoder parameter, (2) `GoValueOrigins.encoder_alias()` for a
+single-hop `:=` alias of an unwritten standard encoder parameter, and (3) the
+existing `encoding/json.NewEncoder` / `encoding/xml.NewEncoder` constructor
+origin fallback. JSON and XML encoders are handled symmetrically.
+
+`encoder_parameter()` requires a parenthesized or bare `identifier` resolving to
+an annotated `parameter` symbol with no declaring writes (`declares_unresolved`).
+Its type annotation is unwrapped through `parenthesized_type` wrappers (ignoring
+comments) and must be exactly one `pointer_type` layer wrapping a
+`qualified_type` whose final segment is `Encoder` and whose package identifier
+resolves via `GoProjectValues.import_entry()` to `encoding/json` or
+`encoding/xml`. Because `GoSemanticSyntax.scope_exterior()` resolves function
+`receiver`, `parameters` and `result` type annotations in the enclosing lexical
+scope, signature package names are not shadowed by same-named parameters or
+named results.
+
+In Go type switches, the guard (`alias`) binds a distinct local variable in a
+sequential scope, any `short_var_declaration` initializer RHS resolves outside
+the guard scope via `scope_exterior`, and the asserted `value` expression
+resolves before the guard binds via `hoisted`. `encoder_alias()` accepts a bare
+`identifier` resolving to a `"variable"` symbol declared by a single-target,
+single-value `:=` `short_var_declaration` where the alias is the sole LHS
+target, has exactly one write (the declaration target itself), and its unwrapped
+RHS is a bare `identifier` passing `encoder_parameter()` at the RHS position
+while the source parameter has zero writes, with the call site still resolving
+to that same alias. It conservatively rejects `var` declarations, plain `=`
+assignments, multi-target declarations, alias chains, reassigned aliases or
+reassigned source parameters, `range`/`receive`/type-switch guard bindings used
+directly as aliases, and shadowed bindings.
+
 Behavioral coverage is verified in
-[tests/test_go_consumed_fields.py](../tests/test_go_consumed_fields.py) and
-[tests/test_go_consumption_regressions.py](../tests/test_go_consumption_regressions.py).
+[tests/test_go_consumed_fields.py](../tests/test_go_consumed_fields.py),
+[tests/test_go_consumption_regressions.py](../tests/test_go_consumption_regressions.py),
+[tests/test_go_encoder_parameters.py](../tests/test_go_encoder_parameters.py),
+[tests/test_go_encoder_aliases.py](../tests/test_go_encoder_aliases.py),
+[tests/test_go_semantic_bindings.py](../tests/test_go_semantic_bindings.py) and
+[tests/test_go_assignment_declarations.py](../tests/test_go_assignment_declarations.py).
 The implementation is a parse-based evidence analysis, not the Go compiler or a
 full implementation of `encoding/json` field selection.
 `GoSerializationFields` selects fields by wire name and embedding depth, rejects

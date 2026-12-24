@@ -145,24 +145,15 @@ def builtin_languages() -> tuple[LanguagePlugin, ...]:
     )
 
 
-@dataclass(frozen=True)
-class _DeletionBindings:
-    """Resolve the test capability that owns each registered language."""
-
-    bindings: dict[Language, TestBinding]
-
-    def binding_for(self, language: Language) -> TestBinding | None:
-        return self.bindings.get(language)
-
-
-def builtin_deletion_gate() -> TestDeletionGate:
-    """Compose baseline test parsing for every registered grammar."""
+def _builtin_test_bindings() -> dict[Language, TestBinding]:
+    """Bind each builtin grammar to the test syntax that owns its dialect."""
+    javascript = JavaScriptTestSyntax()
     syntaxes: dict[Language, TestSyntax] = {
         Language.PYTHON: PythonTestSyntax(),
         Language.GO: GoTestSyntax(),
-        Language.JAVASCRIPT: JavaScriptTestSyntax(),
-        Language.TYPESCRIPT: JavaScriptTestSyntax(),
-        Language.TSX: JavaScriptTestSyntax(),
+        Language.JAVASCRIPT: javascript,
+        Language.TYPESCRIPT: javascript,
+        Language.TSX: javascript,
         Language.JAVA: JavaTestSyntax(),
         Language.RUST: RustTestSyntax(),
     }
@@ -173,7 +164,12 @@ def builtin_deletion_gate() -> TestDeletionGate:
         if syntax is None:
             raise AnalysisError(f"No test syntax registered for {language}")
         bindings[language] = TestBinding(plugin.parser, syntax)
-    return TestDeletionGate(_DeletionBindings(bindings))
+    return bindings
+
+
+def builtin_deletion_gate() -> TestDeletionGate:
+    """Compose the deletion gate over the builtin analyzer registry."""
+    return TestDeletionGate(builtin_registry())
 
 
 def _compose(
@@ -376,6 +372,7 @@ def tree_parser(language: Language) -> TreeParser:
 def builtin_registry() -> AnalyzerRegistry:
     """Compose isolated analyzer registrations and their typed session capabilities."""
     registry = AnalyzerRegistry()
+    bindings = _builtin_test_bindings()
     for analyzer in builtin_analyzers():
-        registry.register(analyzer)
+        registry.register(analyzer, bindings[analyzer.definition.language])
     return registry
