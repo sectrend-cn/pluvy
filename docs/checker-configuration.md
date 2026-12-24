@@ -330,6 +330,13 @@ one warning per path. Snapshot warnings are path signals over the changed set;
 global `include`/`exclude` do not filter them, so tighten `snapshot_paths` or
 disable the checker instead. Exact 100% renames are excluded from both the
 deletion and changed-path sets, so a partial rename still appears as a deletion.
+For surviving test files, exact-name arrivals in changed or new files selected by
+`test.deletion.paths` excuse removals only up to their net-new multiset count,
+using direct name evidence alone; the moved declarations' baseline assertions are
+excluded from erosion, while matches in unchanged files or outside those paths and
+renames without an old-name arrival do not count. For nested declarations, each
+moved assertion site is excluded from every baseline declaration that collected
+it.
 
 Next-line suppression is unavailable. A deleted file has no current snapshot, and
 an erosion finding has no corresponding current defect node, so
