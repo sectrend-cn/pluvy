@@ -6,6 +6,7 @@ from pluvy.architecture.options import IMPORTS, OBJECT_MODEL, OWNERSHIP, STRUCTU
 from pluvy.diagnostics import Finding
 from pluvy.policy.models import Policy
 from pluvy.policy.paths import matches
+from pluvy.semantics.options import BOUNDARY
 
 _INCLUDE_RULE = "policy.include"
 
@@ -36,6 +37,26 @@ def pattern_warnings(
         *_structure_warnings(policy, scope),
         *_object_model_warnings(policy, scope),
         *_owner_warnings(policy, scope),
+    ]
+    return tuple(finding for finding in findings if finding.rule not in disabled)
+
+
+def configured_module_warnings(
+    policy: Policy,
+    policy_path: str,
+    matched_modules: frozenset[str],
+) -> tuple[Finding, ...]:
+    """Report configured third-party modules that no selected source import matches."""
+    scope = _ValidationScope(policy_path, ())
+    disabled = policy.checkers.disabled_rules()
+    findings = [
+        _warning(
+            scope,
+            BOUNDARY.name,
+            f"third-party module {module!r} matches no selected source imports",
+        )
+        for module in policy.third_party_modules
+        if module not in matched_modules
     ]
     return tuple(finding for finding in findings if finding.rule not in disabled)
 

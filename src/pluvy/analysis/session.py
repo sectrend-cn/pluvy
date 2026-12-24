@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 
+from pluvy.analysis.configured_module_usage import ConfiguredModuleUsage
 from pluvy.analysis.context import TreeContext
 from pluvy.analysis.contracts import ContextParser
 from pluvy.diagnostics import AnalysisError, SyntaxFailure
@@ -26,10 +27,16 @@ class AnalysisSession:
 
     def __init__(self, policy: Policy) -> None:
         self.policy = policy
+        self._configured_module_usage = ConfiguredModuleUsage(policy)
         self._contexts: dict[tuple[Source, int], TreeContext] = {}
         self._project: ProjectUsage | None = None
         self._rejected: dict[tuple[Source, int], SyntaxFailure] = {}
         self._syntaxes: dict[int, tuple[SemanticSyntax, SemanticSyntax]] = {}
+
+    @property
+    def configured_module_usage(self) -> ConfiguredModuleUsage:
+        """Expose configured module liveness evidence collected for this session."""
+        return self._configured_module_usage
 
     def context(self, source: Source, parser: ContextParser) -> TreeContext:
         """Include parser identity and exact bytes so grammar or content cannot alias."""
@@ -74,6 +81,7 @@ class AnalysisSession:
         prepare_usage: bool,
     ) -> None:
         indexes = self._indexes(sources, bindings)
+        self._configured_module_usage.collect(indexes)
         if not indexes:
             return
         self._project = ProjectUsage(self._complete_indexes(indexes))

@@ -30,9 +30,11 @@ with exit code 1, except warnings that leave exit code 0: `unused.return`; the
 snapshot-only case of `test.vacuous`; changed snapshot paths reported by
 `test.deletion`; and full-audit (`--all`) liveness warnings for `policy.include`
 and unmatched path patterns in `architecture.owner`, `architecture.import`,
-`architecture.structure` and `architecture.object_model`. `policy.include` is a
-run-level warning with no checker switch; architecture violations remain errors,
-and only dead path patterns warn.
+`architecture.structure` and `architecture.object_model`, plus one
+`type.boundary` warning per unmatched `third_party_modules` declaration (see
+[`type.boundary`](checkers/type.boundary.md)). `policy.include` is a run-level
+warning with no checker switch; architecture violations remain errors, and only
+dead path patterns or declarations that match nothing warn.
 
 Disabling a checker removes its diagnostics from every selected file. Text
 reports list disabled checker names and JSON reports include a

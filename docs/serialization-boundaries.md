@@ -24,7 +24,11 @@ application modules to bypass
 typing. This setting grants a directional boundary exception, not a file or
 checker exemption. Internal dictionaries and other broad carriers remain checked.
 Disabling `type.boundary` disables its diagnostics but does not alter third-party
-classification used by the other type and field checks.
+classification used by the other type and field checks. During `--all`, each
+declaration that matches no selected source import emits one non-blocking
+`type.boundary` warning anchored at the policy file; the empty list and changed
+modes stay silent, and the warning follows the `type.boundary` enable flag (see
+[`type.boundary`](../.agents/skills/pluvy/references/checkers/type.boundary.md)).
 
 A dictionary, or a directly forwarded dictionary parameter, can erase value
 types when every read supplies an argument to a configured library. Python
@@ -100,7 +104,9 @@ are snapshot matchers, and `test.deletion` reports a changed snapshot path as a
 (`--all`) also emit liveness `warning`s anchored at the policy file for patterns
 that select no source file (`policy.include` and the `architecture.owner`,
 `architecture.import`, `architecture.structure` and `architecture.object_model`
-path checks). A known
+path checks), and for each `third_party_modules` declaration that matches no
+selected source import (one `type.boundary` warning per declaration; see
+[`type.boundary`](../.agents/skills/pluvy/references/checkers/type.boundary.md)). A known
 non-void local or resolved imported function result discarded as a standalone
 call, Python/Go `_` assignment, Rust `let _ = call;`, or JS `void` expression
 produces a warning.

@@ -8,6 +8,8 @@ import pytest
 from pluvy.cli import main
 from pluvy.diagnostics import Report
 
+_VENDOR_SOURCE = "import vendor\n\n\ndef load() -> str:\n    return vendor.fetch()\n"
+
 
 def _write_policy(root: Path, policy: str) -> None:
     (root / ".pluvy").mkdir(exist_ok=True)
@@ -229,3 +231,135 @@ def test_disabled_architecture_checkers_do_not_warn_but_include_does(
     assert [finding.rule for finding in report.findings] == ["policy.include"]
     assert all(finding.severity == "warning" for finding in report.findings)
     assert "gone/*" in report.findings[0].message
+
+
+def test_third_party_module_liveness_ab_pair(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _write_policy(
+        tmp_path,
+        '{"include":["app.py"],"third_party_modules":["vendro"]}',
+    )
+    (tmp_path / "app.py").write_text(_VENDOR_SOURCE)
+
+    assert main(["--root", str(tmp_path), "--all", "--format", "json"]) == 0
+    report = Report.model_validate_json(capsys.readouterr().out)
+    assert report.files == 1
+    assert report.disabled_checkers == ()
+    assert len(report.findings) == 1
+    warning = report.findings[0]
+    assert (warning.path, warning.line, warning.column) == (".pluvy/pluvy.json", 1, 1)
+    assert (warning.rule, warning.severity, warning.scope) == ("type.boundary", "warning", "file")
+    assert warning.message == "third-party module 'vendro' matches no selected source imports"
+
+    _write_policy(
+        tmp_path,
+        '{"include":["app.py"],"third_party_modules":["vendor"]}',
+    )
+    assert main(["--root", str(tmp_path), "--all", "--format", "json"]) == 1
+    report = Report.model_validate_json(capsys.readouterr().out)
+    assert [
+        (finding.path, finding.line, finding.column, finding.rule) for finding in report.findings
+    ] == [("app.py", 5, 12, "type.boundary")]
+    assert all(finding.severity == "error" for finding in report.findings)
+
+
+def test_empty_third_party_modules_stay_silent(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _write_policy(tmp_path, '{"include":["app.py"],"third_party_modules":[]}')
+    (tmp_path / "app.py").write_text(_VENDOR_SOURCE)
+
+    assert main(["--root", str(tmp_path), "--all", "--format", "json"]) == 0
+    report = Report.model_validate_json(capsys.readouterr().out)
+    assert report.findings == ()
+
+
+def test_each_unmatched_third_party_module_warns(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _write_policy(
+        tmp_path,
+        '{"include":["app.py"],"third_party_modules":["alpha.lib","beta.lib"]}',
+    )
+    (tmp_path / "app.py").write_text("def run() -> int:\n    return 1\n")
+
+    assert main(["--root", str(tmp_path), "--all", "--format", "json"]) == 0
+    report = Report.model_validate_json(capsys.readouterr().out)
+    assert [finding.rule for finding in report.findings] == ["type.boundary", "type.boundary"]
+    assert [finding.message for finding in report.findings] == [
+        "third-party module 'alpha.lib' matches no selected source imports",
+        "third-party module 'beta.lib' matches no selected source imports",
+    ]
+    assert all(finding.severity == "warning" for finding in report.findings)
+    assert all(finding.path == ".pluvy/pluvy.json" for finding in report.findings)
+
+
+def test_disabled_type_boundary_suppresses_module_liveness_warning(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _write_policy(
+        tmp_path,
+        '{"include":["app.py"],"third_party_modules":["vendro"],'
+        '"checkers":{"type.boundary":{"enabled":false}}}',
+    )
+    (tmp_path / "app.py").write_text(_VENDOR_SOURCE)
+
+    assert main(["--root", str(tmp_path), "--all", "--format", "json"]) == 0
+    report = Report.model_validate_json(capsys.readouterr().out)
+    assert report.findings == ()
+    assert report.disabled_checkers == ("type.boundary",)
+
+
+@pytest.mark.parametrize(
+    "mode_args",
+    [
+        ("--base", "HEAD"),
+        ("--staged",),
+    ],
+)
+def test_third_party_module_liveness_is_silent_in_change_modes(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    mode_args: tuple[str, ...],
+) -> None:
+    _write_policy(
+        tmp_path,
+        '{"include":["app.py"],"third_party_modules":["vendro"]}',
+    )
+    app = tmp_path / "app.py"
+    app.write_text(_VENDOR_SOURCE)
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", ".")
+    _git(
+        tmp_path,
+        "-c",
+        "user.name=Pluvy Test",
+        "-c",
+        "user.email=test@example.com",
+        "commit",
+        "-q",
+        "-m",
+        "initial",
+    )
+    app.write_text('import vendor\n\n\ndef load() -> str:\n    return "ok"\n')
+    _git(tmp_path, "add", "app.py")
+
+    assert main(["--root", str(tmp_path), *mode_args, "--format", "json"]) == 0
+    report = Report.model_validate_json(capsys.readouterr().out)
+    assert report.files == 1
+    assert report.findings == ()
+
+
+def test_recovered_source_import_counts_as_configured_module_usage(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    _write_policy(tmp_path, '{"include":["app.py"],"third_party_modules":["vendor"]}')
+    (tmp_path / "app.py").write_text(_VENDOR_SOURCE + "\n)\n")
+
+    assert main(["--root", str(tmp_path), "--all", "--format", "json"]) == 0
+    report = Report.model_validate_json(capsys.readouterr().out)
+    assert report.findings == ()
+    assert "syntax warning" in caplog.text
