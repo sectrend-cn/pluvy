@@ -12,6 +12,7 @@ from pluvy.analysis.requirements import RuleRequirements
 from pluvy.diagnostics import Finding
 from pluvy.languages.python.import_aliases import ImportAliases
 from pluvy.languages.python.type_syntax import (
+    _LOCAL,
     _expression,
     _expression_name,
     _name,
@@ -198,6 +199,8 @@ def _annotation_issues(
     if expression.type in {"generic_type", "subscript"}:
         return _generic_issues(expression, aliases)
     qualified = _name(expression, aliases)
+    if qualified == _LOCAL:
+        return ()
     name = qualified.rsplit(".", 1)[-1]
     if name in _BROAD:
         return ((expression, f"Preserve a concrete contract instead of {name}"),)

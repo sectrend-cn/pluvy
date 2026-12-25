@@ -24,6 +24,7 @@ _ASSERTION_CALL_PREFIXES = ("assert", "_assert")
 _ASSERTION_CALL_ROOTS = frozenset({"assert", "_assert"})
 _SELECTOR_ASSERTION_ROOTS = frozenset({"assert", "require"})
 _EXPECT_CALL = "expect"
+_FUNCTION_VALUE_TYPES = frozenset({"arrow_function", "function_expression", "generator_function"})
 
 
 class GrammarDesignSyntax:
@@ -239,7 +240,17 @@ class GrammarDesignSyntax:
             return tuple(
                 child
                 for child in node.named_children
-                if (value := field(child, "value")) is not None
-                and value.type in {"arrow_function", "function_expression"}
+                if (name := field(child, "name")) is not None
+                and name.type == "identifier"
+                and (value := field(child, "value")) is not None
+                and self._unwrapped_function_value(value).type in _FUNCTION_VALUE_TYPES
             )
         return ()
+
+    def _unwrapped_function_value(self, node: Node) -> Node:
+        while node.type in {"parenthesized_expression", "satisfies_expression"}:
+            children = tuple(child for child in node.named_children if not child.is_extra)
+            if not children or (node.type == "parenthesized_expression" and len(children) != 1):
+                break
+            node = children[0]
+        return node

@@ -81,6 +81,121 @@ def _line_count(language: Language, path: str, content: str, position: tuple[int
     return int(match.group(1))
 
 
+def _python_complexity(code: str) -> int:
+    """Read one Python function's measured complexity from its size.complexity diagnostic."""
+    policy = Policy(checkers=Checkers(function_size=FunctionSizeOptions(complexity=1)))
+    findings = [
+        finding
+        for finding in check(Source("app.py", code.encode(), Language.PYTHON), policy)
+        if finding.rule == "size.complexity"
+    ]
+    assert len(findings) <= 1
+    if not findings:
+        return 1
+    match = re.search(r"is (\d+);", findings[0].message)
+    assert match is not None
+    return int(match.group(1))
+
+
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [
+        (
+            "def choose(code: int) -> int:\n"
+            "    match code:\n"
+            "        case 1:\n"
+            "            return 1\n"
+            "        case 2:\n"
+            "            return 2\n"
+            "        case _:\n"
+            "            return 0\n",
+            3,
+        ),
+        (
+            "def choose(code: int) -> int:\n"
+            "    match code:\n"
+            "        case 1:\n"
+            "            return 1\n"
+            "        case 2:\n"
+            "            return 2\n",
+            3,
+        ),
+        (
+            "def choose(code: int) -> int:\n"
+            "    match code:\n"
+            "        case _:\n"
+            "            return 0\n",
+            1,
+        ),
+        (
+            "def choose(code: int) -> int:\n"
+            "    match code:\n"
+            "        case _ as value:\n"
+            "            return value\n",
+            1,
+        ),
+        (
+            "def choose(code: int) -> int:\n"
+            "    match code:\n"
+            "        case _ if code:\n"
+            "            return 1\n",
+            3,
+        ),
+        (
+            "def choose(code: int) -> int:\n"
+            "    match code:\n"
+            "        case [_, _]:\n"
+            "            return 1\n",
+            2,
+        ),
+        (
+            "def choose(code: int) -> int:\n"
+            "    match code:\n"
+            "        case (_, 1):\n"
+            "            return 1\n",
+            2,
+        ),
+        (
+            "def choose(code: int) -> int:\n"
+            "    match code:\n"
+            "        case _, 1:\n"
+            "            return 1\n",
+            2,
+        ),
+        (
+            "def choose(code: int) -> int:\n"
+            "    match code:\n"
+            "        case _, _:\n"
+            "            return 1\n",
+            2,
+        ),
+        (
+            "def choose(code: int) -> int:\n"
+            "    match code:\n"
+            "        case _,:\n"
+            "            return 1\n",
+            2,
+        ),
+        (
+            "def choose(code: int) -> int:\n"
+            "    match code:\n"
+            "        case _ as v, 1:\n"
+            "            return v\n",
+            2,
+        ),
+        (
+            "def choose(code: int) -> int:\n"
+            "    match code:\n"
+            "        case 1 | 2:\n"
+            "            return 1\n",
+            2,
+        ),
+    ],
+)
+def test_python_default_wildcard_case_does_not_add_complexity(code: str, expected: int) -> None:
+    assert _python_complexity(code) == expected
+
+
 _PYTHON_LINES = (
     "# leading comment\n"
     "def outer() -> int:\n"

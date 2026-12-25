@@ -6,6 +6,8 @@ from tree_sitter import Node
 
 from pluvy.parsing.treesitter import field
 
+_LOCAL = "<local>"
+
 
 def _text(node: Node) -> str:
     content = node.text
@@ -27,7 +29,10 @@ def _name(node: Node, aliases: Mapping[str, str]) -> str:
         return aliases.get(name, name)
     receiver, member = field(node, "object"), field(node, "attribute")
     if node.type == "attribute" and receiver is not None and member is not None:
-        return f"{_name(receiver, aliases)}.{_text(member)}"
+        resolved = _name(receiver, aliases)
+        if resolved == _LOCAL:
+            return _LOCAL
+        return f"{resolved}.{_text(member)}"
     return ""
 
 

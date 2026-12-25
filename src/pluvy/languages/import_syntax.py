@@ -32,6 +32,30 @@ class TreeImports:
         raw = spelling(node, source)
         return None if "\\" in raw else raw[1:-1]
 
+    @staticmethod
+    def require_argument(arguments: Node) -> Node | None:
+        """Select the single string literal argument of a require call."""
+        parameters = TreeImports._arguments(arguments)
+        if len(parameters) == 1 and parameters[0].type == "string":
+            return parameters[0]
+        return None
+
+    @staticmethod
+    def import_argument(arguments: Node) -> Node | None:
+        """Select the specifier of an import call with an optional object options argument."""
+        parameters = TreeImports._arguments(arguments)
+        if not parameters or parameters[0].type != "string":
+            return None
+        if len(parameters) == 1:
+            return parameters[0]
+        if len(parameters) == 2 and parameters[1].type == "object":
+            return parameters[0]
+        return None
+
+    @staticmethod
+    def _arguments(arguments: Node) -> tuple[Node, ...]:
+        return tuple(child for child in arguments.named_children if child.type != "comment")
+
     def _module_node(self, node: Node, source: Source) -> Node | None:
         if node.type in {"import_statement", "export_statement", "import_require_clause"}:
             return field(node, "source")
@@ -39,7 +63,10 @@ class TreeImports:
             return field(node, "path")
         if node.type == "call_expression":
             callee, arguments = field(node, "function"), field(node, "arguments")
-            if callee is not None and spelling(callee, source) in {"require", "import"}:
-                if arguments is not None and len(arguments.named_children) == 1:
-                    return arguments.named_children[0]
+            if callee is not None and arguments is not None:
+                name = spelling(callee, source)
+                if name == "require":
+                    return self.require_argument(arguments)
+                if name == "import":
+                    return self.import_argument(arguments)
         return None
