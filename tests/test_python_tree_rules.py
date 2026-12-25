@@ -647,3 +647,124 @@ def test_python_nested_class_body_uses_innermost_class_scope(
     )
     findings = _rule_findings(code, "type.annotation", "type.broad")
     assert {(finding.rule, finding.line, finding.column) for finding in findings} == expected
+
+
+@pytest.mark.parametrize(
+    ("code", "rules"),
+    [
+        (
+            "from typing import Any as T\ndef convert[T](item: T) -> T:\n    return item\n",
+            ("type.annotation", "type.broad"),
+        ),
+        (
+            "from typing import Any as Serialized\n"
+            "def convert[T](item: T) -> T:\n"
+            "    return item\n",
+            ("type.annotation", "type.broad"),
+        ),
+        (
+            "from typing import Any as Value\n"
+            "def identity(Value: int) -> int:\n"
+            "    return Value\n"
+            "def convert[Value](item: Value) -> Value:\n"
+            "    return item\n",
+            ("type.annotation", "type.broad"),
+        ),
+        (
+            "from typing import Callable, cast, no_type_check as validate\n"
+            "def paint(cast: Callable[[int], int], validate: Callable[[int], int]) -> int:\n"
+            "    return validate(cast(42))\n",
+            ("type.assertion", "type.suppression"),
+        ),
+        (
+            "from typing import Any as T, Any as U\n"
+            "def collect(*T: int, **U: int) -> int:\n"
+            "    return len(T) + len(U)\n",
+            ("type.annotation", "type.broad"),
+        ),
+        (
+            "from typing import Any as List\ndef f[List](value: List) -> List:\n    return value\n",
+            ("type.annotation", "type.broad"),
+        ),
+        (
+            "from typing import Any as Value\n"
+            "def scaled(Value: int = 1) -> int:\n"
+            "    return Value\n",
+            ("type.annotation", "type.broad"),
+        ),
+        (
+            "from typing import Any as Value\n"
+            "async def read(Value: int) -> int:\n"
+            "    return Value\n",
+            ("type.annotation", "type.broad"),
+        ),
+    ],
+)
+def test_python_parameter_bindings_shadow_enclosing_typing_aliases(
+    code: str, rules: tuple[str, str]
+) -> None:
+    assert not _rule_findings(code, *rules)
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        (
+            "import typing\n"
+            "\n"
+            "class Formatter:\n"
+            "    def cast(self, value: str) -> str:\n"
+            "        return value\n"
+            "\n"
+            "def f(typing: Formatter) -> str:\n"
+            '    return typing.cast("ok")\n'
+        ),
+        ("import typing\ndef f(typing: int) -> None:\n    typing.no_type_check(typing.Any)\n"),
+        (
+            "import typing\n"
+            "def f(typing: int) -> None:\n"
+            "    value: typing.Any = typing.Any\n"
+            "    return None\n"
+        ),
+    ],
+)
+def test_python_local_bindings_do_not_resolve_typing_markers(code: str) -> None:
+    rules = ("type.annotation", "type.assertion", "type.broad", "type.suppression")
+    assert not _rule_findings(code, *rules)
+
+
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [
+        (
+            "from typing import Any as Value\n"
+            "def f(Value: Value = Value) -> Value:\n"
+            "    return Value\n",
+            {
+                ("type.annotation", 2, 14),
+                ("type.broad", 2, 14),
+                ("type.broad", 2, 22),
+                ("type.annotation", 2, 32),
+                ("type.broad", 2, 32),
+            },
+        ),
+        (
+            "from typing import Any as T\ndef f[T](x: T = T) -> T:\n    return x\n",
+            {("type.broad", 2, 17)},
+        ),
+        (
+            "from typing import no_type_check as validate\n"
+            "@validate\n"
+            "def other(validate: int) -> int:\n"
+            "    return validate\n",
+            {("type.suppression", 2, 2)},
+        ),
+    ],
+)
+def test_python_function_definition_sites_keep_enclosing_typing_aliases(
+    code: str, expected: set[tuple[str, int, int]]
+) -> None:
+    findings = _rule_findings(
+        code, "type.annotation", "type.broad", "type.assertion", "type.suppression"
+    )
+    assert {(finding.rule, finding.line, finding.column) for finding in findings} == expected

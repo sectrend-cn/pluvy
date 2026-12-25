@@ -8,7 +8,6 @@ from pluvy.architecture.imports import ImportResolver
 from pluvy.architecture.models import Import
 from pluvy.languages.import_syntax import TreeImports
 from pluvy.languages.metric_syntax import GrammarMetrics
-from pluvy.parsing.treesitter import field, spelling
 from pluvy.source import Source
 
 
@@ -28,17 +27,6 @@ class JavaScriptMetrics(GrammarMetrics):
 
 class JavaScriptImports(TreeImports):
     """Interpret ES modules and literal require/import call dependencies."""
-
-    def _module_node(self, node: Node, source: Source) -> Node | None:
-        if node.type in {"import_statement", "export_statement"}:
-            return field(node, "source")
-        if node.type != "call_expression":
-            return None
-        callee, arguments = field(node, "function"), field(node, "arguments")
-        if callee is not None and spelling(callee, source) in {"require", "import"}:
-            if arguments is not None and len(arguments.named_children) == 1:
-                return arguments.named_children[0]
-        return None
 
 
 class RelativeImportResolver(ImportResolver):

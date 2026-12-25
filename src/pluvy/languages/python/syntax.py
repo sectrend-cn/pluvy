@@ -40,6 +40,32 @@ def _docstring(node: Node) -> bool:
     )
 
 
+def _first_child(node: Node, kind: str) -> Node | None:
+    for child in node.named_children:
+        if child.type == kind:
+            return child
+    return None
+
+
+def _wildcard_pattern(pattern: Node, source: Source) -> bool:
+    if spelling(pattern, source) == "_":
+        return True
+    if pattern.named_child_count != 1:
+        return False
+    alias = pattern.named_children[0]
+    if alias.type != "as_pattern":
+        return False
+    target = _first_child(alias, "case_pattern")
+    return target is not None and spelling(target, source) == "_"
+
+
+def _default_case(node: Node, source: Source) -> bool:
+    if field(node, "guard") is not None or any(child.type == "," for child in node.children):
+        return False
+    patterns = [child for child in node.named_children if child.type == "case_pattern"]
+    return len(patterns) == 1 and _wildcard_pattern(patterns[0], source)
+
+
 def _parameter_name(node: Node, source: Source) -> str:
     """Read the declared name of a Python parameter node."""
     if node.type == "typed_parameter":
@@ -60,6 +86,11 @@ class PythonMetrics(GrammarMetrics):
 
     def parameter_count(self, node: Node, source: Source) -> int:
         return int(_parameter_name(node, source) not in {"self", "cls"})
+
+    def decisions(self, node: Node, source: Source) -> int:
+        if node.type == "case_clause" and _default_case(node, source):
+            return 0
+        return super().decisions(node, source)
 
 
 class PythonImports:

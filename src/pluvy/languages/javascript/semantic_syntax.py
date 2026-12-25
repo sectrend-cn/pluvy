@@ -3,6 +3,7 @@
 from tree_sitter import Node
 
 from pluvy.analysis.context import TreeContext
+from pluvy.languages.import_syntax import TreeImports
 from pluvy.languages.semantic_nodes import SemanticNodes
 from pluvy.parsing.treesitter import field, spelling, walk
 from pluvy.semantics.model import ImportedName, Symbol
@@ -340,12 +341,12 @@ class JavaScriptSemanticSyntax(SemanticNodes):
         self, value: Node, name: Node, context: TreeContext
     ) -> tuple[ImportedName, ...]:
         callee, arguments = field(value, "function"), field(value, "arguments")
-        if callee is None or spelling(callee, context.source) != "require":
+        if callee is None or arguments is None:
             return ()
-        if arguments is None or arguments.named_child_count != 1:
+        if spelling(callee, context.source) != "require":
             return ()
-        literal = arguments.named_children[0]
-        if literal.type != "string":
+        literal = TreeImports.require_argument(arguments)
+        if literal is None:
             return ()
         module = spelling(literal, context.source)[1:-1]
         return tuple(

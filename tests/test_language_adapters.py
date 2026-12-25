@@ -60,9 +60,32 @@ def test_language_discovery_registers_without_any_rules() -> None:
         (Language.GO, b'package p\nimport "vendor"', ("vendor",)),
         (Language.JAVASCRIPT, b'import value from "vendor";', ("vendor",)),
         (Language.TYPESCRIPT, b'import value = require("vendor");', ("vendor",)),
+        (Language.TYPESCRIPT, b'import value = require(/* loader */ "vendor");', ("vendor",)),
         (Language.JAVASCRIPT, b'const value = require("vendor");', ("vendor",)),
+        (Language.JAVASCRIPT, b'const value = require(/* loader */ "vendor");', ("vendor",)),
+        (
+            Language.JAVASCRIPT,
+            b'const value = import(/* webpackIgnore: true */ "vendor");',
+            ("vendor",),
+        ),
+        (
+            Language.JAVASCRIPT,
+            b'const value = import("vendor", { with: { type: "json" } });',
+            ("vendor",),
+        ),
+        (
+            Language.JAVASCRIPT,
+            b'const value = import(/* options */ "vendor", /* meta */ { with: {} });',
+            ("vendor",),
+        ),
         (Language.JAVASCRIPT, b"const value = require(name);", ()),
+        (Language.JAVASCRIPT, b"const value = import(name);", ()),
         (Language.JAVASCRIPT, b'const value = require("one", "two");', ()),
+        (Language.JAVASCRIPT, b'const value = import("one", "two");', ()),
+        (Language.JAVASCRIPT, b'const value = import("one", { with: {} }, "extra");', ()),
+        (Language.JAVASCRIPT, b'const value = require("ven\\x64or");', ()),
+        (Language.JAVASCRIPT, b'const value = import("ven\\x64or");', ()),
+        (Language.JAVASCRIPT, b"const value = import(`tpl${name}`);", ()),
         (Language.JAVASCRIPT, b'import value from "ven\\x64or";', ()),
     ],
 )
@@ -104,6 +127,57 @@ def test_typescript_import_require_uses_shared_architecture_policy() -> None:
     assert len(findings) == 1
     assert findings[0].line == 1
     assert findings[0].message == "blocked vendor: forbidden dependency vendor"
+
+
+@pytest.mark.parametrize(
+    ("language", "path", "source_pattern"),
+    [
+        (Language.JAVASCRIPT, "app.js", "*.js"),
+        (Language.TYPESCRIPT, "app.ts", "*.ts"),
+        (Language.TSX, "app.tsx", "*.tsx"),
+    ],
+)
+def test_js_family_commented_and_option_imports_report_forbidden_dependencies(
+    language: Language, path: str, source_pattern: str
+) -> None:
+    content = (
+        b'const fs = require(/* loader */ "node:fs");\n'
+        b'const path = import(/* webpackIgnore: true */ "node:path");\n'
+        b'const data = import("node:fs", { with: { type: "json" } });\n'
+    )
+    boundary = Boundary(name="frontend", sources=(source_pattern,), forbidden_imports=("node:*",))
+    policy = Policy(checkers=Checkers(architecture_import=ImportOptions(boundaries=(boundary,))))
+    findings = tuple(
+        finding
+        for finding in check(Source(path, content, language), policy)
+        if finding.rule == "architecture.import"
+    )
+    assert [finding.message for finding in findings] == [
+        "frontend: forbidden dependency node:fs",
+        "frontend: forbidden dependency node:path",
+        "frontend: forbidden dependency node:fs",
+    ]
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        b'const one = require("node:fs", "extra");\n',
+        b'const two = import("node:fs", "extra");\n',
+        b"const three = import(`node:fs`);\n",
+        b'const four = require("node:\\x66s");\n',
+        b"const five = import(nodeName);\n",
+    ],
+)
+def test_js_family_non_literal_call_forms_are_not_dependencies(content: bytes) -> None:
+    boundary = Boundary(name="frontend", sources=("*.js",), forbidden_imports=("node:*",))
+    policy = Policy(checkers=Checkers(architecture_import=ImportOptions(boundaries=(boundary,))))
+    findings = tuple(
+        finding
+        for finding in check(Source("app.js", content, Language.JAVASCRIPT), policy)
+        if finding.rule == "architecture.import"
+    )
+    assert findings == ()
 
 
 def test_selected_semantic_snapshot_takes_precedence_over_stale_reference() -> None:

@@ -58,6 +58,116 @@ def test_configured_extensions_require_class_ownership(language: Language, code:
 
 
 @pytest.mark.parametrize(
+    ("language", "code", "expected"),
+    [
+        (
+            Language.TYPESCRIPT,
+            "export const items = function* () { yield 1; };",
+            ("architecture.object_model", 1, 14),
+        ),
+        (
+            Language.JAVASCRIPT,
+            "export const items = function* () { yield 1; };",
+            ("architecture.object_model", 1, 14),
+        ),
+        (
+            Language.TYPESCRIPT,
+            "export const count = (() => 1);",
+            ("architecture.object_model", 1, 14),
+        ),
+        (
+            Language.JAVASCRIPT,
+            "export const count = (() => 1);",
+            ("architecture.object_model", 1, 14),
+        ),
+        (
+            Language.TYPESCRIPT,
+            "export const convert = ((n: number) => n) satisfies (value: number) => number;",
+            ("architecture.object_model", 1, 14),
+        ),
+    ],
+)
+def test_function_value_declarations_report_the_declarator(
+    language: Language, code: str, expected: tuple[str, int, int]
+) -> None:
+    policy = Policy(
+        checkers=Checkers(architecture_object_model=ObjectModelOptions(paths=("extensions/*",)))
+    )
+    findings = check(Source("extensions/check", code.encode(), language), policy)
+    assert [(finding.rule, finding.line, finding.column) for finding in findings] == [expected]
+
+
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [
+        ("export function* items() { yield 1; }", ("architecture.object_model", 1, 8)),
+        ("export const count = () => 1;", ("architecture.object_model", 1, 14)),
+        ("export const convert = (n: number) => n;", ("architecture.object_model", 1, 14)),
+    ],
+)
+def test_direct_function_value_declarations_report_the_declarator(
+    code: str, expected: tuple[str, int, int]
+) -> None:
+    policy = Policy(
+        checkers=Checkers(architecture_object_model=ObjectModelOptions(paths=("extensions/*",)))
+    )
+    findings = check(Source("extensions/check", code.encode(), Language.TYPESCRIPT), policy)
+    assert [(finding.rule, finding.line, finding.column) for finding in findings] == [expected]
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "export const _items = function* () { yield 1; };",
+        "export const _count = (() => 1);",
+        "export const _convert = ((n: number) => n) satisfies (value: number) => number;",
+        "const x = someCall();",
+        "const f: typeof g = g;",
+    ],
+)
+def test_non_function_and_underscore_declarations_pass(code: str) -> None:
+    policy = Policy(
+        checkers=Checkers(architecture_object_model=ObjectModelOptions(paths=("extensions/*",)))
+    )
+    assert check(Source("extensions/check", code.encode(), Language.TYPESCRIPT), policy) == ()
+
+
+@pytest.mark.parametrize(
+    ("language", "code"),
+    [
+        *(
+            (language, code)
+            for language in (Language.JAVASCRIPT, Language.TYPESCRIPT)
+            for code in (
+                "export const { length: arity } = (() => 1);",
+                "export const [first] = (() => 1);",
+                "export const { length: arity } = function* () { yield 1; };",
+                "export const [first] = function* () { yield 1; };",
+                "const { length: arity } = () => 1;",
+                "const [first] = () => 1;",
+            )
+        ),
+        (
+            Language.TYPESCRIPT,
+            "export const { length: arity } = (() => 1) satisfies () => number;",
+        ),
+        (
+            Language.TYPESCRIPT,
+            "export const [first] = (() => 1) satisfies () => number;",
+        ),
+    ],
+)
+def test_destructuring_function_value_declarations_are_not_object_model(
+    language: Language, code: str
+) -> None:
+    policy = Policy(
+        checkers=Checkers(architecture_object_model=ObjectModelOptions(paths=("extensions/*",)))
+    )
+    findings = check(Source("extensions/check", code.encode(), language), policy)
+    assert not any(finding.rule == "architecture.object_model" for finding in findings)
+
+
+@pytest.mark.parametrize(
     ("language", "code"),
     [
         (

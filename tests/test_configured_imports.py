@@ -68,6 +68,27 @@ def test_configured_package_root_keeps_exact_import_matching(
     assert [f for f in rooted if f.rule == "type.boundary"] == []
 
 
+@pytest.mark.parametrize(
+    "content",
+    [
+        'const api = require("vendor");\n',
+        'const api = require(/* client */ "vendor");\n',
+    ],
+)
+def test_require_literal_matches_configured_third_party_module(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], content: str
+) -> None:
+    (tmp_path / "app.ts").write_text(content)
+    (tmp_path / ".pluvy").mkdir()
+    (tmp_path / ".pluvy" / "pluvy.json").write_text(
+        '{"include":["app.ts"],"third_party_modules":["vendor"]}\n'
+    )
+
+    assert main(["--root", str(tmp_path), "--all", "--format", "json"]) == 0
+    report = Report.model_validate_json(capsys.readouterr().out)
+    assert report.findings == ()
+
+
 def test_rust_crate_root_satisfies_sub_item_import_liveness(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
