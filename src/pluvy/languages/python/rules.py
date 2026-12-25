@@ -2,6 +2,7 @@
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from functools import lru_cache
 
 import tree_sitter_python
 from tree_sitter import Language as Grammar
@@ -10,7 +11,12 @@ from tree_sitter import Node, Parser
 from pluvy.analysis.context import TreeContext
 from pluvy.analysis.requirements import RuleRequirements
 from pluvy.diagnostics import Finding
-from pluvy.languages.python.import_aliases import ImportAliases
+from pluvy.languages.python.import_aliases import (
+    ImportAliases,
+    _function_bindings,
+    _LayeredAliases,
+    _LocalNames,
+)
 from pluvy.languages.python.type_syntax import (
     _LOCAL,
     _expression,
@@ -25,6 +31,7 @@ from pluvy.semantics.encoding_options import BROAD_TYPE
 from pluvy.source import Source
 
 _NON_EXPRESSION = frozenset({"comment", "line_continuation"})
+_ESCAPE_NODES = frozenset({"call", "identifier", "attribute"})
 _BROAD = frozenset({"Any", "object", "JsonValue", "BaseModel"})
 _BARE = frozenset(
     {
@@ -106,13 +113,19 @@ def _decode_string(node: Node, prefix: str) -> str | None:
         return None
 
 
+def _invalid_forward_root(root: Node, statements: tuple[Node, ...]) -> bool:
+    return (
+        root.has_error or len(statements) != 1 or any(child.type == ";" for child in root.children)
+    )
+
+
 def _forward_issues(
     annotation: str, aliases: Mapping[str, str], anchor: Node
 ) -> tuple[_AnnotationIssue, ...]:
-    tree = Parser(Grammar(tree_sitter_python.language())).parse(annotation.encode("utf-8"))
+    tree = _forward_parser().parse(annotation.encode("utf-8"))
     root = tree.root_node
     statements = tuple(child for child in root.named_children if child.type != "comment")
-    if root.has_error or len(statements) != 1:
+    if _invalid_forward_root(root, statements):
         return ((anchor, "Invalid forward type annotation"),)
     statement = statements[0]
     if statement.type != "expression_statement" or statement.named_child_count != 1:
@@ -121,6 +134,11 @@ def _forward_issues(
     if expression.type in {"assignment", "augmented_assignment", "yield"}:
         return ((anchor, "Invalid forward type annotation"),)
     return tuple((anchor, message) for _, message in _annotation_issues(expression, aliases))
+
+
+@lru_cache(maxsize=1)
+def _forward_parser() -> Parser:
+    return Parser(Grammar(tree_sitter_python.language()))
 
 
 def _generic_arguments(arguments: list[Node]) -> list[Node]:
@@ -190,6 +208,23 @@ def _string_issues(expression: Node, aliases: Mapping[str, str]) -> tuple[_Annot
     )
 
 
+def _lambda_issues(expression: Node, aliases: Mapping[str, str]) -> tuple[_AnnotationIssue, ...]:
+    parameters = field(expression, "parameters")
+    shadowed: Mapping[str, str] = _LayeredAliases(
+        (_LocalNames(_function_bindings(expression).parameters), aliases)
+    )
+    issues: list[_AnnotationIssue] = []
+    if parameters is not None:
+        for parameter in parameters.named_children:
+            value = field(parameter, "value")
+            if value is not None:
+                issues.extend(_annotation_issues(value, aliases))
+    body = field(expression, "body")
+    if body is not None:
+        issues.extend(_annotation_issues(body, shadowed))
+    return tuple(issues)
+
+
 def _annotation_issues(
     expression: Node, aliases: Mapping[str, str]
 ) -> tuple[_AnnotationIssue, ...]:
@@ -198,6 +233,8 @@ def _annotation_issues(
         return _string_issues(expression, aliases)
     if expression.type in {"generic_type", "subscript"}:
         return _generic_issues(expression, aliases)
+    if expression.type == "lambda":
+        return _lambda_issues(expression, aliases)
     qualified = _name(expression, aliases)
     if qualified == _LOCAL:
         return ()
@@ -258,14 +295,14 @@ def _signature_findings(source: Source, node: Node) -> tuple[Finding, ...]:
     )
 
 
-def _escape_findings(source: Source, node: Node, aliases: Mapping[str, str]) -> tuple[Finding, ...]:
+def _escape_findings(source: Source, node: Node, aliases: ImportAliases) -> tuple[Finding, ...]:
     callee = field(node, "function") if node.type == "call" else None
     if callee is not None:
-        name = _name(callee, aliases)
+        name = _name(callee, aliases.visible(node))
         if name in {"typing.cast", "typing_extensions.cast", "typing.no_type_check"}:
             return (_finding(source, node, ASSERTION.name, f"Do not bypass typing with {name}"),)
     if node.type in {"identifier", "attribute"} and _expression_name(node):
-        return _marker_findings(source, node, _name(node, aliases))
+        return _marker_findings(source, node, _name(node, aliases.visible(node)))
     return ()
 
 
@@ -301,8 +338,8 @@ class PythonTypeRule:
                 findings.append(_finding(context.source, anchor, ANNOTATION.name, issue))
         for node in context.nodes:
             findings.extend(_signature_findings(context.source, node))
-            if not boundary.contains(node):
-                findings.extend(_escape_findings(context.source, node, aliases.visible(node)))
+            if node.type in _ESCAPE_NODES and not boundary.contains(node):
+                findings.extend(_escape_findings(context.source, node, aliases))
         findings.extend(self.encoding.check(context))
         return tuple(findings)
 

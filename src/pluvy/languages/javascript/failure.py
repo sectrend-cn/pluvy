@@ -34,6 +34,28 @@ def _first_argument(arguments: Node) -> Node | None:
     )
 
 
+def _unwrapped_callback(node: Node) -> Node:
+    """Strip transparent parentheses that wrap one non-comment expression."""
+    current = node
+    while current.type == "parenthesized_expression":
+        cursor = current.walk()
+        inner: Node | None = None
+        found = cursor.goto_first_child()
+        while found:
+            child = cursor.node
+            named = child is not None and child.is_named and child.type != _COMMENT
+            if named and inner is not None:
+                inner = None
+                break
+            if named:
+                inner = child
+            found = cursor.goto_next_sibling()
+        if inner is None:
+            break
+        current = inner
+    return current
+
+
 def _catch_callback(call: Node) -> Node | None:
     function = field(call, "function")
     if function is None or function.type != "member_expression":
@@ -45,9 +67,12 @@ def _catch_callback(call: Node) -> Node | None:
     if arguments is None:
         return None
     handler = _first_argument(arguments)
-    if handler is None or handler.type not in _INLINE_CALLBACKS:
+    if handler is None:
         return None
-    return handler
+    callback = _unwrapped_callback(handler)
+    if callback.type not in _INLINE_CALLBACKS:
+        return None
+    return callback
 
 
 def _callback_swallows(call: Node) -> bool:

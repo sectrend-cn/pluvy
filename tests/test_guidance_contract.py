@@ -7,6 +7,8 @@ from pathlib import Path
 import pytest
 
 from pluvy.cli import _arguments
+from pluvy.policy.contracts import CheckerDefinition, CheckerState
+from pluvy.policy.models import Policy
 
 REPOSITORY_ROOT = Path(__file__).resolve().parent.parent
 GUIDE_PATH = REPOSITORY_ROOT / "docs/getting-started.md"
@@ -27,83 +29,52 @@ CHECKER_REFERENCE_LINK = "references/checkers.md"
 SUPPRESSION_REFERENCE_PATH = SKILL_PATH.parent / "references/comment-suppressions.md"
 POLICY_SAMPLE_PATH = SKILL_PATH.parent / "references/policy-sample.md"
 CHECKER_DOCUMENT_DIRECTORY = SKILL_PATH.parent / "references/checkers"
+_RUN_LEVEL_DIAGNOSTIC_IDS = frozenset({"policy.include"})
 
-CHECKER_IDS = frozenset(
-    {
-        "architecture.dispatch",
-        "architecture.import",
-        "architecture.object_model",
-        "architecture.owner",
-        "architecture.structure",
-        "function_size",
-        "flow.handling",
-        "imports.wildcard",
-        "structure.guarded_projection",
-        "test.deletion",
-        "test.integrity",
-        "type.annotation",
-        "type.assertion",
-        "type.boundary",
-        "type.broad",
-        "type.contract",
-        "type.signature",
-        "type.suppression",
-        "unused.field",
-        "unused.function",
-        "unused.parameter",
-        "unused.return",
-    }
-)
 
-DIAGNOSTIC_IDS = frozenset(
-    {
-        "architecture.dispatch",
-        "architecture.import",
-        "architecture.object_model",
-        "architecture.owner",
-        "architecture.structure",
-        "flow.fallback",
-        "flow.swallow",
-        "imports.wildcard",
-        "policy.include",
-        "size.complexity",
-        "size.lines",
-        "size.nesting",
-        "size.parameters",
-        "size.statements",
-        "structure.guarded_projection",
-        "test.deletion",
-        "test.tautology",
-        "test.vacuous",
-        "type.annotation",
-        "type.assertion",
-        "type.boundary",
-        "type.broad",
-        "type.nullable",
-        "type.signature",
-        "type.suppression",
-        "type.union",
-        "unused.field",
-        "unused.function",
-        "unused.parameter",
-        "unused.return",
-    }
-)
+def _checker_ids(states: tuple[CheckerState, ...]) -> frozenset[str]:
+    """Collect registered checker identities."""
+    return frozenset(state.definition.name for state in states)
 
-SIZE_DIAGNOSTIC_IDS = frozenset(
-    {
-        "size.complexity",
-        "size.lines",
-        "size.nesting",
-        "size.parameters",
-        "size.statements",
-    }
-)
 
-CHECKER_DOCUMENT_PATHS = tuple(
-    CHECKER_DOCUMENT_DIRECTORY / f"{identifier}.md" for identifier in sorted(CHECKER_IDS)
-)
-CHECKER_DOCUMENT_LINKS = tuple(f"checkers/{identifier}.md" for identifier in sorted(CHECKER_IDS))
+def _diagnostic_ids(states: tuple[CheckerState, ...]) -> frozenset[str]:
+    """Collect registered diagnostics and the run-level policy.include warning."""
+    return (
+        frozenset(rule for state in states for rule in state.definition.rule_ids)
+        | _RUN_LEVEL_DIAGNOSTIC_IDS
+    )
+
+
+def _size_diagnostic_ids(states: tuple[CheckerState, ...]) -> frozenset[str]:
+    """Collect the diagnostics owned by the function_size checker."""
+    return frozenset(
+        rule
+        for state in states
+        if state.definition.name == "function_size"
+        for rule in state.definition.rule_ids
+    )
+
+
+def _checker_document_paths(states: tuple[CheckerState, ...]) -> tuple[Path, ...]:
+    """Map registered checker identities to their documentation paths."""
+    return tuple(
+        CHECKER_DOCUMENT_DIRECTORY / f"{identifier}.md"
+        for identifier in sorted(_checker_ids(states))
+    )
+
+
+def _checker_document_links(states: tuple[CheckerState, ...]) -> tuple[str, ...]:
+    """Map registered checker identities to their checker index links."""
+    return tuple(f"checkers/{identifier}.md" for identifier in sorted(_checker_ids(states)))
+
+
+RUNTIME_CHECKER_STATES: tuple[CheckerState, ...] = Policy().checkers.checker_states()
+CHECKER_IDS = _checker_ids(RUNTIME_CHECKER_STATES)
+DIAGNOSTIC_IDS = _diagnostic_ids(RUNTIME_CHECKER_STATES)
+SIZE_DIAGNOSTIC_IDS = _size_diagnostic_ids(RUNTIME_CHECKER_STATES)
+CHECKER_DOCUMENT_PATHS = _checker_document_paths(RUNTIME_CHECKER_STATES)
+CHECKER_DOCUMENT_LINKS = _checker_document_links(RUNTIME_CHECKER_STATES)
+_NEW_CHECKER = CheckerDefinition("project.module_size", ("module.lines",))
 
 CONTRACT_ANCHORS = frozenset(
     {
@@ -205,6 +176,32 @@ def _resolves(target: str, document: Path) -> bool:
 
 def _missing_links(path: Path) -> list[str]:
     return [target for target in _relative_links(path) if not _resolves(target, path)]
+
+
+def _missing_checker_documents(paths: tuple[Path, ...]) -> list[Path]:
+    """Return checker documents that are absent from disk."""
+    return [path for path in paths if not path.is_file()]
+
+
+def _missing_checker_document_links(links: tuple[str, ...], document: Path) -> list[str]:
+    """Return expected checker links absent from one reference document."""
+    present = _relative_links(document)
+    return [link for link in links if link not in present]
+
+
+def _checker_documents_missing_own_name(documents: tuple[Path, ...]) -> list[str]:
+    """Return checker document stems whose document does not name its own checker."""
+    return [
+        document.stem
+        for document in documents
+        if not document.is_file()
+        or f"`{document.stem}`" not in document.read_text(encoding="utf-8")
+    ]
+
+
+def _undocumented_identifiers(text: str, identifiers: frozenset[str]) -> list[str]:
+    """Return sorted identifiers absent from one reference document."""
+    return [identifier for identifier in sorted(identifiers) if f"`{identifier}`" not in text]
 
 
 def _mentions_language(text: str, language: str) -> bool:
@@ -353,21 +350,18 @@ def test_skill_bundle_repository_links_resolve(document: Path) -> None:
 
 
 def test_checker_reference_index_links_every_checker_document() -> None:
-    links = _relative_links(CHECKER_REFERENCE_PATH)
-    assert [path for path in CHECKER_DOCUMENT_PATHS if not path.is_file()] == []
-    assert [link for link in CHECKER_DOCUMENT_LINKS if link not in links] == []
+    assert _missing_checker_documents(CHECKER_DOCUMENT_PATHS) == []
+    assert _missing_checker_document_links(CHECKER_DOCUMENT_LINKS, CHECKER_REFERENCE_PATH) == []
 
 
 @pytest.mark.parametrize("document", CHECKER_DOCUMENT_PATHS)
 def test_checker_document_names_its_own_checker(document: Path) -> None:
-    assert f"`{document.stem}`" in document.read_text(encoding="utf-8")
+    assert _checker_documents_missing_own_name((document,)) == []
 
 
 def test_function_size_document_names_every_size_diagnostic() -> None:
     text = (CHECKER_DOCUMENT_DIRECTORY / "function_size.md").read_text(encoding="utf-8")
-    assert [
-        identifier for identifier in sorted(SIZE_DIAGNOSTIC_IDS) if f"`{identifier}`" not in text
-    ] == []
+    assert _undocumented_identifiers(text, SIZE_DIAGNOSTIC_IDS) == []
 
 
 def test_skill_links_the_checker_reference() -> None:
@@ -378,10 +372,36 @@ def test_skill_links_the_checker_reference() -> None:
 
 def test_checker_reference_documents_every_checker_and_diagnostic() -> None:
     text = CHECKER_REFERENCE_PATH.read_text(encoding="utf-8")
-    assert [identifier for identifier in sorted(CHECKER_IDS) if f"`{identifier}`" not in text] == []
-    assert [
-        identifier for identifier in sorted(DIAGNOSTIC_IDS) if f"`{identifier}`" not in text
-    ] == []
+    assert _undocumented_identifiers(text, CHECKER_IDS) == []
+    assert _undocumented_identifiers(text, DIAGNOSTIC_IDS) == []
+
+
+def test_registry_derived_contract_sets_keep_expected_sizes() -> None:
+    """Guard against silently shrinking the runtime-derived contract sets."""
+    assert len(CHECKER_IDS) == 22, sorted(CHECKER_IDS)
+    assert len(DIAGNOSTIC_IDS) == 30, sorted(DIAGNOSTIC_IDS)
+    assert len(SIZE_DIAGNOSTIC_IDS) == 5, sorted(SIZE_DIAGNOSTIC_IDS)
+
+
+def test_new_checker_registration_enters_document_contract() -> None:
+    """Prove a runtime-registered checker enters every derived document check."""
+    states = (*RUNTIME_CHECKER_STATES, _NEW_CHECKER.configure(True))
+    checker_ids = _checker_ids(states)
+    diagnostic_ids = _diagnostic_ids(states)
+    documents = _checker_document_paths(states)
+    links = _checker_document_links(states)
+    new_document = CHECKER_DOCUMENT_DIRECTORY / f"{_NEW_CHECKER.name}.md"
+    new_link = f"checkers/{_NEW_CHECKER.name}.md"
+    assert _NEW_CHECKER.name in checker_ids
+    assert "module.lines" in diagnostic_ids
+    assert new_document in documents
+    assert new_link in links
+    assert new_document in _missing_checker_documents(documents)
+    assert new_link in _missing_checker_document_links(links, CHECKER_REFERENCE_PATH)
+    assert _NEW_CHECKER.name in _checker_documents_missing_own_name(documents)
+    reference_text = CHECKER_REFERENCE_PATH.read_text(encoding="utf-8")
+    assert _NEW_CHECKER.name in _undocumented_identifiers(reference_text, checker_ids)
+    assert "module.lines" in _undocumented_identifiers(reference_text, diagnostic_ids)
 
 
 def test_link_resolution_ignores_the_repository_root() -> None:

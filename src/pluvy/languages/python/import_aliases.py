@@ -1,6 +1,6 @@
 """Resolve Python import aliases visible at each reference site."""
 
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
 
@@ -9,7 +9,7 @@ from tree_sitter import Node
 from pluvy.languages.python.type_syntax import _LOCAL, _text
 from pluvy.parsing.treesitter import field
 
-_SCOPES = frozenset({"function_definition", "class_definition"})
+_SCOPES = frozenset({"function_definition", "lambda", "class_definition"})
 
 
 def _within(body: Node | None, reference: Node) -> bool:
@@ -26,6 +26,50 @@ class _FunctionBindings:
 
     parameters: frozenset[str]
     type_parameters: frozenset[str]
+
+
+class _LocalNames(Mapping[str, str]):
+    """Expose local shadow names as a read-only view of the local marker."""
+
+    def __init__(self, names: frozenset[str]) -> None:
+        self._names = names
+
+    def __getitem__(self, name: str) -> str:
+        if name in self._names:
+            return _LOCAL
+        raise KeyError(name)
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._names)
+
+    def __len__(self) -> int:
+        return len(self._names)
+
+
+class _LayeredAliases(Mapping[str, str]):
+    """Resolve names from read-only binding layers in priority order."""
+
+    def __init__(self, layers: tuple[Mapping[str, str], ...]) -> None:
+        self._layers = layers
+
+    def __getitem__(self, name: str) -> str:
+        for layer in self._layers:
+            try:
+                return layer[name]
+            except KeyError:
+                continue
+        raise KeyError(name)
+
+    def __iter__(self) -> Iterator[str]:
+        seen: set[str] = set()
+        for layer in self._layers:
+            for name in layer:
+                if name not in seen:
+                    seen.add(name)
+                    yield name
+
+    def __len__(self) -> int:
+        return len(set().union(*self._layers))
 
 
 def _identifier_name(node: Node | None) -> str | None:
@@ -94,6 +138,7 @@ def _default_value(parameters: Node, reference: Node) -> bool:
             return False
         if (
             parent.type in {"default_parameter", "typed_default_parameter"}
+            and parent.parent == parameters
             and field(parent, "value") == current
         ):
             return True
@@ -107,25 +152,36 @@ class ImportAliases:
     def __init__(self, nodes: tuple[Node, ...]) -> None:
         self._module: dict[str, str] = {}
         self._scopes: dict[int, dict[str, str]] = {}
-        self._bindings: dict[int, _FunctionBindings] = {}
+        self._hidden: dict[int, Mapping[str, str]] = {}
+        self._typed: dict[int, Mapping[str, str]] = {}
         for node in nodes:
             if node.type in {"import_statement", "import_from_statement"}:
                 owner = self._owner(node)
                 table = self._module if owner is None else self._scopes.setdefault(owner, {})
                 self._record(node, table)
-            elif node.type == "function_definition":
+            elif node.type in {"function_definition", "lambda"}:
                 bindings = _function_bindings(node)
                 if bindings.parameters or bindings.type_parameters:
-                    self._bindings[node.id] = bindings
+                    self._hidden[node.id] = _LocalNames(
+                        bindings.parameters | bindings.type_parameters
+                    )
+                    self._typed[node.id] = _LocalNames(bindings.type_parameters)
+        self._module_aliases: Mapping[str, str] = MappingProxyType(self._module)
 
     def visible(self, reference: Node) -> Mapping[str, str]:
         """Return the import aliases visible at a main-tree reference node."""
-        aliases: dict[str, str] = {}
+        if not self._scopes and not self._hidden:
+            return self._module_aliases
+        scopes = self._enclosing(reference)
+        if not scopes:
+            return self._module_aliases
+        layers: list[Mapping[str, str]] = []
         entered_function = False
         entered_class = False
-        for scope in self._enclosing(reference):
-            if not _within(field(scope, "body"), reference):
-                self._merge_header_shadow(aliases, scope, reference)
+        for scope in scopes:
+            in_body = _within(field(scope, "body"), reference)
+            if not in_body:
+                self._append_header_shadow(layers, scope, reference)
                 continue
             if scope.type == "class_definition":
                 if entered_function or entered_class:
@@ -133,47 +189,44 @@ class ImportAliases:
                 entered_class = True
             else:
                 entered_function = True
-            self._merge_scope_imports(aliases, scope)
-            self._merge_shadow(aliases, scope, reference)
-        self._merge_module(aliases)
-        return MappingProxyType(aliases)
+            self._append_body_layers(layers, scope, reference)
+        layers.append(self._module_aliases)
+        return _LayeredAliases(tuple(layers))
 
-    def _merge_scope_imports(self, aliases: dict[str, str], scope: Node) -> None:
-        for name, qualified in self._scopes.get(scope.id, {}).items():
-            aliases.setdefault(name, qualified)
+    def _append_header_shadow(
+        self, layers: list[Mapping[str, str]], scope: Node, reference: Node
+    ) -> None:
+        shadow = self._hidden_bindings(scope, reference)
+        if shadow is not None:
+            layers.append(shadow)
 
-    def _merge_shadow(self, aliases: dict[str, str], scope: Node, reference: Node) -> None:
-        bindings = self._bindings.get(scope.id)
-        if bindings is None:
-            return
-        for name in self._hidden_bindings(scope, bindings, reference):
-            aliases.setdefault(name, _LOCAL)
+    def _append_body_layers(
+        self, layers: list[Mapping[str, str]], scope: Node, reference: Node
+    ) -> None:
+        imports = self._scopes.get(scope.id)
+        if imports is not None:
+            layers.append(imports)
+        shadow = self._hidden_bindings(scope, reference)
+        if shadow is not None:
+            layers.append(shadow)
 
-    def _merge_header_shadow(self, aliases: dict[str, str], scope: Node, reference: Node) -> None:
-        if scope.type == "function_definition":
-            self._merge_shadow(aliases, scope, reference)
-
-    def _merge_module(self, aliases: dict[str, str]) -> None:
-        for name, qualified in self._module.items():
-            aliases.setdefault(name, qualified)
-
-    def _hidden_bindings(
-        self, scope: Node, bindings: _FunctionBindings, reference: Node
-    ) -> frozenset[str]:
+    def _hidden_bindings(self, scope: Node, reference: Node) -> Mapping[str, str] | None:
         if _within(field(scope, "body"), reference):
-            return bindings.parameters | bindings.type_parameters
+            return self._hidden.get(scope.id)
         if _within(field(scope, "type_parameters"), reference) or _within(
             field(scope, "return_type"), reference
         ):
-            return bindings.type_parameters
+            return self._typed.get(scope.id)
         parameters = field(scope, "parameters")
         if (
             parameters is not None
             and _within(parameters, reference)
             and not _default_value(parameters, reference)
         ):
-            return bindings.type_parameters
-        return frozenset()
+            if scope.type == "lambda":
+                return self._hidden.get(scope.id)
+            return self._typed.get(scope.id)
+        return None
 
     def _enclosing(self, reference: Node) -> tuple[Node, ...]:
         scopes: list[Node] = []
