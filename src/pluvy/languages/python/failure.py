@@ -38,11 +38,16 @@ _NON_VALUE_ANCESTORS = frozenset(
 )
 
 
-def _capture_type(clause: Node) -> Node | None:
-    return next(
-        (child for child in clause.named_children if child.type not in _CLAUSE_AUXILIARIES),
-        None,
-    )
+def _capture_types(clause: Node) -> tuple[Node, ...]:
+    """Return direct exception type nodes without auxiliary syntax or handler body."""
+    return tuple(child for child in clause.named_children if child.type not in _CLAUSE_AUXILIARIES)
+
+
+def _has_header_error(clause: Node) -> bool:
+    """Return whether a direct clause child outside the handler block has a parse error."""
+    if not clause.has_error:
+        return False
+    return any(child.type != "block" and child.has_error for child in clause.children)
 
 
 def _unwrapped(node: Node) -> Node:
@@ -76,6 +81,22 @@ def _wide_type(declared: Node) -> Node | None:
             if child.type == "identifier" and node_text(child) in _WIDE_TYPES:
                 return child
     return None
+
+
+def _wide_handler(clause: Node) -> str | None:
+    """Return the handler spelling when a clause captures a wide exception type."""
+    captures = _capture_types(clause)
+    if not captures:
+        return "except"
+    if len(captures) > 1 and _has_header_error(clause):
+        captures = captures[:1]
+    declared = tuple(_declared_type(capture) for capture in captures)
+    wider = tuple(_unwrapped(node) for node in declared)
+    if not any(_wide_type(node) is not None for node in wider):
+        return None
+    if len(wider) == 1:
+        return f"except {node_text(wider[0])}"
+    return f"except {', '.join(node_text(node) for node in declared)}"
 
 
 def _handler_block(clause: Node) -> Node | None:
@@ -278,17 +299,12 @@ class PythonFailureSyntax:
         for clause in walk(root):
             if clause.type != "except_clause":
                 continue
+            handler = _wide_handler(clause)
+            if handler is None:
+                continue
             block = _handler_block(clause)
             if block is None or _has_raise(block) or _has_propagation(clause, block):
                 continue
-            capture = _capture_type(clause)
-            if capture is None:
-                handler = "except"
-            else:
-                declared = _unwrapped(_declared_type(capture))
-                if _wide_type(declared) is None:
-                    continue
-                handler = f"except {node_text(declared)}"
             handlers.append(SwallowedHandler(clause, handler))
         return tuple(handlers)
 
