@@ -73,10 +73,11 @@ takes precedence over a reference with the same language and path.
 Java is registered through the same composition. Its grammar interpretation
 and type policy live in `languages/java/`; shared engines never import that
 package. `JavaSemanticSyntax.for_session()` shallow-copies (`copy.copy`) the
-composed adapter—preserving subclasses and instance configuration—and resets an
-independent session-scoped `_overload_tables` cache (grouped by snapshot root
-`context.root.id` and enclosing class-body `parent.id`) so overload counting
-stays isolated to the active `AnalysisSession`. `JavaTypeChecks` (used by
+composed adapter—preserving subclasses and instance configuration—and resets
+independent session-scoped `_overload_tables` and `_method_source_tables` caches
+(each grouped by snapshot root `context.root.id` and enclosing declaration
+container `parent.id`) so overload counting and JUnit `@MethodSource` lookup
+stay isolated to the active `AnalysisSession` with no cross-session leakage. `JavaTypeChecks` (used by
 `JavaTypeRule`) reuses `SemanticIndex.import_entries()` from the prepared
 context instead of constructing a fresh semantic adapter per type node.
 `BindingSyntax.inherited_types` returns `tuple[Node, ...]` so a language

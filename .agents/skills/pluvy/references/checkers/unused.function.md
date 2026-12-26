@@ -14,7 +14,7 @@ Declarations that keep an external-use contract are not reported as dead:
 | --- | --- |
 | Python | public module APIs; undecorated methods whose name starts with `test` directly on a class whose directly listed base is `TestCase` imported explicitly from `unittest` (`import unittest` with `unittest.TestCase`, `import unittest as ut` with `ut.TestCase`, or `from unittest import TestCase`/`as X` with that local name); recognized runtime entry points; and declaration-only signatures. Only direct imports at module top level count; nested imports inside `if`, `try`, `TYPE_CHECKING` or functions do not establish entry evidence. Indirect TestCase subclasses, `test_*` methods on ordinary classes and non-`test`-prefixed helper methods on TestCase subclasses remain reportable. |
 | Go, JavaScript, TypeScript and TSX | exported functions, plus recognized runtime entry points and declaration-only signatures. |
-| Java | declarations that carry no modifier block, carry an annotation, are overloaded (more than one method with the same name in the enclosing type) or are not `private`, constructors included. Only a private, unannotated, unoverloaded declaration with no resolved reference is a candidate. |
+| Java | declarations that carry no modifier block, carry an annotation, are overloaded (more than one method with the same name in the enclosing type), are not `private`, or are `private` static/instance factory methods named by a sibling JUnit 5 `@MethodSource` annotation in the same enclosing type body (including enum bodies), constructors included. Only a private, unannotated, unoverloaded declaration with no resolved reference or qualifying `@MethodSource` reference is a candidate. |
 
 Callers, closures and literal imports resolve through the selected snapshot view.
 An unresolved member read or protocol dispatch defers same-named member candidates
@@ -26,6 +26,23 @@ a repository-wide unused declaration; review candidates before changing code.
 Java method references count as resolved references, and project evidence resolves
 explicit class imports, same-directory package peers and `extends`/`implements`
 contracts.
+
+Within the same enclosing type body (including enum bodies), `private` static or
+instance factory methods referenced by a sibling JUnit 5 `@MethodSource`
+annotation count as external-use entry points when named by a plain string
+literal (`"factory"`, `value = "factory"`), a string-literal array (`{"a", "b"}`,
+`value = {"a", "b"}`), or no-argument `@MethodSource` (defaulting to the
+annotated test method's own name). Recognition requires explicit JUnit evidence:
+either the fully qualified `@org.junit.jupiter.params.provider.MethodSource`
+annotation, a non-static single-type import
+`org.junit.jupiter.params.provider.MethodSource` (not shadowed by an enclosing
+member type named `MethodSource`), or a wildcard import
+`org.junit.jupiter.params.provider.*` not shadowed by a same-named single-type
+import, single static import, same-file top-level type, or enclosing member type.
+External class factory references containing `#`, string concatenations or other
+non-literal expressions, string literals with escape sequences, non-JUnit
+`@MethodSource` annotations, and shadowed simple names remain conservatively
+reportable.
 
 #### Rust
 
