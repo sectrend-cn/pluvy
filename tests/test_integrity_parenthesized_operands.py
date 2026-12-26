@@ -3,6 +3,7 @@
 import pytest
 
 from pluvy.engine import check
+from pluvy.plugins.builtins import builtin_deletion_gate
 from pluvy.policy.models import Policy
 from pluvy.source import Language, Source
 
@@ -97,12 +98,18 @@ fn test_shapes() {
 """
 
 
-def _tautologies(language: Language, code: str) -> list[tuple[str, int, str]]:
+def _integrity_findings(language: Language, code: str) -> list[tuple[str, int, str]]:
     source = Source(_TEST_PATHS[language], code.encode(), language)
     return [
         (finding.rule, finding.line, finding.severity)
         for finding in check(source, Policy())
-        if finding.rule == "test.tautology"
+        if finding.rule.startswith("test.")
+    ]
+
+
+def _tautologies(language: Language, code: str) -> list[tuple[str, int, str]]:
+    return [
+        finding for finding in _integrity_findings(language, code) if finding[0] == "test.tautology"
     ]
 
 
@@ -183,3 +190,46 @@ def test_rust_parenthesized_operands_keep_whole_tuple_and_array_bytes() -> None:
 
 def test_rust_generic_operands_keep_turbofish_commas_inside_one_argument() -> None:
     assert _tautologies(Language.RUST, _RUST_GENERIC_OPERANDS) == _lines(3, 4, 5, 6, 7, 8, 9, 11)
+
+
+@pytest.mark.parametrize(
+    "language",
+    [Language.JAVASCRIPT, Language.TYPESCRIPT, Language.TSX],
+    ids=["javascript", "typescript", "tsx"],
+)
+def test_parenthesized_callbacks_remain_test_declarations(language: Language) -> None:
+    code = (
+        'test("arrow", (() => expect(1).toBe(1)));\n'
+        'test("function", ((function () { expect(1).toBe(1); })));\n'
+    )
+    assert _tautologies(language, code) == _lines(1, 2)
+    assert _integrity_findings(language, 'test("empty", (() => {}));\n') == [
+        ("test.vacuous", 1, "error")
+    ]
+
+
+@pytest.mark.parametrize(
+    ("language", "path"),
+    [
+        (Language.JAVASCRIPT, "sample.test.js"),
+        (Language.TYPESCRIPT, "sample.test.ts"),
+        (Language.TSX, "sample.test.tsx"),
+    ],
+    ids=["javascript", "typescript", "tsx"],
+)
+def test_parenthesized_callback_does_not_report_test_deletion(
+    language: Language, path: str
+) -> None:
+    gate = builtin_deletion_gate()
+    baseline = Source(
+        path,
+        b'test("x", () => {\n  expect(1).toBe(1);\n});\n',
+        language,
+    )
+    current = Source(
+        path,
+        b'test("x", (() => {\n  expect(1).toBe(1);\n}));\n',
+        language,
+    )
+    findings = gate.evaluate((), (baseline,), (current,), (path,), Policy())
+    assert [finding for finding in findings if finding.rule == "test.deletion"] == []

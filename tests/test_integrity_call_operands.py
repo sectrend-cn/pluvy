@@ -113,6 +113,18 @@ def test_python_non_call_mirrors_remain_tautologies(code: str) -> None:
             _javascript("assert.deepStrictEqual(f(), f());"),
             id="assert-deep-strict-equal",
         ),
+        pytest.param(
+            _javascript("expect(new Date()).toBe(new Date());"),
+            id="expect-new",
+        ),
+        pytest.param(
+            _javascript("expect((new Date())).toBe(new Date());"),
+            id="expect-parenthesized-new",
+        ),
+        pytest.param(
+            _javascript("assert.strictEqual(new Date(), new Date());"),
+            id="assert-strict-equal-new",
+        ),
     ],
 )
 def test_javascript_call_operands_are_not_tautologies(language: Language, code: str) -> None:
@@ -164,6 +176,22 @@ def test_javascript_non_call_mirrors_remain_tautologies(language: Language, code
             id="junit4-message",
         ),
         pytest.param((), "assert service.run() == service.run();", id="assert-statement"),
+        pytest.param(
+            ("import static org.junit.jupiter.api.Assertions.assertSame;",),
+            "assertSame(new CTest(), new CTest());",
+            id="same-new",
+        ),
+        pytest.param(
+            ("import static org.junit.jupiter.api.Assertions.assertEquals;",),
+            "assertEquals(new CTest(), new CTest());",
+            id="equal-new",
+        ),
+        pytest.param((), "assert new CTest() == new CTest();", id="assert-statement-new"),
+        pytest.param(
+            ("import static org.junit.jupiter.api.Assertions.assertSame;",),
+            "assertSame((new CTest()), new CTest());",
+            id="same-parenthesized-new",
+        ),
     ],
 )
 def test_java_call_operands_are_not_tautologies(imports: tuple[str, ...], statement: str) -> None:
@@ -191,6 +219,18 @@ def test_java_call_operands_are_not_tautologies(imports: tuple[str, ...], statem
             "assertTrue(true);",
             _lines(4),
             id="assert-true",
+        ),
+        pytest.param(
+            ("import static org.junit.jupiter.api.Assertions.assertEquals;",),
+            "assertEquals(a.b, a.b);",
+            _lines(4),
+            id="equal-attribute",
+        ),
+        pytest.param(
+            ("import static org.junit.jupiter.api.Assertions.assertSame;",),
+            "assertSame(x, x);",
+            _lines(4),
+            id="same-variable",
         ),
     ],
 )
