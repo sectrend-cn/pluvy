@@ -92,7 +92,9 @@ def _mirrored(left: Node, right: Node) -> bool:
     right = _unwrapped(right)
     return (
         left.type != "call_expression"
+        and left.type != "new_expression"
         and right.type != "call_expression"
+        and right.type != "new_expression"
         and node_text(left) == node_text(right)
     )
 
@@ -209,8 +211,9 @@ def _is_print(call: Node) -> bool:
 
 def _callback(call: Node) -> Node | None:
     for argument in reversed(_arguments(call)):
-        if argument.type in _CALLBACKS:
-            return argument
+        callback = _unwrapped(argument)
+        if callback.type in _CALLBACKS:
+            return callback
     return None
 
 
@@ -225,7 +228,7 @@ def _name(argument: Node) -> str:
 
 def _test_name(call: Node, callback: Node) -> str:
     for argument in _arguments(call):
-        if argument != callback:
+        if _unwrapped(argument) != callback:
             return _name(argument)
     return "unnamed test"
 
