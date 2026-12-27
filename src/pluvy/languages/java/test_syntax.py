@@ -63,17 +63,22 @@ def _call_name(call: Node) -> str:
     return node_text(name) if name is not None else ""
 
 
+def _annotation_name(annotation: Node) -> Node | None:
+    name = field(annotation, "name")
+    if name is not None and name.type == "scoped_identifier":
+        return field(name, "name")
+    return name
+
+
 def _has_test_annotation(method: Node) -> bool:
     modifiers = next((child for child in method.named_children if child.type == "modifiers"), None)
     if modifiers is None:
         return False
     return any(
         node.type in _ANNOTATIONS
-        and any(
-            child.type == "identifier" and node_text(child) == _TEST_ANNOTATION
-            for child in walk(node)
-        )
-        for node in walk(modifiers)
+        and (name := _annotation_name(node)) is not None
+        and node_text(name) == _TEST_ANNOTATION
+        for node in modifiers.named_children
     )
 
 
@@ -214,7 +219,9 @@ def _mirrored(left: Node, right: Node) -> bool:
     right = _unwrapped(right)
     return (
         left.type != "method_invocation"
+        and left.type != "object_creation_expression"
         and right.type != "method_invocation"
+        and right.type != "object_creation_expression"
         and node_text(left) == node_text(right)
     )
 
@@ -238,7 +245,7 @@ def _pair_mirrored(call: Node, sources: _AssertionSources, name: str) -> bool:
 
 
 def _assert_statement_mirrored(statement: Node) -> bool:
-    expressions = statement.named_children
+    expressions = tuple(child for child in statement.named_children if child.type not in _COMMENTS)
     if not expressions:
         return False
     expression = _unwrapped(expressions[0])
