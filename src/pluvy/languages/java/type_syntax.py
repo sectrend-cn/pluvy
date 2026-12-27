@@ -66,10 +66,21 @@ class JavaTypeChecks:
             return BROAD_TYPE.name, "Use a concrete contract instead of Object"
         if parent is not None and parent.type == "generic_type":
             return None
+        if self._class_literal_type(node):
+            return None
         package, _, simple = name.rpartition(".")
         if package in {"java.lang", "java.util"} and simple in _RAW_COLLECTIONS:
             return BROAD_TYPE.name, f"Declare concrete type arguments for {simple}"
         return None
+
+    @staticmethod
+    def _class_literal_type(node: Node) -> bool:
+        """Report a type node that directly names the type of a class literal."""
+        parent = node.parent
+        while parent is not None and parent.type == "array_type":
+            node = parent
+            parent = node.parent
+        return parent is not None and parent.type == "class_literal"
 
     def _standard_name(self, node: Node, source: Source) -> str:
         name = spelling(node, source)

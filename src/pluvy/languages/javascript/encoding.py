@@ -5,7 +5,6 @@ from tree_sitter import Node
 from pluvy.languages.alias_syntax import GrammarNames
 from pluvy.languages.encoding_syntax import GrammarEncoding
 from pluvy.languages.javascript.encoding_members import JavaScriptInstanceOutputs
-from pluvy.parsing.treesitter import field
 from pluvy.semantics.aliases import QualifiedNames
 from pluvy.semantics.index import SemanticIndex
 
@@ -55,9 +54,5 @@ class JavaScriptEncodingSyntax(GrammarEncoding):
             return True
         if name not in self.file_names:
             return False
-        call = callee.parent
-        arguments = field(call, "arguments") if call is not None else None
-        if arguments is None or arguments.named_child_count < 2:
-            return False
-        payload = arguments.named_children[1]
-        return payload.start_byte <= value.start_byte and value.end_byte <= payload.end_byte
+        slot = self.argument(callee, value)
+        return slot is not None and slot.kind == "positional" and slot.position == 1

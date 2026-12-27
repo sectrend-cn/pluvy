@@ -82,7 +82,13 @@ class GrammarEncoding:
                 return None
             if argument == selected:
                 return ParameterSlot("positional", position)
-            if argument.type not in {"keyword_argument", "comment"}:
+            if argument.type not in {
+                "keyword_argument",
+                "comment",
+                "line_continuation",
+                "line_comment",
+                "block_comment",
+            }:
                 position += 1
         return None
 

@@ -7,6 +7,7 @@ from tree_sitter import Node
 from pluvy.analysis.context import TreeContext
 from pluvy.languages.rust.imports import PATHS
 from pluvy.languages.rust.paths import _qualified_path
+from pluvy.languages.rust.syntax import _children
 from pluvy.parsing.treesitter import field, spelling
 from pluvy.policy.type_options import ASSERTION
 from pluvy.semantics.aliases import QualifiedNames
@@ -80,7 +81,7 @@ class RustTypeChecks:
         return self._path_value(node)
 
     def _cast(self, node: Node, source: Source) -> tuple[str, str] | None:
-        target = field(node, "type")
+        target = _cast_target(node)
         if target is None or target.type != "pointer_type":
             return None
         message = (
@@ -96,6 +97,19 @@ class RustTypeChecks:
         if _qualified_path(node, self.names) in _TRANSMUTE:
             return ASSERTION.name, "Preserve or validate the contract instead of transmuting it"
         return None
+
+
+def _cast_target(node: Node) -> Node | None:
+    """Read a cast target through single-element or parenthesized wrappers."""
+    current = field(node, "type")
+    while current is not None and current.type in {"tuple_type", "parenthesized_type"}:
+        if any(child.type == "," for child in current.children):
+            return None
+        children = _children(current)
+        if len(children) != 1:
+            return None
+        current = children[0]
+    return current
 
 
 def _import_path(node: Node) -> bool:

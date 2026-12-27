@@ -340,6 +340,18 @@ def test_cli_uses_broad_checker_switch_for_json(
         "    print(json.dumps({'count': 1}), file=stream)",
         "with open('out.json', mode='a') as stream:\n"
         "    print(json.dumps({'count': 1}), file=stream)",
+        "import io\nwith io.StringIO() as stream, open('out.json', 'w') as stream:\n"
+        "    stream.write(json.dumps({'count': 1}))",
+        "import io\nwith io.StringIO() as stream, open('out.json', 'w') as stream:\n"
+        "    print(json.dumps({'count': 1}), file=stream)",
+        "import io\nfrom contextlib import nullcontext\n"
+        "with open('log', 'w') as stream, "
+        "nullcontext(stream.write(json.dumps({'count': 1}))) as size, "
+        "io.StringIO() as stream:\n    pass",
+        "import io\nfrom contextlib import nullcontext\n"
+        "with open('log', 'w') as stream, "
+        "nullcontext(print(json.dumps({'count': 1}), file=stream)) as size, "
+        "io.StringIO() as stream:\n    pass",
         "with (open('out.json', 'w') as stream):\n    stream.write(json.dumps({'count': 1}))",
         "import builtins\nbuiltins.print(json.dumps({'count': 1}))",
         "emit = print\nemit(json.dumps({'count': 1}))",
@@ -357,6 +369,18 @@ def test_proven_json_output_is_permitted(body: str) -> None:
         "def send(print: Printer) -> None:\n    print(json.dumps({}))",
         "import io\nbuffer = io.StringIO()\nbuffer.write(json.dumps({}))",
         "import io\nprint(json.dumps({}), file=io.StringIO())",
+        "import io\nwith open('log', 'w') as value, io.StringIO() as value:\n"
+        "    value.write(json.dumps({}))",
+        "import io\nwith open('log', 'w') as value, io.StringIO() as value:\n"
+        "    print(json.dumps({}), file=value)",
+        "import io\nfrom contextlib import nullcontext\n"
+        "with io.StringIO() as stream, "
+        "nullcontext(stream.write(json.dumps({}))) as size, "
+        "open('out', 'w') as stream:\n    pass",
+        "import io\nfrom contextlib import nullcontext\n"
+        "with io.StringIO() as stream, "
+        "nullcontext(print(json.dumps({}), file=stream)) as size, "
+        "open('out', 'w') as stream:\n    pass",
         "sink.write(json.dumps({}))",
         "sink.write_text(json.dumps({}))",
         "def send(open: Opener) -> None:\n    with open('out', 'w') as stream:\n"

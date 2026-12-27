@@ -87,17 +87,18 @@ class PythonOutputs:
         return self._writable_open(expression) if expression is not None else None
 
     def _binding_expression(self, clause: Node, receiver: Node) -> Node | None:
+        expression: Node | None = None
         for item in clause.named_children:
             value = field(item, "value")
-            if value is None:
+            if value is None or value.end_byte > receiver.start_byte:
                 continue
             pattern = _unwrapped(value)
             alias = field(pattern, "alias")
             if alias is None:
                 continue
             if self.names.index.text(alias) == self.names.index.text(receiver):
-                return pattern.named_children[0]
-        return None
+                expression = pattern.named_children[0]
+        return expression
 
     def _writable_open(self, node: Node) -> bool:
         callee = field(node, "function") if node.type == "call" else None

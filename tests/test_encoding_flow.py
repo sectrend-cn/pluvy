@@ -48,6 +48,12 @@ def _broad(code: str, language: Language, policy: Policy = _DEFAULT_POLICY) -> t
         "const console = custom; console.log(JSON.stringify({}));",
         "import * as fs from 'custom'; fs.writeFileSync('out', JSON.stringify({}));",
         "import * as fs from 'node:fs'; fs.writeFileSync(JSON.stringify({}), 'payload');",
+        "import * as fs from 'node:fs'; fs.writeFileSync(/* path */ JSON.stringify(4), 'd');",
+        "import * as fs from 'node:fs'; fs.writeFileSync(...args, JSON.stringify({}));",
+        "import * as fs from 'node:fs'; const body = JSON.stringify({}); "
+        "fs.writeFileSync('out', ...args, body);",
+        "import * as fs from 'fs/promises'; fs.writeFile(JSON.stringify(4), 'out');",
+        "import * as fs from 'node:fs/promises'; fs.writeFile(JSON.stringify(4), 'out');",
     ],
 )
 def test_internal_encoding_and_round_trips_are_reported(dialect: Language, code: str) -> None:
@@ -66,6 +72,9 @@ def test_internal_encoding_and_round_trips_are_reported(dialect: Language, code:
         "const body = JSON.stringify({}); console.log(body); console.error(body);",
         "process.stdout.write(JSON.stringify({}));",
         "import * as fs from 'node:fs'; fs.writeFileSync('out', JSON.stringify({}));",
+        "import * as fs from 'node:fs'; fs.writeFileSync('b', /* payload */ JSON.stringify(2));",
+        "import * as fs from 'fs/promises'; fs.writeFile('out', JSON.stringify({}));",
+        "import * as fs from 'node:fs/promises'; fs.writeFile('out', JSON.stringify({}));",
         "import { writeFileSync as write } from 'fs'; write('out', JSON.stringify({}));",
         "import { writeFile } from 'node:fs/promises'; writeFile('out', JSON.stringify({}));",
         "const JSON = codec; const body = JSON.stringify({});",

@@ -10,6 +10,10 @@ from pluvy.semantics.aliases import QualifiedNames
 from pluvy.semantics.index import SemanticIndex
 
 
+def _significant_children(node: Node) -> tuple[Node, ...]:
+    return tuple(child for child in node.named_children if not child.is_extra)
+
+
 class GoEncodingNames(GrammarNames):
     """A single-expression assignment retains an imported callable's identity."""
 
@@ -40,7 +44,7 @@ class GoEncodingSyntax(GrammarEncoding):
 
     def _payload_target(self, node: Node) -> Node | None:
         values = node.parent
-        if values is None or values.named_children != [node]:
+        if values is None or _significant_children(values) != (node,):
             return None
         statement = values.parent
         if statement is None or statement.type not in {
@@ -51,9 +55,12 @@ class GoEncodingSyntax(GrammarEncoding):
         if values != field(statement, "right"):
             return None
         targets = field(statement, "left")
-        if targets is None or len(targets.named_children) != 2:
+        if targets is None:
             return None
-        target = targets.named_children[0]
+        target_children = _significant_children(targets)
+        if len(target_children) != 2:
+            return None
+        target = target_children[0]
         return target if target.type == "identifier" and target.text != b"_" else None
 
     def terminal(self, callee: Node, value: Node, names: QualifiedNames) -> bool:
