@@ -8,6 +8,7 @@ from tree_sitter import Node
 from pluvy.analysis.context import TreeContext
 from pluvy.analysis.requirements import RuleRequirements
 from pluvy.diagnostics import Finding
+from pluvy.external_semantics.selection import DeclarationKey, LanguageExternalSemantics
 from pluvy.semantics.aliases import NameSyntax, QualifiedNames
 from pluvy.semantics.boundaries import BoundaryEvidence
 from pluvy.semantics.encoding_members import InstanceOutputs
@@ -43,16 +44,27 @@ class EncodingDestinations:
     boundary: BoundaryEvidence
     syntax: EncodingSyntax
     options: EncodingOptions
+    semantics: LanguageExternalSemantics
+    context: TreeContext
 
     def classify(self, node: Node) -> Destination:
         callee = self.syntax.consumer(node, self.names.index)
-        if callee is not None:
-            name = self.syntax.qualified(callee, self.names)
-            if self.syntax.decoder(name) or name in self.options.decoders:
-                return "reject"
-            if self.syntax.terminal(callee, node, self.names) or self._configured(callee, node):
-                return "permit"
+        if callee is None:
+            return self.boundary.classify(node)
+        name = self.syntax.qualified(callee, self.names)
+        if self._decoder(name):
+            return "reject"
+        if self.syntax.terminal(callee, node, self.names) or self._configured(callee, node):
+            return "permit"
         return self.boundary.classify(node)
+
+    def _decoder(self, name: str) -> bool:
+        entry = self.semantics.decoder_apis.get(name)
+        if entry is not None:
+            if entry.key is not None:
+                self.context.record_external_semantic_match(entry.key)
+            return True
+        return self.syntax.decoder(name) or name in self.options.decoders
 
     def _configured(self, callee: Node, value: Node) -> bool:
         name = self.syntax.qualified(callee, self.names)
@@ -78,11 +90,22 @@ class EncodingDestinations:
 
 
 @dataclass(frozen=True)
+class _CallIdentity:
+    """Bind one invocation node to the names used for recognition and messages."""
+
+    node: Node
+    callee: Node
+    name: str
+    member: str
+
+
+@dataclass(frozen=True)
 class _EncoderHit:
     """Resolve one recognized encoder to its message identity and flow shape."""
 
     display: str
-    member_level: bool
+    member_level: bool = False
+    keys: tuple[DeclarationKey, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -100,18 +123,28 @@ class EncodingRule:
         index = boundary.index
         names = QualifiedNames(index, self.syntax.names)
         options = context.policy.checkers.type_broad.encoding
-        outputs = ValueFlow(index, EncodingDestinations(names, boundary, self.syntax, options))
+        semantics = context.require_external_semantics().for_language(context.source.language)
+        destinations = EncodingDestinations(
+            names, boundary, self.syntax, options, semantics, context
+        )
+        outputs = ValueFlow(index, destinations)
         findings: list[Finding] = []
         for node in context.nodes:
             callee = index.syntax.call(node)
             if callee is None:
                 continue
-            name = self.syntax.qualified(callee, names)
-            member = self._member(callee, index)
-            hit = self._hit(callee, name, member, options)
+            identity = _CallIdentity(
+                node=node,
+                callee=callee,
+                name=self.syntax.qualified(callee, names),
+                member=self._member(callee, index),
+            )
+            hit = self._hit(identity, index, options, semantics)
             if hit is None:
                 continue
-            if self._permitted(node, name, hit.member_level, names, outputs):
+            for key in hit.keys:
+                context.record_external_semantic_match(key)
+            if self._permitted(node, identity.name, hit.member_level, names, outputs):
                 continue
             findings.append(
                 Finding(
@@ -127,13 +160,64 @@ class EncodingRule:
         return tuple(findings)
 
     def _hit(
-        self, callee: Node, name: str, member: str, options: EncodingOptions
+        self,
+        identity: _CallIdentity,
+        index: SemanticIndex,
+        options: EncodingOptions,
+        semantics: LanguageExternalSemantics,
     ) -> _EncoderHit | None:
-        if self.syntax.encoder(name, callee) or options.encodes(name, ""):
-            return _EncoderHit(display=name, member_level=False)
-        if member and (options.encodes("", member) or self.syntax.member_encoder(member)):
-            return _EncoderHit(display=name or member, member_level=True)
+        named = self._named_hit(identity, index, options, semantics)
+        member = self._member_hit(identity, options, semantics)
+        if named is not None:
+            keys = (*named.keys, *(member.keys if member is not None else ()))
+            return _EncoderHit(display=named.display, keys=keys)
+        return member
+
+    def _named_hit(
+        self,
+        identity: _CallIdentity,
+        index: SemanticIndex,
+        options: EncodingOptions,
+        semantics: LanguageExternalSemantics,
+    ) -> _EncoderHit | None:
+        entry = semantics.encoder_apis.get(identity.name)
+        if entry is not None and self._argument_count_matches(
+            entry.declaration.argument_count, identity.node, index
+        ):
+            keys = (entry.key,) if entry.key is not None else ()
+            return _EncoderHit(display=identity.name, keys=keys)
+        if self.syntax.encoder(identity.name, identity.callee):
+            return _EncoderHit(display=identity.name)
+        if options.encodes(identity.name, ""):
+            return _EncoderHit(display=identity.name)
         return None
+
+    def _member_hit(
+        self,
+        identity: _CallIdentity,
+        options: EncodingOptions,
+        semantics: LanguageExternalSemantics,
+    ) -> _EncoderHit | None:
+        entry = semantics.member_encoders.get(identity.member)
+        display = identity.name or identity.member
+        if entry is not None:
+            keys = (entry.key,) if entry.key is not None else ()
+            return _EncoderHit(display=display, member_level=True, keys=keys)
+        if not identity.member:
+            return None
+        if options.encodes("", identity.member):
+            return _EncoderHit(display=display, member_level=True)
+        if self.syntax.member_encoder(identity.member):
+            return _EncoderHit(display=display, member_level=True)
+        return None
+
+    def _argument_count_matches(
+        self, expected: int | None, node: Node, index: SemanticIndex
+    ) -> bool:
+        if expected is None:
+            return True
+        arguments = index.syntax.arguments(node)
+        return sum(1 for argument in arguments if not argument.is_extra) == expected
 
     def _member(self, callee: Node, index: SemanticIndex) -> str:
         member = index.syntax.member_parts(callee)[1]

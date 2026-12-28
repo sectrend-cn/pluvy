@@ -6,45 +6,14 @@ from pluvy.languages.alias_syntax import GrammarNames
 from pluvy.languages.encoding_syntax import GrammarEncoding
 from pluvy.languages.java.encoding_members import JavaInstanceOutputs
 from pluvy.languages.java.encoding_types import JavaEncodingTypes
-from pluvy.parsing.treesitter import field
 from pluvy.semantics.aliases import QualifiedNames
 from pluvy.semantics.index import SemanticIndex
 
 
 class JavaEncodingSyntax(GrammarEncoding):
-    """Recognize imported Gson/Jackson receivers and explicitly configured APIs."""
+    """Resolve imported serializer receivers and standard stream output slots."""
 
     names = GrammarNames(frozenset({"System"}))
-    encoders = frozenset(
-        {
-            "com.google.gson.Gson.toJson",
-            "com.fasterxml.jackson.databind.ObjectMapper.writeValueAsString",
-            "com.fasterxml.jackson.databind.ObjectMapper.writeValueAsBytes",
-        }
-    )
-    decoders = frozenset(
-        {
-            "com.google.gson.Gson.fromJson",
-            "com.fasterxml.jackson.databind.ObjectMapper.readValue",
-            "com.fasterxml.jackson.databind.ObjectMapper.readTree",
-        }
-    )
-
-    def encoder(self, name: str, callee: Node) -> bool:
-        if name != "com.google.gson.Gson.toJson":
-            return super().encoder(name, callee)
-        arguments = field(callee, "arguments")
-        return (
-            arguments is not None
-            and len(
-                [
-                    child
-                    for child in arguments.named_children
-                    if child.type not in {"line_comment", "block_comment"}
-                ]
-            )
-            == 1
-        )
 
     def qualified(self, callee: Node, names: QualifiedNames) -> str:
         qualified = names.qualified(callee)

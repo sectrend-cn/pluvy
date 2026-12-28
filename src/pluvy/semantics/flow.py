@@ -47,7 +47,7 @@ class ValueFlow:
             and self.index.syntax.single_value(symbol.value) == origin
             and len(symbol.writes) == 1
             and bool(symbol.reads)
-            and all(self.permitted(read, frozenset({origin.id})) for read in symbol.reads)
+            and all([self.permitted(read, frozenset({origin.id})) for read in symbol.reads])
         )
 
     def _forwarded(self, node: Node, seen: frozenset[int]) -> bool:
@@ -59,5 +59,5 @@ class ValueFlow:
             and symbol.value == node
             and len(symbol.writes) == 1
             and bool(symbol.reads)
-            and all(self.permitted(read, seen) for read in symbol.reads)
+            and all([self.permitted(read, seen) for read in symbol.reads])
         )

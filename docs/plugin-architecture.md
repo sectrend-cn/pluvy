@@ -14,7 +14,7 @@ compatibility behavior.
 | Grammar interpretation | Language adapters implement the consuming domain's narrow syntax protocols |
 | Rule behavior | `RuleBundle` consumes `TreeContext` and declares identity, API version, diagnostic IDs and `RuleRequirements` |
 | Checker configuration | Owner-local typed fragments declare schemas and identities; `policy.models.Checkers` explicitly composes them; `PolicyDocument` and `Policy` share `_PolicySettings` to separate disk policy schema from runtime profiles |
-| External semantics | `external_semantics/` (`declarations.py`, `catalog.py`, `selection.py`, `profiles/*.json`) defines strict profile contracts, loads packaged JSON profiles via `importlib.resources` and compiles immutable `ExternalSemantics` views indexed by open `Language` identity alongside mutable `ExternalSemanticUsage` |
+| External semantics | `external_semantics/` (`declarations.py`, `catalog.py`, `selection.py`, `profiles/*.json`) defines the 8 typed declaration primitives discriminated by `kind`, loads packaged JSON profiles via `importlib.resources` and compiles immutable `ExternalSemantics` views (`IndexedDeclaration` + `MappingProxyType` O(1) lookup maps) indexed by open `Language` identity alongside mutable `ExternalSemanticUsage` |
 | Project policy loading | `ProjectPolicy` (`project_policy.py`) validates disk or index `PolicyDocument` settings with sibling `external_semantics/*.json` profiles, enforces `--staged` freeze protection and assembles `Policy` via `PolicyDocument.with_profiles()` |
 | Application policy | `AnalysisProfile` specifies required diagnostic coverage and explicitly unavailable optional analysis |
 | Composition | `plugins/builtins.py` connects language adapters, shared rules and language-specific checks |
@@ -68,11 +68,22 @@ construction and dispatches on no language identity; the CLI, snapshot,
 project-policy loading and Git-blob infrastructure (`cli.py`, `snapshots.py`,
 `project_policy.py`, `git_blobs.py`) stay outside domain analysis.
 Declarative external semantics live in their dedicated `external_semantics/`
-domain: `declarations.py` stays independent of tree-sitter, language plugins,
-parsing, analysis and semantics; `catalog.py` loads packaged `profiles/*.json`
-through `importlib.resources` without hardcoding profile names; `selection.py`
+domain: `declarations.py` defines eight strict `Contract` primitives
+(`SiblingMethodReference`, `FieldConsumer`, `EncoderApi`, `MemberEncoder`,
+`DecoderApi`, `ErasedType`, `TypeParameterFactory` and `TypeAssertionApi`)
+united under `ExternalDeclaration` (discriminated by `kind`) while staying
+independent of tree-sitter, language plugins, parsing, analysis and semantics;
+`catalog.py` loads packaged `profiles/*.json` through `importlib.resources`
+without hardcoding profile names; `selection.py` wraps each compiled declaration
+in a single generic `IndexedDeclaration[DeclarationT: ExternalDeclaration]`
+(preserving `type IndexedSiblingMethodReference = IndexedDeclaration[SiblingMethodReference]`),
 compiles immutable `ExternalSemantics` views keyed by open `Language` identity
-and tracks project-owned declaration matches in `ExternalSemanticUsage`. Neither
+with `MappingProxyType`-backed O(1) per-kind lookup maps on
+`LanguageExternalSemantics` (`field_consumers`, `encoder_apis`,
+`member_encoders`, `decoder_apis`, `erased_types`, `erased_type_names`,
+`type_parameter_factories`, `type_assertion_apis`, plus
+`sibling_method_references`) so hot paths avoid branching on `kind`, and tracks
+project-owned declaration matches in `ExternalSemanticUsage`. Neither
 `policy/*` nor `languages/*` imports `external_semantics.catalog`, and
 `policy/*` does not import `importlib.resources`. In `policy/models.py`,
 `PolicyDocument` and `Policy` share `_PolicySettings`: disk `PolicyDocument`
@@ -85,11 +96,40 @@ once and creates `ExternalSemanticUsage()`, attaching both to every parsed
 `TreeContext` (which exposes `require_external_semantics()` and
 `record_external_semantic_match()`); `ConfiguredModuleUsage._narrowed_policy()`
 uses `model_copy(update=...)` so `external_semantics` is preserved across
-narrowed checks. Snapshot identity includes content
+narrowed checks. In shared serialization analysis (`semantics/encoding.py`),
+`EncodingRule` keeps the `EncodingSyntax` protocol's public signatures unchanged
+and composes encoders, member encoders and decoders as the union of language
+standard-library syntax (`EncodingSyntax`), the active language's
+`LanguageExternalSemantics` view and user-configured `EncodingOptions`
+(verifying `EncoderApi.argument_count` via `index.syntax.arguments(node)`
+excluding `is_extra` nodes, and keeping `EncodingDestinations.classify()`'s
+decoder-rejection-first order without expanding `third_party_modules`);
+`ValueFlow.binding_permitted()` and `ValueFlow._forwarded()` (`semantics/flow.py`)
+evaluate every read eagerly so an earlier failed read does not short-circuit
+`decoder_api` liveness recording. Snapshot identity includes content
 and grammar, so staged and working-tree sources never share stale evidence.
 Conflicting contents for one semantic module within one execution are rejected
 explicitly, sessions reject a different policy, and a selected source snapshot
 takes precedence over a reference with the same language and path.
+
+Python follows the same composition under `languages/python/`.
+`languages/python/annotation_syntax.py` owns Python annotation syntax traversal
+and broad-annotation evidence (depending only on `type_syntax.py` and
+`import_aliases.py`), keeping `languages/python/rules.py` focused on rule
+orchestration (`PythonTypeRule` and pure-syntax `PythonImportRule`).
+`PythonExternalTypes` (`languages/python/type_syntax.py`) binds the active
+language's `erased_types`, `erased_type_names` and `type_assertion_apis` views
+with liveness recording, and `PythonTypeRule` executes external declaration
+matching before filtering findings through `boundary.contains(...)` so boundary
+exemptions do not suppress liveness evidence. `PythonResultSyntax`
+(`languages/python/result_syntax.py`) queries `type_parameter_factories`
+alongside standard `typing.TypeVar` without short-circuiting custom liveness,
+recording a match only when inference produces a non-`UNRESOLVED` result.
+`PythonSemanticSyntax.arguments()` (`languages/python/semantic_syntax.py`)
+overrides `SemanticNodes.arguments()` so an unparenthesized
+`generator_expression` argument (`codec.encode(x for x in items)`) is returned
+as a single argument `(arguments,)`, preserving `EncoderApi.argument_count`
+checks without changing `EncodingSyntax` signatures.
 
 Java is registered through the same composition. Its grammar interpretation
 and type policy live in `languages/java/`; shared engines never import that
@@ -211,7 +251,13 @@ holder; `languages/rust/modules.py` and `languages/rust/semantic_syntax.py` do
 not hold or call `_expand_use`. `exported` keeps `pub`/`pub(crate)`/`pub(super)`
 items, attributed items, trait and trait-impl methods, root `fn main` outside
 `lib.rs`, and `ModuleUses` reachability, while `implicit_use()` exempts
-`_`-prefixed names, matching rustc's dead-code conventions. Rust registers no
+`_`-prefixed names, matching rustc's dead-code conventions. Both
+`languages/rust/type_syntax.py` (`RustTypeChecks` and `_erased_type()`) and
+`languages/rust/semantic_syntax.py` (`RustSemanticSyntax.dictionary()`) share
+the compiled `erased_types` lookup from `LanguageExternalSemantics`, where a
+declaration's canonical `name` and each of its `aliases` (such as
+`serde_json::Value` and `serde_json::value::Value`) resolve to the same
+`IndexedDeclaration` and liveness key. Rust registers no
 failure-flow rule because it has no exception handlers.
 
 Shared semantic analysis exposes eleven narrow adapter hooks with safe defaults

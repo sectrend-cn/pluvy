@@ -35,7 +35,13 @@ class GrammarEncoding:
         return True
 
     def encoder(self, name: str, callee: Node) -> bool:
-        return name in self.encoders
+        """Recognize a configured serializer identity only at a call site with arguments."""
+        invocation = self.invocation(callee)
+        return (
+            name in self.encoders
+            and invocation is not None
+            and field(invocation, "arguments") is not None
+        )
 
     def member_encoder(self, member: str) -> bool:
         """Recognize receiver-independent member names declared by this grammar."""

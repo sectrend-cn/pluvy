@@ -1,19 +1,44 @@
 """Go field consumption retains negative evidence beside actual serialization."""
 
+from typing import Literal
+
 import pytest
 
+from pluvy.analysis.session import AnalysisSession
 from pluvy.engine import registry
+from pluvy.external_semantics.declarations import (
+    ConfiguredExternalProfile,
+    ExternalProfile,
+    ExternalSemanticsOptions,
+    FieldConsumer,
+)
+from pluvy.external_semantics.selection import DeclarationKey
+from pluvy.languages.go.semantic_syntax import GoSemanticSyntax
+from pluvy.plugins.builtins import tree_parser
 from pluvy.policy.models import Policy
+from pluvy.semantics.index import SemanticIndex
+from pluvy.semantics.project import ProjectUsage
 from pluvy.source import Language, Source
 
 
-def _unused(*files: tuple[str, str]) -> set[str]:
+def _unused_with_session(
+    policy: Policy, *files: tuple[str, str]
+) -> tuple[set[str], frozenset[DeclarationKey]]:
     sources = tuple(Source(path, code.encode(), Language.GO) for path, code in files)
-    return {
-        "Unused field '" + finding.message.split("'")[1] + "'"
-        for finding in registry().analyze_sources(sources, Policy())
-        if finding.rule == "unused.field"
-    }
+    session = AnalysisSession(policy)
+    findings = registry().analyze_sources(sources, policy, session=session)
+    return (
+        {
+            "Unused field '" + finding.message.split("'")[1] + "'"
+            for finding in findings
+            if finding.rule == "unused.field"
+        },
+        session.external_semantic_usage.matched(),
+    )
+
+
+def _unused(*files: tuple[str, str], policy: Policy | None = None) -> set[str]:
+    return _unused_with_session(policy if policy is not None else Policy(), *files)[0]
 
 
 @pytest.mark.parametrize("encoding", ["json", "xml"])
@@ -183,3 +208,138 @@ func (e Encoder) Marshal(v Value) {}
 func main() { json := Encoder{}; json.Marshal(Value{}) }
 """
     assert _unused(("main.go", code)) == {"Unused field 'Unread'"}
+
+
+_K8S_CONVERTER_SOURCE = """package main
+import "k8s.io/apimachinery/pkg/runtime"
+type Value struct { Read string; Hidden string `json:"-"` }
+func main() { runtime.DefaultUnstructuredConverter.ToUnstructured(&Value{}) }
+"""
+
+
+def test_default_k8s_profile_consumes_fields_without_liveness_match() -> None:
+    unused, matched = _unused_with_session(Policy(), ("main.go", _K8S_CONVERTER_SOURCE))
+    assert unused == {"Unused field 'Hidden'"}
+    assert matched == frozenset()
+
+
+def test_disabled_k8s_profile_stops_field_consumption() -> None:
+    policy = Policy(
+        external_semantics=ExternalSemanticsOptions(disable_builtin_profiles=("k8s-apimachinery",))
+    )
+    assert _unused(("main.go", _K8S_CONVERTER_SOURCE), policy=policy) == {
+        "Unused field 'Read'",
+        "Unused field 'Hidden'",
+    }
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        pytest.param("codec.ToFields(&Value{})", id="plain"),
+        pytest.param("codec.ToFields(/* value */ &Value{})", id="commented"),
+    ],
+)
+def test_custom_field_consumer_consumes_fields_and_records_liveness(call: str) -> None:
+    origin = "external_semantics/custom.json"
+    policy = Policy(
+        external_semantics=ExternalSemanticsOptions(
+            profiles=(
+                ConfiguredExternalProfile(
+                    profile=ExternalProfile(
+                        schema_version=1,
+                        id="custom-go",
+                        languages=("go",),
+                        declarations=(FieldConsumer(call="example/codec.ToFields"),),
+                    ),
+                    origin=origin,
+                ),
+            )
+        )
+    )
+    code = f"""package main
+import "example/codec"
+type Value struct {{ Read string; Hidden string `json:"-"` }}
+func main() {{ {call} }}
+"""
+    unused, matched = _unused_with_session(policy, ("main.go", code))
+    assert unused == {"Unused field 'Hidden'"}
+    assert matched == frozenset({(origin, "custom-go", 0)})
+
+
+def test_unwired_context_uses_empty_external_semantics_without_consuming() -> None:
+    parser = tree_parser(Language.GO)
+    source = Source("main.go", _K8S_CONVERTER_SOURCE.encode(), Language.GO)
+    context = parser.parse(source, Policy())
+    index = SemanticIndex(context, GoSemanticSyntax().for_session())
+    context.semantic_index = index
+    project = ProjectUsage((index,))
+    project.prepare()
+    assert project.evidence().contract_reads == frozenset()
+
+
+@pytest.mark.parametrize(
+    "declared_call,consumption,go_call,type_body,unused",
+    [
+        pytest.param(
+            "encoding/json.Marshal",
+            "json",
+            "json.Marshal(&Value{})",
+            """type Value struct { Read string; Hidden string `json:"-"` }""",
+            {"Unused field 'Hidden'"},
+            id="json",
+        ),
+        pytest.param(
+            "reflect.DeepEqual",
+            "json",
+            "reflect.DeepEqual(&Value{}, &Value{})",
+            """type Child struct { private string }
+type Value struct { Child *Child `json:"-"` }""",
+            set(),
+            id="deep-equal",
+        ),
+        pytest.param(
+            "encoding/xml.Marshal",
+            "json",
+            "xml.Marshal(Value{})",
+            """type Value struct { Read string; Hidden string `xml:"-"` }""",
+            {"Unused field 'Hidden'"},
+            id="xml",
+        ),
+    ],
+)
+def test_standard_library_consumer_shadowing_custom_declaration_records_liveness(
+    declared_call: str,
+    consumption: Literal["json"],
+    go_call: str,
+    type_body: str,
+    unused: set[str],
+) -> None:
+    origin = "external_semantics/custom.json"
+    policy = Policy(
+        external_semantics=ExternalSemanticsOptions(
+            profiles=(
+                ConfiguredExternalProfile(
+                    profile=ExternalProfile(
+                        schema_version=1,
+                        id="custom-go",
+                        languages=("go",),
+                        declarations=(FieldConsumer(call=declared_call, consumption=consumption),),
+                    ),
+                    origin=origin,
+                ),
+            )
+        )
+    )
+    code = f"""package main
+import (
+    "encoding/json"
+    "encoding/xml"
+    "reflect"
+)
+{type_body}
+func main() {{ {go_call} }}
+"""
+    actual_unused, matched = _unused_with_session(policy, ("main.go", code))
+    assert actual_unused == unused
+    assert matched == frozenset({(origin, "custom-go", 0)})

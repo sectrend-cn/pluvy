@@ -106,20 +106,40 @@ jobs:
           from pluvy.external_semantics.catalog import ExternalSemanticCatalog
           from pluvy.external_semantics.declarations import ExternalProfile
 
-          resource = (
+          expected_files = {
+              "junit5.json",
+              "k8s-apimachinery.json",
+              "gson.json",
+              "jackson.json",
+              "serde-json.json",
+              "pydantic.json",
+              "typing-extensions.json",
+          }
+          expected_ids = {
+              "junit5",
+              "k8s-apimachinery",
+              "gson",
+              "jackson",
+              "serde-json",
+              "pydantic",
+              "typing-extensions",
+          }
+          profiles = (
               importlib.resources.files("pluvy.external_semantics")
-              .joinpath("profiles/junit5.json")
+              .joinpath("profiles")
           )
-          profile = ExternalProfile.model_validate_json(resource.read_text(encoding="utf-8"))
-          if profile.id != "junit5":
-              raise SystemExit(f"packaged profile id mismatch: {profile.id}")
-          catalog = ExternalSemanticCatalog.builtin()
-          if not any(item.id == "junit5" for item in catalog.profiles):
-              raise SystemExit("packaged catalog is missing the junit5 profile")
-          print(
-              f"verified packaged external semantic profile {profile.id} "
-              f"with {len(profile.declarations)} declarations"
-          )
+          filenames = {entry.name for entry in profiles.iterdir() if entry.name.endswith(".json")}
+          if filenames != expected_files:
+              raise SystemExit(f"packaged profile files mismatch: {sorted(filenames)}")
+          catalog_ids = {profile.id for profile in ExternalSemanticCatalog.builtin().profiles}
+          if catalog_ids != expected_ids:
+              raise SystemExit(f"packaged catalog ids mismatch: {sorted(catalog_ids)}")
+          for filename in sorted(filenames):
+              resource = profiles.joinpath(filename)
+              profile = ExternalProfile.model_validate_json(resource.read_text(encoding="utf-8"))
+              if profile.id != filename.removesuffix(".json"):
+                  raise SystemExit(f"packaged profile id mismatch: {filename} -> {profile.id}")
+          print(f"verified packaged external semantic profiles: {', '.join(sorted(catalog_ids))}")
           PY
       - name: Upload the distributions
         uses: actions/upload-artifact@v7

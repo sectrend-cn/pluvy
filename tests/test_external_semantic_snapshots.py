@@ -193,7 +193,9 @@ def test_staged_reads_committed_profiles_from_index_and_ignores_worktree(
     loaded = _load_staged(repository).external_semantics.profiles
     assert len(loaded) == 1
     assert loaded[0].origin == relative
-    assert loaded[0].profile.declarations[0].annotation == "example.Indexed"
+    declaration = loaded[0].profile.declarations[0]
+    assert isinstance(declaration, SiblingMethodReference)
+    assert declaration.annotation == "example.Indexed"
 
 
 @pytest.mark.parametrize("action", ["add", "modify", "delete"])

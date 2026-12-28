@@ -42,15 +42,13 @@ from pluvy.languages.rust.modules import (
     _target,
 )
 from pluvy.languages.rust.paths import (
-    RustPathNames,
     _path_root,
-    _qualified_path,
     _transparent_call,
 )
 from pluvy.languages.rust.patterns import _pattern_names
+from pluvy.languages.rust.type_syntax import _erased_type
 from pluvy.languages.semantic_nodes import SemanticNodes
 from pluvy.parsing.treesitter import field, node_text, walk
-from pluvy.semantics.aliases import QualifiedNames
 from pluvy.semantics.index import SemanticIndex
 from pluvy.semantics.model import ImportedName, Symbol
 from pluvy.semantics.results import ResultKind, ResultResolver
@@ -203,7 +201,6 @@ _CONVERTERS = frozenset(
         "f64::from",
     }
 )
-_JSON_VALUES = frozenset({"serde_json::Value", "serde_json::value::Value"})
 _CLIMB = frozenset({"generic_function", "parenthesized_expression", "reference_expression"})
 
 
@@ -746,12 +743,7 @@ class RustSemanticSyntax(SemanticNodes):
 
     def dictionary(self, node: Node, context: TreeContext) -> bool:
         """Judge erased value types on the binding identity, never on the written text."""
-        if self._imported_module(node, context) in _JSON_VALUES:
-            return True
-        if node.type not in _PATHS:
-            return False
-        names = QualifiedNames(context.require_index(), RustPathNames())
-        return _qualified_path(node, names) in _JSON_VALUES
+        return _erased_type(node, context, self._imported_module(node, context)) is not None
 
     def _imported_module(self, node: Node, context: TreeContext) -> str:
         """Read one binding's canonical module from the snapshot's expanded use tree."""

@@ -58,25 +58,9 @@ _RECEIVER_WRITES = {f"std::io::Write::{method}": 1 for method in _WRITE_METHODS}
 
 
 class RustEncodingSyntax(GrammarEncoding):
-    """Recognize serde_json paths, proven standard streams and print macros."""
+    """Recognize standard streams, print macros and declared external serializers."""
 
     names = RustPathNames()
-    encoders = frozenset(
-        {
-            "serde_json::to_string",
-            "serde_json::to_string_pretty",
-            "serde_json::to_vec",
-            "serde_json::to_value",
-        }
-    )
-    decoders = frozenset(
-        {
-            "serde_json::from_str",
-            "serde_json::from_slice",
-            "serde_json::from_value",
-            "serde_json::from_reader",
-        }
-    )
     argument_wrappers = GrammarEncoding.argument_wrappers | _WRAPPERS
 
     def qualified(self, callee: Node, names: QualifiedNames) -> str:

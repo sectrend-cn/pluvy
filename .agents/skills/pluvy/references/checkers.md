@@ -41,8 +41,12 @@ snapshot-only case of `test.vacuous`; changed snapshot paths reported by
 at line 1 of the specific custom profile file
 (`<policy_dir>/external_semantics/<profile-id>.json`, default
 `.pluvy/external_semantics/<profile-id>.json`) when a project-custom external
-semantic declaration matches no selected source annotation (built-in profiles
-and `--base`/`--staged` runs never emit it). Architecture violations remain
+semantic declaration—across any of the eight declaration kinds
+(`sibling_method_reference`, `field_consumer`, `encoder_api`, `member_encoder`,
+`decoder_api`, `erased_type`, `type_parameter_factory`, `type_assertion_api`)—matches
+no selected source syntax (the seven built-in profiles—`junit5`,
+`k8s-apimachinery`, `gson`, `jackson`, `serde-json`, `pydantic` and
+`typing-extensions`—and `--base`/`--staged` runs never emit it). Architecture violations remain
 errors, and only dead path patterns or declarations that match nothing warn.
 
 Disabling a checker removes its diagnostics from every selected file. Text

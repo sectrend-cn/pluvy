@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "id": "typing-extensions",
+  "languages": ["python"],
+  "declarations": [
+    {
+      "kind": "erased_type",
+      "name": "typing_extensions.Any",
+      "evidence": "qualified_name"
+    },
+    {
+      "kind": "type_parameter_factory",
+      "call": "typing_extensions.TypeVar"
+    },
+    {
+      "kind": "type_assertion_api",
+      "call": "typing_extensions.cast"
+    }
+  ]
+}

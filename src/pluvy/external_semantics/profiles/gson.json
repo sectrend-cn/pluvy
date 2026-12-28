@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "id": "gson",
+  "languages": ["java"],
+  "declarations": [
+    {
+      "kind": "encoder_api",
+      "call": "com.google.gson.Gson.toJson",
+      "argument_count": 1
+    },
+    {
+      "kind": "decoder_api",
+      "call": "com.google.gson.Gson.fromJson"
+    }
+  ]
+}

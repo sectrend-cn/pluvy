@@ -116,7 +116,9 @@ Result classification uses the call expression as well as the declaration.
 TypeScript/TSX direct generic results such as `run<R>(work: () => R): R`
 substitute explicit type arguments or infer the result from resolved callbacks.
 Python supports the corresponding imported `Callable[..., R]` contract with a
-PEP 695 parameter or an imported `typing.TypeVar` declaration. JavaScript supports
+PEP 695 parameter, an imported `typing.TypeVar` declaration, or an active
+`type_parameter_factory` external semantic declaration (such as
+`typing_extensions.TypeVar` from the built-in `typing-extensions` profile). JavaScript supports
 direct forwarding of an unchanged callback parameter. A callback's declared
 contract takes precedence over its body; an unannotated callback with no value
 returns supplies no-result evidence. Expression bodies can call resolved local
@@ -226,17 +228,25 @@ method in `decoders` for its resolved identity rejects the round trip.
 
 ### Python
 
-- **Recognized encoders and decoders**: `json.dumps` and `json.loads` via module
-  imports, renamed imports, `from json import dumps`, and stable
-  single-assignment callable or module aliases (`encode = json.dumps`,
-  `codec = json`). Python also treats explicit member calls named `dump_json` or
-  `model_dump_json` (such as Pydantic `TypeAdapter.dump_json` and
-  `BaseModel.model_dump_json`) as encoders without requiring a `pydantic` import
-  or resolved receiver type. Name-level identities follow stable aliases and
-  parentheses, whereas member-level recognition (built-in Pydantic entry points
-  and configured `*.member` entries) matches only the explicit member name at
-  the call site—`dump = ADAPTER.dump_json; dump(item)` and
-  `(item.model_dump_json)()` are not recognized. Strings containing source
+- **Recognized encoders and decoders**: standard-library `json.dumps` and
+  `json.loads` remain built into the Python adapter via module imports, renamed
+  imports, `from json import dumps`, and stable single-assignment callable or
+  module aliases (`encode = json.dumps`, `codec = json`). Third-party Pydantic
+  entry points (`dump_json` and `model_dump_json`) are supplied by the built-in
+  `pydantic` external semantic profile as `member_encoder` declarations (and
+  `pydantic.JsonValue`, `JsonValue`, `BaseModel` as `erased_type` declarations;
+  `typing_extensions.Any`, `TypeVar` and `cast` come from the built-in
+  `typing-extensions` profile); each built-in profile can be disabled as a whole
+  via `external_semantics.disable_builtin_profiles` or extended through
+  `.pluvy/external_semantics/<id>.json`. `member_encoder` (`member_name`) and
+  `erased_type` (`evidence: "terminal_name"`, used for Python `JsonValue` and
+  `BaseModel` annotations) are **weak-evidence modes**: they match only the
+  explicit terminal member or annotation name without claiming receiver-type
+  proof or import-resolved symbol identity. Name-level identities follow stable
+  aliases and parentheses, whereas member-level recognition (external
+  `member_encoder` declarations and configured `*.member` entries) matches only
+  the explicit member name at the call site—`dump = ADAPTER.dump_json; dump(item)`
+  and `(item.model_dump_json)()` are not recognized. Strings containing source
   examples and unrelated methods named `dumps` are ignored.
 - **Recognized outputs**: unshadowed `print` / `builtins.print`, imported
   `sys.stdout.write` and `sys.stderr.write`, `write_text` on a recognized
@@ -287,25 +297,34 @@ consume(body); // reported by type.broad
 
 ### Java
 
-- **Recognized encoders and decoders**: one-argument `Gson.toJson` and Jackson
-  `ObjectMapper.writeValueAsString` / `writeValueAsBytes` on imported,
-  explicitly typed locals, parameters, fields or direct constructors;
-  `Gson.fromJson` and `ObjectMapper.readValue` / `readTree` reject round-trip
-  reconstruction. Multi-argument streaming overloads, `var` inference and
+- **Recognized encoders and decoders**: one-argument `Gson.toJson` and
+  `Gson.fromJson` (supplied by the built-in `gson` external semantic profile)
+  and Jackson `ObjectMapper.writeValueAsString` / `writeValueAsBytes` /
+  `readValue` / `readTree` (supplied by the built-in `jackson` external semantic
+  profile) on imported, explicitly typed locals, parameters, fields or direct
+  constructors. Either profile can be disabled as a whole via
+  `external_semantics.disable_builtin_profiles` or extended via
+  `.pluvy/external_semantics/<id>.json`, while standard-library outputs remain
+  in the Java adapter. Multi-argument streaming overloads, `var` inference and
   unqualified `toJson` methods without receiver proof are not classified
   automatically. A configured `*.toJson` encoder entry enables receiver-agnostic
   recognition for explicit-receiver calls (including streaming overloads such as
-  `gson.toJson(item, writer)` that the built-in adapter excludes), while
-  implicit-receiver calls remain unproved.
+  `gson.toJson(item, writer)` that the `gson` profile's `argument_count: 1`
+  excludes), while implicit-receiver calls remain unproved.
 - **Recognized outputs**: unshadowed `System.out` and `System.err` `print` /
   `println` (argument `0`).
 
 ### Rust
 
 - **Recognized encoders and decoders**: `serde_json::to_string`, `to_string_pretty`,
-  `to_vec` and `to_value` (encoders) and `from_str`, `from_slice`, `from_value` and
-  `from_reader` (decoders), spelled via explicit `use` bindings, aliases,
-  leading `::` or crate-qualified paths (even alongside
+  `to_vec` and `to_value` (encoders), `from_str`, `from_slice`, `from_value` and
+  `from_reader` (decoders), and the erased type `serde_json::Value` (with alias
+  `serde_json::value::Value`) are supplied by the built-in `serde-json` external
+  semantic profile (disableable as a whole via
+  `external_semantics.disable_builtin_profiles` or extensible via
+  `.pluvy/external_semantics/<id>.json`, while standard-library `std::*` outputs
+  and `dyn Any` remain in the Rust adapter), spelled via explicit `use` bindings,
+  aliases, leading `::` or crate-qualified paths (even alongside
   `use serde_json::value::*;`). A local `mod serde_json` shadows the external
   crate only in the directly enclosing module, whereas leading
   `::serde_json::...` always targets the external crate across expanded `use`
@@ -389,7 +408,11 @@ it across functions without configured contracts remains a finding.
 
 Extend `type.broad` in `.pluvy/pluvy.json` to recognize project-specific or
 third-party serializers and approved output APIs. These lists add to built-in
-recognition; empty or omitted lists keep all built-in checks active.
+standard-library recognition and active external semantic profiles; empty or
+omitted lists keep active built-in checks enabled, and disabling a built-in
+external semantic profile does not remove entries explicitly configured here.
+Enabling any external semantic profile also never implicitly expands
+`third_party_modules`.
 
 ```json
 {

@@ -1,0 +1,44 @@
+{
+  "schema_version": 1,
+  "id": "serde-json",
+  "languages": ["rust"],
+  "declarations": [
+    {
+      "kind": "encoder_api",
+      "call": "serde_json::to_string"
+    },
+    {
+      "kind": "encoder_api",
+      "call": "serde_json::to_string_pretty"
+    },
+    {
+      "kind": "encoder_api",
+      "call": "serde_json::to_vec"
+    },
+    {
+      "kind": "encoder_api",
+      "call": "serde_json::to_value"
+    },
+    {
+      "kind": "decoder_api",
+      "call": "serde_json::from_str"
+    },
+    {
+      "kind": "decoder_api",
+      "call": "serde_json::from_slice"
+    },
+    {
+      "kind": "decoder_api",
+      "call": "serde_json::from_value"
+    },
+    {
+      "kind": "decoder_api",
+      "call": "serde_json::from_reader"
+    },
+    {
+      "kind": "erased_type",
+      "name": "serde_json::Value",
+      "aliases": ["serde_json::value::Value"]
+    }
+  ]
+}

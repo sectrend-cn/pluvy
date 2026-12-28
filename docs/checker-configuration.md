@@ -401,11 +401,23 @@ blocked by the staged gate; unstaged options do not alter index-based checks.
 ## External semantic profiles
 
 External framework and library contracts are modeled declaratively as JSON
-profiles rather than hardcoded in language analyzers. Packaged built-in profiles
-are enabled by default; currently `junit5` ships built in for `java` and
-declares `org.junit.jupiter.params.provider.MethodSource` as a
-`sibling_method_reference` (`argument: "value"`,
-`default_to_annotated_name: true`, `target: "sibling_method"`).
+profiles rather than hardcoded in language analyzers. Seven packaged built-in
+profiles are enabled by default:
+
+| Profile ID | Language | Built-in declarations |
+| --- | --- | --- |
+| `junit5` | `java` | `sibling_method_reference`: `org.junit.jupiter.params.provider.MethodSource` (`argument: "value"`, `default_to_annotated_name: true`, `target: "sibling_method"`) |
+| `k8s-apimachinery` | `go` | `field_consumer`: `k8s.io/apimachinery/pkg/runtime.DefaultUnstructuredConverter.ToUnstructured` (`consumption: "json"`) |
+| `gson` | `java` | `encoder_api`: `com.google.gson.Gson.toJson` (`argument_count: 1`); `decoder_api`: `com.google.gson.Gson.fromJson` |
+| `jackson` | `java` | `encoder_api`: `com.fasterxml.jackson.databind.ObjectMapper.writeValueAsString`, `writeValueAsBytes`; `decoder_api`: `readValue`, `readTree` |
+| `serde-json` | `rust` | `encoder_api`: `serde_json::{to_string, to_string_pretty, to_vec, to_value}`; `decoder_api`: `serde_json::{from_str, from_slice, from_value, from_reader}`; `erased_type`: `serde_json::Value` (alias `serde_json::value::Value`) |
+| `pydantic` | `python` | `member_encoder`: `dump_json`, `model_dump_json`; `erased_type`: `pydantic.JsonValue` (`qualified_name`), `JsonValue` (`terminal_name`), `BaseModel` (`terminal_name`) |
+| `typing-extensions` | `python` | `erased_type`: `typing_extensions.Any` (`qualified_name`); `type_parameter_factory`: `typing_extensions.TypeVar`; `type_assertion_api`: `typing_extensions.cast` |
+
+Language core and standard-library semantics remain in the language adapters.
+Disabling a built-in profile does not affect entries explicitly configured by
+the user under `checkers["type.broad"].encoding`, and enabling any built-in or
+custom profile never implicitly expands `third_party_modules`.
 
 The disk policy file (`pluvy.json`, whose `version` remains `2`) accepts only
 `external_semantics.disable_builtin_profiles` to opt out of complete built-in
@@ -415,7 +427,7 @@ profiles by ID:
 {
   "version": 2,
   "external_semantics": {
-    "disable_builtin_profiles": ["junit5"]
+    "disable_builtin_profiles": ["junit5", "gson"]
   }
 }
 ```
@@ -428,7 +440,20 @@ live as standalone JSON files in a sibling directory next to the policy file:
 `custom/external_semantics/<profile-id>.json`; for `--config policy.json`,
 `external_semantics/<profile-id>.json`).
 
-Custom profile files share the exact schema of built-in profiles:
+Custom profile files share the exact schema of built-in profiles. Every entry in
+`declarations` must specify the required discriminator field `kind`, selecting
+one of eight declaration primitives:
+
+| `kind` | Fields | Conflict semantic key (per language) |
+| --- | --- | --- |
+| `sibling_method_reference` | `annotation` (qualified `.`-separated name), `argument` (non-empty string), `default_to_annotated_name` (boolean, default `false`), `target` (`"sibling_method"`) | `(kind, annotation)` |
+| `field_consumer` | `call` (qualified `.` or `::` API name), `consumption` (`"json"`) | `(kind, call)` |
+| `encoder_api` | `call` (qualified API name), `argument_count` (optional non-negative integer or `null`, default `null`) | `(kind, call)` |
+| `member_encoder` | `member_name` (identifier matching `^[A-Za-z_$][A-Za-z0-9_$]*$`; weak-evidence mode matching only the explicit terminal member name at the call site) | `(kind, member_name)` |
+| `decoder_api` | `call` (qualified API name) | `(kind, call)` |
+| `erased_type` | `name`, `evidence` (`"qualified_name"` default or `"terminal_name"`), `aliases` (tuple of qualified API names, default `[]`; `"qualified_name"` requires a qualified `name` and unique `aliases` not repeating `name`, whereas `"terminal_name"` requires a valid identifier `name` and empty `aliases`) | `(kind, evidence, spelling)` for `name` and each entry in `aliases` (canonical `name` and `aliases` share one compiled declaration and liveness key) |
+| `type_parameter_factory` | `call` (qualified API name) | `(kind, call)` |
+| `type_assertion_api` | `call` (qualified API name) | `(kind, call)` |
 
 ```json
 {
@@ -458,8 +483,8 @@ Validation is strict and fail-closed (exit code 2):
   `declarations` must be non-empty.
 - Duplicate custom profile IDs, custom IDs colliding with an enabled built-in
   profile (disable the built-in in `disable_builtin_profiles` first to replace
-  it) and conflicting `(language, annotation)` declarations across active
-  profiles are rejected.
+  it) and conflicting declarations sharing the same per-language conflict
+  semantic key across active profiles are rejected.
 
 In `--staged` mode, pluvy reads both `pluvy.json` and `external_semantics/*.json`
 exclusively from the Git index (unstaged working-tree edits or new files do not
@@ -468,10 +493,26 @@ the policy file, the `external_semantics` path itself or any entry under
 `external_semantics/` with exit code 2 until reviewed with `--all`.
 
 During `--all`, each project-custom declaration that matches no selected source
-annotation emits one non-blocking `policy.external_semantics` warning (exit code
-0), anchored at line 1, column 1 of that custom profile file. Built-in profiles
-never emit `policy.external_semantics` warnings, and `--base`/`--staged` runs
-stay silent.
+syntax emits one non-blocking `policy.external_semantics` warning (exit code 0),
+anchored at line 1, column 1 of that custom profile file, in the form
+`external semantic declaration <kind> '<identity>' in profile '<profile-id>' matches no selected source syntax`
+(where `<identity>` is `annotation` for `sibling_method_reference`,
+`member_name` for `member_encoder`, `name` for `erased_type`, and `call` for the
+other five primitives). Built-in profiles never emit `policy.external_semantics`
+warnings, and `--base`/`--staged` runs stay silent. Liveness recording follows
+each primitive's semantic evidence:
+
+- Imports, profile loading and same-named syntax lacking the language's required
+  evidence never record a match.
+- `sibling_method_reference`, `field_consumer`, `encoder_api`, `member_encoder`,
+  `erased_type` and `type_assertion_api` record a match whenever selected source
+  syntax satisfies the language's matching rules—even if the resulting finding
+  is exempted by an output/boundary rule or suppressed by a next-line comment.
+- `decoder_api` records a match only when an already-recognized encoded value
+  actually flows into that decoder call; a standalone decoder call with no
+  tracked encoded input does not count as a match.
+- `type_parameter_factory` records a match only when the factory actually proves
+  a non-unresolved generic callback result relationship.
 
 ## Source structure
 

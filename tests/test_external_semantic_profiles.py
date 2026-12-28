@@ -3,6 +3,7 @@
 import importlib.resources
 from collections.abc import Iterator
 from pathlib import Path
+from types import MappingProxyType
 
 import pytest
 from pydantic import ValidationError
@@ -14,9 +15,17 @@ from pluvy.diagnostics import AnalysisError
 from pluvy.external_semantics.catalog import ExternalSemanticCatalog
 from pluvy.external_semantics.declarations import (
     ConfiguredExternalProfile,
+    DecoderApi,
+    EncoderApi,
+    ErasedType,
+    ExternalDeclaration,
     ExternalProfile,
     ExternalSemanticsOptions,
+    FieldConsumer,
+    MemberEncoder,
     SiblingMethodReference,
+    TypeAssertionApi,
+    TypeParameterFactory,
 )
 from pluvy.external_semantics.selection import (
     DeclarationKey,
@@ -25,6 +34,7 @@ from pluvy.external_semantics.selection import (
 )
 from pluvy.plugins.builtins import tree_parser
 from pluvy.policy.models import Policy, PolicyDocument
+from pluvy.policy.validation import external_semantics_warnings
 from pluvy.source import Language, Source
 
 _LANGUAGES = (
@@ -72,6 +82,33 @@ def _options(
     return ExternalSemanticsOptions(
         disable_builtin_profiles=disable,
         profiles=profiles,
+    )
+
+
+def _declaration_profile(
+    identifier: str,
+    declarations: tuple[ExternalDeclaration, ...],
+    *,
+    language: str = "java",
+) -> ExternalProfile:
+    return ExternalProfile(
+        schema_version=1,
+        id=identifier,
+        languages=(language,),
+        declarations=declarations,
+    )
+
+
+def _configured_declarations(
+    identifier: str,
+    declarations: tuple[ExternalDeclaration, ...],
+    *,
+    origin: str | None = "external_semantics/custom.json",
+    language: str = "java",
+) -> ConfiguredExternalProfile:
+    return ConfiguredExternalProfile(
+        profile=_declaration_profile(identifier, declarations, language=language),
+        origin=origin,
     )
 
 
@@ -134,84 +171,71 @@ def test_builtin_junit5_profile_compiles_for_all_seven_languages() -> None:
     assert semantics.for_language(Language("kotlin")).sibling_method_references == ()
 
 
+_SIBLING_DECLARATION = '{"kind":"sibling_method_reference","annotation":"a.A","argument":"value"}'
+
+
+def _profile_json(
+    declarations: str = _SIBLING_DECLARATION,
+    *,
+    schema_version: str = "1",
+    identifier: str = "custom",
+    languages: str = '["java"]',
+    extra: str = "",
+) -> str:
+    return (
+        f'{{"schema_version":{schema_version},"id":"{identifier}",'
+        f'"languages":{languages}{extra},"declarations":[{declarations}]}}'
+    )
+
+
 @pytest.mark.parametrize(
     "payload",
-    [
-        (
-            '{"schema_version":2,"id":"custom","languages":["java"],'
-            '"declarations":[{"annotation":"a.A","argument":"value"}]}'
+    (
+        _profile_json(schema_version="2"),
+        _profile_json(schema_version="true"),
+        _profile_json(schema_version="1.0"),
+        _profile_json(identifier="Custom"),
+        _profile_json(languages="[]"),
+        _profile_json(languages='["java","java"]'),
+        _profile_json(languages='["c++"]'),
+        _profile_json(""),
+        _profile_json('{"kind":"sibling_method_reference","annotation":"","argument":"value"}'),
+        _profile_json('{"kind":"sibling_method_reference","annotation":"a A","argument":"value"}'),
+        _profile_json('{"kind":"sibling_method_reference","annotation":"a.*","argument":"value"}'),
+        _profile_json(
+            '{"kind":"sibling_method_reference","annotation":"Factory","argument":"value"}'
         ),
-        (
-            '{"schema_version":true,"id":"custom","languages":["java"],'
-            '"declarations":[{"annotation":"a.A","argument":"value"}]}'
+        _profile_json('{"kind":"sibling_method_reference","annotation":"a..A","argument":"value"}'),
+        _profile_json('{"kind":"sibling_method_reference","annotation":".a.A","argument":"value"}'),
+        _profile_json('{"kind":"sibling_method_reference","annotation":"a.A.","argument":"value"}'),
+        _profile_json('{"kind":"sibling_method_reference","annotation":"a.A","argument":""}'),
+        _profile_json('{"kind":"other","annotation":"a.A","argument":"value"}'),
+        _profile_json(
+            '{"kind":"sibling_method_reference","annotation":"a.A","argument":"value",'
+            '"default_to_annotated_name":"true"}'
         ),
-        (
-            '{"schema_version":1.0,"id":"custom","languages":["java"],'
-            '"declarations":[{"annotation":"a.A","argument":"value"}]}'
+        _profile_json(extra=',"extra":1'),
+        _profile_json('{"annotation":"a.A","argument":"value"}'),
+        _profile_json('{"call":"example.Api.encode"}'),
+        _profile_json('{"kind":"unknown","call":"example.Api.encode"}'),
+        _profile_json('{"kind":"field_consumer","call":"example.Api.consume","consumption":"xml"}'),
+        _profile_json('{"kind":"encoder_api","call":"example.Api.encode","argument_count":-1}'),
+        _profile_json('{"kind":"encoder_api","call":"example.Api.encode","argument_count":"1"}'),
+        _profile_json('{"kind":"encoder_api","call":"a:::b"}'),
+        _profile_json('{"kind":"encoder_api","call":"a.:b"}'),
+        _profile_json('{"kind":"member_encoder","member_name":"bad-name"}'),
+        _profile_json('{"kind":"erased_type","name":"Factory"}'),
+        _profile_json('{"kind":"erased_type","name":"example.Value","aliases":["example.Value"]}'),
+        _profile_json('{"kind":"erased_type","name":"example.Value","aliases":["a.B","a.B"]}'),
+        _profile_json('{"kind":"erased_type","name":"example.Value","aliases":["Factory"]}'),
+        _profile_json('{"kind":"erased_type","name":"bad-name","evidence":"terminal_name"}'),
+        _profile_json(
+            '{"kind":"erased_type","name":"BaseModel","evidence":"terminal_name",'
+            '"aliases":["example.BaseModel"]}'
         ),
-        (
-            '{"schema_version":1,"id":"Custom","languages":["java"],'
-            '"declarations":[{"annotation":"a.A","argument":"value"}]}'
-        ),
-        (
-            '{"schema_version":1,"id":"custom","languages":[],'
-            '"declarations":[{"annotation":"a.A","argument":"value"}]}'
-        ),
-        (
-            '{"schema_version":1,"id":"custom","languages":["java","java"],'
-            '"declarations":[{"annotation":"a.A","argument":"value"}]}'
-        ),
-        (
-            '{"schema_version":1,"id":"custom","languages":["c++"],'
-            '"declarations":[{"annotation":"a.A","argument":"value"}]}'
-        ),
-        '{"schema_version":1,"id":"custom","languages":["java"],"declarations":[]}',
-        (
-            '{"schema_version":1,"id":"custom","languages":["java"],'
-            '"declarations":[{"annotation":"","argument":"value"}]}'
-        ),
-        (
-            '{"schema_version":1,"id":"custom","languages":["java"],'
-            '"declarations":[{"annotation":"a A","argument":"value"}]}'
-        ),
-        (
-            '{"schema_version":1,"id":"custom","languages":["java"],'
-            '"declarations":[{"annotation":"a.*","argument":"value"}]}'
-        ),
-        (
-            '{"schema_version":1,"id":"custom","languages":["java"],'
-            '"declarations":[{"annotation":"Factory","argument":"value"}]}'
-        ),
-        (
-            '{"schema_version":1,"id":"custom","languages":["java"],'
-            '"declarations":[{"annotation":"a..A","argument":"value"}]}'
-        ),
-        (
-            '{"schema_version":1,"id":"custom","languages":["java"],'
-            '"declarations":[{"annotation":".a.A","argument":"value"}]}'
-        ),
-        (
-            '{"schema_version":1,"id":"custom","languages":["java"],'
-            '"declarations":[{"annotation":"a.A.","argument":"value"}]}'
-        ),
-        (
-            '{"schema_version":1,"id":"custom","languages":["java"],'
-            '"declarations":[{"annotation":"a.A","argument":""}]}'
-        ),
-        (
-            '{"schema_version":1,"id":"custom","languages":["java"],'
-            '"declarations":[{"annotation":"a.A","argument":"value","kind":"other"}]}'
-        ),
-        (
-            '{"schema_version":1,"id":"custom","languages":["java"],'
-            '"declarations":[{"annotation":"a.A","argument":"value",'
-            '"default_to_annotated_name":"true"}]}'
-        ),
-        (
-            '{"schema_version":1,"id":"custom","languages":["java"],"extra":1,'
-            '"declarations":[{"annotation":"a.A","argument":"value"}]}'
-        ),
-    ],
+        _profile_json('{"kind":"decoder_api","call":"Factory"}'),
+        _profile_json('{"kind":"type_assertion_api","call":"example.Api.cast","extra":1}'),
+    ),
 )
 def test_invalid_profile_documents_are_rejected(payload: str) -> None:
     with pytest.raises(ValidationError):
@@ -384,7 +408,8 @@ def test_custom_profile_keys_track_origin_and_open_language_views() -> None:
         )
     )
     semantics = ExternalSemantics.from_policy(policy)
-    assert set(semantics._views) == {Language.JAVA, Language("kotlin")}
+    assert Language.JAVA in semantics._views
+    assert Language("kotlin") in semantics._views
     references = semantics.for_language(Language.JAVA).sibling_method_references
     assert [reference.key for reference in references] == [
         ("external_semantics/custom.json", "custom", 0),
@@ -475,7 +500,8 @@ def test_catalog_filename_and_id_mismatch_fails_closed(
     profiles.mkdir(parents=True)
     (profiles / "custom.json").write_text(
         '{"schema_version":1,"id":"other","languages":["java"],'
-        '"declarations":[{"annotation":"example.A","argument":"value"}]}'
+        '"declarations":[{"kind":"sibling_method_reference",'
+        '"annotation":"example.A","argument":"value"}]}'
     )
     _use_resource_root(monkeypatch, package)
     assert "does not match id" in _catalog_error()
@@ -488,3 +514,279 @@ def test_catalog_rejects_duplicate_identifiers_and_sorts_profiles() -> None:
     assert [profile.id for profile in catalog.profiles] == ["alpha", "zeta"]
     with pytest.raises(ValueError, match="Duplicate built-in external semantic profile"):
         ExternalSemanticCatalog(profiles=(alpha, alpha))
+
+
+def _policy(
+    profiles: tuple[ConfiguredExternalProfile, ...] = (),
+    disable: tuple[str, ...] = (),
+) -> Policy:
+    return Policy(external_semantics=_options(profiles=profiles, disable=disable))
+
+
+@pytest.mark.parametrize(
+    "call", ("k8s.io/apimachinery/runtime.ToUnstructured", "std::fs::write", "a.B")
+)
+def test_qualified_api_names_accept_language_spellings(call: str) -> None:
+    assert FieldConsumer(call=call).call == call
+
+
+@pytest.mark.parametrize(
+    "call", ("", "Factory", ".a.A", "a..A", "a A", "a.*", "a.?", "a.[A]", "a::", "::a")
+)
+def test_qualified_api_names_reject_invalid_spellings(call: str) -> None:
+    with pytest.raises(ValidationError):
+        FieldConsumer(call=call)
+
+
+@pytest.mark.parametrize("member_name", ("model_dump_json", "_private", "$value", "A1"))
+def test_member_names_accept_identifiers(member_name: str) -> None:
+    assert MemberEncoder(member_name=member_name).member_name == member_name
+
+
+@pytest.mark.parametrize(
+    "member_name", ("", "1model", "model-dump", "model.dump", "model dump", "model?")
+)
+def test_member_names_reject_non_identifiers(member_name: str) -> None:
+    with pytest.raises(ValidationError):
+        MemberEncoder(member_name=member_name)
+
+
+def test_new_declarations_construct_with_typed_defaults() -> None:
+    erased = ErasedType(name="example.Value", aliases=("example.value::Value",))
+    field_consumer = FieldConsumer(call="example.Api.consume")
+    encoder = EncoderApi(call="example.Api.encode")
+    assert (field_consumer.kind, field_consumer.consumption) == ("field_consumer", "json")
+    assert (encoder.kind, encoder.argument_count) == ("encoder_api", None)
+    assert EncoderApi(call="example.Api.encode", argument_count=0).argument_count == 0
+    assert MemberEncoder(member_name="dump_json").kind == "member_encoder"
+    assert DecoderApi(call="example.Api.decode").kind == "decoder_api"
+    assert (erased.evidence, erased.aliases) == ("qualified_name", ("example.value::Value",))
+    terminal = ErasedType(name="BaseModel", evidence="terminal_name")
+    assert (terminal.evidence, terminal.aliases) == ("terminal_name", ())
+    assert TypeParameterFactory(call="example.Api.TypeVar").kind == "type_parameter_factory"
+    assert TypeAssertionApi(call="example.Api.cast").kind == "type_assertion_api"
+
+
+def test_profile_parses_mixed_discriminated_declaration_kinds() -> None:
+    profile = ExternalProfile.model_validate_json(
+        '{"schema_version":1,"id":"mixed","languages":["java"],"declarations":['
+        '{"kind":"sibling_method_reference","annotation":"example.A","argument":"value"},'
+        '{"kind":"field_consumer","call":"example.Api.consume"},'
+        '{"kind":"encoder_api","call":"example.Api.encode","argument_count":1},'
+        '{"kind":"member_encoder","member_name":"dump_json"},'
+        '{"kind":"decoder_api","call":"example.Api.decode"},'
+        '{"kind":"erased_type","name":"example.Value","aliases":["example.value::Value"]},'
+        '{"kind":"type_parameter_factory","call":"example.Api.TypeVar"},'
+        '{"kind":"type_assertion_api","call":"example.Api.cast"}]}'
+    )
+    kinds = ",".join(declaration.kind for declaration in profile.declarations)
+    assert kinds == (
+        "sibling_method_reference,field_consumer,encoder_api,member_encoder,"
+        "decoder_api,erased_type,type_parameter_factory,type_assertion_api"
+    )
+
+
+def test_builtin_external_profiles_compile_typed_indexes() -> None:
+    semantics = ExternalSemantics.from_policy(Policy())
+    k8s_call = "k8s.io/apimachinery/pkg/runtime.DefaultUnstructuredConverter.ToUnstructured"
+    go = semantics.for_language(Language.GO)
+    assert set(go.field_consumers) == {k8s_call}
+    k8s = go.field_consumers[k8s_call]
+    assert k8s.key is None
+    assert k8s.declaration == FieldConsumer(call=k8s_call)
+    java = semantics.for_language(Language.JAVA)
+    gson_encode = "com.google.gson.Gson.toJson"
+    gson_decode = "com.google.gson.Gson.fromJson"
+    jackson = "com.fasterxml.jackson.databind.ObjectMapper."
+    assert set(java.encoder_apis) == {
+        gson_encode,
+        f"{jackson}writeValueAsBytes",
+        f"{jackson}writeValueAsString",
+    }
+    assert set(java.decoder_apis) == {
+        gson_decode,
+        f"{jackson}readTree",
+        f"{jackson}readValue",
+    }
+    assert java.encoder_apis[gson_encode].declaration == EncoderApi(
+        call=gson_encode,
+        argument_count=1,
+    )
+    assert java.encoder_apis[f"{jackson}writeValueAsString"].declaration.argument_count is None
+    assert all(entry.key is None for entry in java.encoder_apis.values())
+    assert all(entry.key is None for entry in java.decoder_apis.values())
+
+
+def test_undeclared_language_returns_empty_immutable_index_views() -> None:
+    view = ExternalSemantics.from_policy(Policy()).for_language(Language("kotlin"))
+    assert view.sibling_method_references == ()
+    indexes = (
+        view.field_consumers,
+        view.encoder_apis,
+        view.member_encoders,
+        view.decoder_apis,
+        view.erased_types,
+        view.erased_type_names,
+        view.type_parameter_factories,
+        view.type_assertion_apis,
+    )
+    assert all(index == {} for index in indexes)
+    assert all(isinstance(index, MappingProxyType) for index in indexes)
+
+
+def test_erased_type_indexes_share_alias_keys_and_terminal_names() -> None:
+    origin = "external_semantics/custom.json"
+    declaration = ErasedType(
+        name="serde_json::Value",
+        aliases=("serde_json::value::Value", "other.Value"),
+    )
+    terminal = ErasedType(name="BaseModel", evidence="terminal_name")
+    policy = _policy((_configured_declarations("erased", (declaration, terminal)),))
+    view = ExternalSemantics.from_policy(policy).for_language(Language.JAVA)
+    spellings = ("serde_json::Value", "serde_json::value::Value", "other.Value")
+    indexed = [view.erased_types[spelling] for spelling in spellings]
+    assert all(entry is indexed[0] for entry in indexed)
+    assert indexed[0].declaration == declaration
+    assert indexed[0].key == (origin, "erased", 0)
+    assert set(view.erased_type_names) == {"BaseModel"}
+    assert view.erased_type_names["BaseModel"].declaration == terminal
+    assert view.erased_type_names["BaseModel"].key == (origin, "erased", 1)
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    (
+        (FieldConsumer(call="example.Shared"),) * 2,
+        (EncoderApi(call="example.Shared"),) * 2,
+        (MemberEncoder(member_name="dump_json"),) * 2,
+        (DecoderApi(call="example.Shared"),) * 2,
+        (ErasedType(name="example.Shared"),) * 2,
+        (
+            ErasedType(name="example.A", aliases=("example.Shared",)),
+            ErasedType(name="example.Shared"),
+        ),
+        (TypeParameterFactory(call="example.Shared"),) * 2,
+        (TypeAssertionApi(call="example.Shared"),) * 2,
+    ),
+)
+def test_conflicting_same_kind_declarations_fail_closed(
+    first: ExternalDeclaration,
+    second: ExternalDeclaration,
+) -> None:
+    policy = _policy(
+        (
+            _configured_declarations("first", (first,), origin="external_semantics/first.json"),
+            _configured_declarations("second", (second,), origin="external_semantics/second.json"),
+        )
+    )
+    assert "Conflicting external semantic declaration" in _semantics_error(policy)
+
+
+def test_same_api_name_across_kinds_and_languages_coexists() -> None:
+    shared = "example.Shared"
+    origin = "external_semantics/custom.json"
+    declarations: tuple[ExternalDeclaration, ...] = (
+        FieldConsumer(call=shared),
+        EncoderApi(call=shared),
+        DecoderApi(call=shared),
+        TypeParameterFactory(call=shared),
+        TypeAssertionApi(call=shared),
+    )
+    semantics = ExternalSemantics.from_policy(
+        _policy(
+            (
+                _configured_declarations("shared-java", declarations),
+                _configured_declarations(
+                    "shared-python",
+                    (FieldConsumer(call=shared),),
+                    language="python",
+                ),
+            )
+        )
+    )
+    java = semantics.for_language(Language.JAVA)
+    for index in (
+        java.field_consumers,
+        java.encoder_apis,
+        java.decoder_apis,
+        java.type_parameter_factories,
+        java.type_assertion_apis,
+    ):
+        assert shared in index
+    assert java.field_consumers[shared].key == (origin, "shared-java", 0)
+    python = semantics.for_language(Language.PYTHON)
+    assert python.field_consumers[shared].key == (origin, "shared-python", 0)
+    assert python.encoder_apis == {}
+
+
+def test_new_builtin_profiles_can_be_disabled_and_replaced() -> None:
+    disabled_gson = ExternalSemantics.from_policy(_policy(disable=("gson",)))
+    gson_disabled = disabled_gson.for_language(Language.JAVA)
+    assert set(gson_disabled.encoder_apis) == {
+        "com.fasterxml.jackson.databind.ObjectMapper.writeValueAsBytes",
+        "com.fasterxml.jackson.databind.ObjectMapper.writeValueAsString",
+    }
+    assert set(gson_disabled.decoder_apis) == {
+        "com.fasterxml.jackson.databind.ObjectMapper.readTree",
+        "com.fasterxml.jackson.databind.ObjectMapper.readValue",
+    }
+    k8s_call = "k8s.io/apimachinery/pkg/runtime.DefaultUnstructuredConverter.ToUnstructured"
+    assert set(disabled_gson.for_language(Language.GO).field_consumers) == {k8s_call}
+    disabled_go = ExternalSemantics.from_policy(_policy(disable=("k8s-apimachinery",)))
+    assert disabled_go.for_language(Language.GO).field_consumers == {}
+    replacement = EncoderApi(call="example.Custom.toJson", argument_count=2)
+    replaced = ExternalSemantics.from_policy(
+        _policy(
+            (
+                _configured_declarations(
+                    "gson",
+                    (replacement,),
+                    origin="external_semantics/gson.json",
+                ),
+            ),
+            disable=("gson",),
+        )
+    )
+    view = replaced.for_language(Language.JAVA)
+    assert "com.google.gson.Gson.toJson" not in view.encoder_apis
+    entry = view.encoder_apis["example.Custom.toJson"]
+    assert entry.declaration == replacement
+    assert entry.key == ("external_semantics/gson.json", "gson", 0)
+
+
+@pytest.mark.parametrize(
+    ("declaration", "identity"),
+    (
+        (
+            SiblingMethodReference(annotation="example.First", argument="value"),
+            "example.First",
+        ),
+        (FieldConsumer(call="example.First"), "example.First"),
+        (EncoderApi(call="example.First"), "example.First"),
+        (MemberEncoder(member_name="dump_json"), "dump_json"),
+        (DecoderApi(call="example.First"), "example.First"),
+        (ErasedType(name="example.First"), "example.First"),
+        (TypeParameterFactory(call="example.First"), "example.First"),
+        (TypeAssertionApi(call="example.First"), "example.First"),
+    ),
+)
+def test_external_semantics_warnings_describe_each_declaration_identity(
+    declaration: ExternalDeclaration,
+    identity: str,
+) -> None:
+    origin = "external_semantics/custom.json"
+    policy = _policy((_configured_declarations("custom", (declaration,)),))
+    warnings = external_semantics_warnings(policy, frozenset())
+    assert len(warnings) == 1
+    warning = warnings[0]
+    assert (warning.rule, warning.path, warning.line, warning.column) == (
+        "policy.external_semantics",
+        origin,
+        1,
+        1,
+    )
+    assert (warning.severity, warning.scope) == ("warning", "file")
+    assert warning.message == (
+        f"external semantic declaration {declaration.kind} {identity!r} in profile 'custom' "
+        "matches no selected source syntax"
+    )

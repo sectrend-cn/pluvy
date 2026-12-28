@@ -1,9 +1,13 @@
 """Python qualified names, import aliases and expression-use syntax."""
 
 from collections.abc import Mapping
+from dataclasses import dataclass
 
 from tree_sitter import Node
 
+from pluvy.analysis.context import TreeContext
+from pluvy.external_semantics.declarations import ExternalDeclaration
+from pluvy.external_semantics.selection import IndexedDeclaration, LanguageExternalSemantics
 from pluvy.parsing.treesitter import field
 
 _LOCAL = "<local>"
@@ -65,3 +69,46 @@ def _expression_name(node: Node) -> bool:
     if parent.type == "typed_parameter" and field(parent, "type") != node:
         return False
     return field(parent, "attribute") != node
+
+
+@dataclass(frozen=True)
+class PythonExternalTypes:
+    """Match external erased annotations and type assertions with liveness evidence."""
+
+    semantics: LanguageExternalSemantics
+    context: TreeContext
+
+    @classmethod
+    def for_context(cls, context: TreeContext) -> "PythonExternalTypes":
+        return cls(
+            context.require_external_semantics().for_language(context.source.language), context
+        )
+
+    def annotation(self, qualified: str, terminal: str) -> bool:
+        """Report an erased type named by an annotation expression."""
+        matched = False
+        entries = (
+            self.semantics.erased_types.get(qualified),
+            self.semantics.erased_type_names.get(terminal),
+        )
+        for entry in entries:
+            if entry is not None:
+                matched = self._matched(entry) or matched
+        return matched
+
+    def reference(self, qualified: str) -> bool:
+        """Report an erased type named by a qualified expression reference."""
+        return self._matched(self.semantics.erased_types.get(qualified))
+
+    def assertion(self, qualified: str) -> bool:
+        """Report a third-party type assertion API."""
+        return self._matched(self.semantics.type_assertion_apis.get(qualified))
+
+    def _matched[DeclarationT: ExternalDeclaration](
+        self, entry: IndexedDeclaration[DeclarationT] | None
+    ) -> bool:
+        if entry is None:
+            return False
+        if entry.key is not None:
+            self.context.record_external_semantic_match(entry.key)
+        return True
