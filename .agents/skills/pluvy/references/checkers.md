@@ -8,7 +8,9 @@ Index of the built-in checkers. The schema has 22 logical checkers, which produc
 and `type.union`. The run-level `test.deletion` owns its single diagnostic
 outside analyzer registration. Full audits (`--all`) can also emit the run-level
 `policy.include` warning, which has no checker switch of its own; together these
-are the 30 built-in diagnostic IDs. Every other checker name matches its
+are the 30 built-in diagnostic IDs, alongside the run-level
+`policy.external_semantics` warning for unmatched project-custom external
+semantic declarations. Every other checker name matches its
 diagnostic ID. Each
 checker has its own page under `checkers/`, holding what it reports, which
 analyzers register it, where its behavior differs between languages, every
@@ -28,13 +30,20 @@ file selectors, except that changed snapshot paths reported by run-level
 [its page](checkers/test.deletion.md)). Findings are errors and fail the gate
 with exit code 1, except warnings that leave exit code 0: `unused.return`; the
 snapshot-only case of `test.vacuous`; changed snapshot paths reported by
-`test.deletion`; and full-audit (`--all`) liveness warnings for `policy.include`
-and unmatched path patterns in `architecture.owner`, `architecture.import`,
-`architecture.structure` and `architecture.object_model`, plus one
+`test.deletion`; and full-audit (`--all`) liveness warnings for `policy.include`,
+`policy.external_semantics` and unmatched path patterns in
+`architecture.owner`, `architecture.import`, `architecture.structure` and
+`architecture.object_model`, plus one
 `type.boundary` warning per unmatched `third_party_modules` declaration (see
-[`type.boundary`](checkers/type.boundary.md)). `policy.include` is a run-level
-warning with no checker switch; architecture violations remain errors, and only
-dead path patterns or declarations that match nothing warn.
+[`type.boundary`](checkers/type.boundary.md)). `policy.include` and
+`policy.external_semantics` are run-level warnings with no checker switch:
+`policy.external_semantics` fires only during `--all` and anchors each warning
+at line 1 of the specific custom profile file
+(`<policy_dir>/external_semantics/<profile-id>.json`, default
+`.pluvy/external_semantics/<profile-id>.json`) when a project-custom external
+semantic declaration matches no selected source annotation (built-in profiles
+and `--base`/`--staged` runs never emit it). Architecture violations remain
+errors, and only dead path patterns or declarations that match nothing warn.
 
 Disabling a checker removes its diagnostics from every selected file. Text
 reports list disabled checker names and JSON reports include a

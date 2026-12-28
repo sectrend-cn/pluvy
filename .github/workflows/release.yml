@@ -96,9 +96,31 @@ jobs:
           PY
       - name: Install the wheel into a runtime-only environment and start the CLI
         run: |
+          set -euo pipefail
           uv sync --locked --no-dev
           uv pip install --no-deps dist/*.whl
           uv run --no-sync pluvy --help
+          uv run --no-sync python - <<'PY'
+          import importlib.resources
+
+          from pluvy.external_semantics.catalog import ExternalSemanticCatalog
+          from pluvy.external_semantics.declarations import ExternalProfile
+
+          resource = (
+              importlib.resources.files("pluvy.external_semantics")
+              .joinpath("profiles/junit5.json")
+          )
+          profile = ExternalProfile.model_validate_json(resource.read_text(encoding="utf-8"))
+          if profile.id != "junit5":
+              raise SystemExit(f"packaged profile id mismatch: {profile.id}")
+          catalog = ExternalSemanticCatalog.builtin()
+          if not any(item.id == "junit5" for item in catalog.profiles):
+              raise SystemExit("packaged catalog is missing the junit5 profile")
+          print(
+              f"verified packaged external semantic profile {profile.id} "
+              f"with {len(profile.declarations)} declarations"
+          )
+          PY
       - name: Upload the distributions
         uses: actions/upload-artifact@v7
         with:

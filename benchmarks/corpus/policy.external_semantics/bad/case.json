@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "kind": "bad",
+  "pair": "policy.external_semantics",
+  "expected": [
+    {
+      "path": ".pluvy/external_semantics/custom-source.json",
+      "line": 1,
+      "rule": "policy.external_semantics",
+      "severity": "warning"
+    }
+  ]
+}

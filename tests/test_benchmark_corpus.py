@@ -134,3 +134,97 @@ def test_manifests_restate_the_loaded_case_strictly(case: BenchmarkCase) -> None
     assert manifest.kind is case.kind
     assert manifest.pair == case.pair
     assert manifest.expected == case.expected
+
+
+def _valid_external_profile(profile_id: str = "custom-source") -> str:
+    return (
+        '{"schema_version":1,"id":"' + profile_id + '","languages":["java"],"declarations":'
+        '[{"annotation":"app.CustomSource","argument":"value"}]}'
+    )
+
+
+def _write_external_semantics_case(
+    root: Path, manifest_path: str, profile_path: str | None, profile: str
+) -> None:
+    case_root = root / "policy.external_semantics"
+    (case_root / ".pluvy" / "external_semantics").mkdir(parents=True)
+    (case_root / ".pluvy" / "pluvy.json").write_text(
+        '{"version": 2, "include": ["src/*"]}', encoding="utf-8"
+    )
+    (case_root / "src").mkdir()
+    (case_root / "src" / "E.java").write_text("class E {}", encoding="utf-8")
+    (case_root / _MANIFEST_NAME).write_text(
+        '{"version": 1, "kind": "bad", "pair": "policy.external_semantics", "expected": ['
+        f'{{"path": "{manifest_path}", "line": 1, "rule": "policy.external_semantics", '
+        '"severity": "warning"}]}',
+        encoding="utf-8",
+    )
+    if profile_path is not None:
+        target = case_root / profile_path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(profile, encoding="utf-8")
+
+
+def test_corpus_accepts_external_semantics_profile_warnings(tmp_path: Path) -> None:
+    path = ".pluvy/external_semantics/custom-source.json"
+    _write_external_semantics_case(tmp_path, path, path, _valid_external_profile())
+
+    cases = corpus_cases(tmp_path)
+
+    assert cases[0].expected == (
+        ExpectedFinding(path=path, line=1, rule="policy.external_semantics", severity="warning"),
+    )
+
+
+@pytest.mark.parametrize(
+    ("manifest_path", "profile_path", "profile", "match"),
+    [
+        (
+            ".pluvy/pluvy.json",
+            ".pluvy/external_semantics/custom-source.json",
+            _valid_external_profile(),
+            "must target",
+        ),
+        (
+            ".pluvy/external_semantics/nested/custom-source.json",
+            ".pluvy/external_semantics/nested/custom-source.json",
+            _valid_external_profile(),
+            "must target",
+        ),
+        (
+            ".pluvy/external_semantics/Bad.json",
+            ".pluvy/external_semantics/Bad.json",
+            _valid_external_profile("bad"),
+            "must target",
+        ),
+        (
+            ".pluvy/external_semantics/custom-source.json",
+            ".pluvy/external_semantics/custom-source.json",
+            _valid_external_profile("other"),
+            "does not match",
+        ),
+        (
+            ".pluvy/external_semantics/custom-source.json",
+            ".pluvy/external_semantics/custom-source.json",
+            "{}",
+            "invalid external semantic profile",
+        ),
+    ],
+)
+def test_corpus_rejects_invalid_external_semantics_profile_labels(
+    tmp_path: Path, manifest_path: str, profile_path: str, profile: str, match: str
+) -> None:
+    _write_external_semantics_case(tmp_path, manifest_path, profile_path, profile)
+
+    with pytest.raises(CorpusError, match=match):
+        cases = corpus_cases(tmp_path)
+        pytest.fail(f"corpus unexpectedly loaded {len(cases)} cases")
+
+
+def test_corpus_rejects_missing_external_semantics_profile_target(tmp_path: Path) -> None:
+    path = ".pluvy/external_semantics/custom-source.json"
+    _write_external_semantics_case(tmp_path, path, None, "{}")
+
+    with pytest.raises(CorpusError, match="expected path does not exist"):
+        cases = corpus_cases(tmp_path)
+        pytest.fail(f"corpus unexpectedly loaded {len(cases)} cases")

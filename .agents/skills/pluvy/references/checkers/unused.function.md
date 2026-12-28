@@ -14,7 +14,7 @@ Declarations that keep an external-use contract are not reported as dead:
 | --- | --- |
 | Python | public module APIs; undecorated methods whose name starts with `test` directly on a class whose directly listed base is `TestCase` imported explicitly from `unittest` (`import unittest` with `unittest.TestCase`, `import unittest as ut` with `ut.TestCase`, or `from unittest import TestCase`/`as X` with that local name); recognized runtime entry points; and declaration-only signatures. Only direct imports at module top level count; nested imports inside `if`, `try`, `TYPE_CHECKING` or functions do not establish entry evidence. Indirect TestCase subclasses, `test_*` methods on ordinary classes and non-`test`-prefixed helper methods on TestCase subclasses remain reportable. |
 | Go, JavaScript, TypeScript and TSX | exported functions, plus recognized runtime entry points and declaration-only signatures. |
-| Java | declarations that carry no modifier block, carry an annotation, are overloaded (more than one method with the same name in the enclosing type) or are not `private`, constructors included. Only a private, unannotated, unoverloaded declaration with no resolved reference is a candidate. |
+| Java | declarations that carry no modifier block, carry an annotation, are overloaded (more than one method with the same name in the enclosing type), are not `private`, constructors included, or are `private` static/instance methods conservatively proven to be referenced by an active `sibling_method_reference` annotation on a sibling method in the same enclosing type body. Only a private, unannotated, unoverloaded declaration with no resolved or annotation-proven reference is a candidate. |
 
 Callers, closures and literal imports resolve through the selected snapshot view.
 An unresolved member read or protocol dispatch defers same-named member candidates
@@ -26,6 +26,27 @@ a repository-wide unused declaration; review candidates before changing code.
 Java method references count as resolved references, and project evidence resolves
 explicit class imports, same-directory package peers and `extends`/`implements`
 contracts.
+
+A `private` static or instance method declared directly in an enclosing type
+body (including an enum body) also counts as externally used when a sibling
+method in that same body carries an active declarative
+`sibling_method_reference` annotation—such as `@MethodSource` from the built-in
+`junit5` profile (enabled by default) or a project-custom profile under
+`.pluvy/external_semantics/<id>.json`—that conservatively proves both the
+annotation's identity and the sibling method name:
+
+- **Annotation proof**: fully qualified `@pkg.Ann(...)`, non-static single-type
+  `import pkg.Ann;`, or wildcard `import pkg.*;`.
+- **Method-name arguments**: plain string literals, string literal array
+  initializers (positional when `argument` is `"value"`, or named
+  `<argument> = ...`), or an argumentless annotation defaulting to the annotated
+  method's own name when `default_to_annotated_name: true`.
+- **Conservative boundaries (still reported)**: external `#` references, string
+  concatenations or non-literal/constant expressions, string literals with
+  escape sequences, factory methods declared in a nested class, and simple
+  annotation names whose import is unproven or shadowed by a same-named
+  single-type import, single static import, same-file top-level type or
+  enclosing member type (including inside enum bodies).
 
 #### Rust
 

@@ -6,6 +6,7 @@ from pluvy.analysis.configured_module_usage import ConfiguredModuleUsage
 from pluvy.analysis.context import TreeContext
 from pluvy.analysis.contracts import ContextParser
 from pluvy.diagnostics import AnalysisError, SyntaxFailure
+from pluvy.external_semantics.selection import ExternalSemantics, ExternalSemanticUsage
 from pluvy.policy.models import Policy
 from pluvy.semantics.boundaries import BoundaryEvidence
 from pluvy.semantics.index import SemanticIndex
@@ -27,6 +28,8 @@ class AnalysisSession:
 
     def __init__(self, policy: Policy) -> None:
         self.policy = policy
+        self.external_semantics = ExternalSemantics.from_policy(policy)
+        self.external_semantic_usage = ExternalSemanticUsage()
         self._configured_module_usage = ConfiguredModuleUsage(policy)
         self._contexts: dict[tuple[Source, int], TreeContext] = {}
         self._project: ProjectUsage | None = None
@@ -49,7 +52,10 @@ class AnalysisSession:
 
     def _parse(self, source: Source, parser: ContextParser) -> TreeContext:
         try:
-            return parser.parse(source, self.policy)
+            context = parser.parse(source, self.policy)
+            context.external_semantics = self.external_semantics
+            context.external_semantic_usage = self.external_semantic_usage
+            return context
         except SyntaxFailure as error:
             self._rejected[source, id(parser)] = error
             for warning in error.warnings:

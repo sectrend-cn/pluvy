@@ -12,16 +12,18 @@ from pluvy.diagnostics import AnalysisError, Finding, GateError, Report
 from pluvy.engine import registry
 from pluvy.plugins.registry import AnalyzerRegistry
 from pluvy.policy.models import Policy
-from pluvy.policy.validation import configured_module_warnings, pattern_warnings
+from pluvy.policy.validation import (
+    configured_module_warnings,
+    external_semantics_warnings,
+    pattern_warnings,
+)
+from pluvy.project_policy import ProjectPolicy
 from pluvy.semantics.testing.gate import TestDeletionGate
 from pluvy.snapshots import (
     Selection,
     baseline_sources,
     changed_paths,
     deleted_sources,
-    git,
-    read_disk,
-    read_index,
     sources,
     usage_sources,
 )
@@ -72,20 +74,6 @@ def _arguments(arguments: list[str] | None) -> _Arguments:
     return options
 
 
-def _policy(selection: Selection, path: str) -> Policy:
-    if Path(path).is_absolute() or ".." in Path(path).parts:
-        raise GateError("Policy must be a path inside --root")
-    path = Path(path).as_posix()
-    if selection.mode == "staged":
-        policy = read_index(selection.root, path)
-        changes = git(selection.root, ("diff", "--cached", "--name-only", "--no-renames", "-z"))
-        if path.encode("utf-8") in changes.split(b"\0"):
-            raise GateError("Policy changed in index; review it and run --all before adoption")
-    else:
-        policy = read_disk(selection.root, path)
-    return Policy.model_validate_json(policy)
-
-
 def _sort_key(finding: Finding) -> tuple[str, int, int, str, str]:
     return finding.path, finding.line, finding.column, finding.rule, finding.message
 
@@ -122,7 +110,7 @@ def main(arguments: list[str] | None = None, analyzers: AnalyzerRegistry | None 
     selection = Selection(Path(options.root).resolve(), mode, options.base)
     try:
         analyzers = analyzers if analyzers is not None else registry()
-        policy = _policy(selection, options.config)
+        policy = ProjectPolicy(selection, options.config).load()
         inputs = sources(selection, policy, analyzers)
         if not inputs and mode == "all":
             raise GateError("No supported source files selected; check root and policy scope")
@@ -131,12 +119,14 @@ def main(arguments: list[str] | None = None, analyzers: AnalyzerRegistry | None 
         session = AnalysisSession(policy)
         analyzed = analyzers.analyze_sources(inputs, policy, evidence, session)
         module_validation = _configured_module_findings(selection, policy, options.config, session)
+        semantic_validation = _external_semantics_findings(selection, policy, session)
         findings = tuple(
             sorted(
                 (
                     *validation,
                     *analyzed,
                     *module_validation,
+                    *semantic_validation,
                     *_deletion_findings(selection, inputs, policy, analyzers, session),
                 ),
                 key=_sort_key,
@@ -185,6 +175,16 @@ def _configured_module_findings(
         config_path,
         session.configured_module_usage.matched_modules(),
     )
+
+
+def _external_semantics_findings(
+    selection: Selection,
+    policy: Policy,
+    session: AnalysisSession,
+) -> tuple[Finding, ...]:
+    if selection.mode != "all":
+        return ()
+    return external_semantics_warnings(policy, session.external_semantic_usage.matched())
 
 
 def _usage_evidence(

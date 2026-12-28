@@ -20,8 +20,10 @@ Per-checker configuration examples are also bundled in the agent skill under
 
 `--config` selects the policy path; it stays relative to `--root` in every mode and
 must name a path inside the root. There is no automatic fallback to a root-level
-policy file. Staged checks read that normalized path from the index and reject
-staged policy changes pending a full audit and review.
+policy file. Staged checks read that normalized path and any sibling
+`external_semantics/*.json` profiles from the index, rejecting staged additions,
+modifications or deletions to the policy file or `external_semantics/` directory
+pending a full audit and review.
 
 Checker settings belong under `checkers`; top-level checker settings are rejected.
 
@@ -218,8 +220,9 @@ apply: matching is case-sensitive, `*` spans `/`, and `**` or brace alternation
 have no special meaning. An empty list selects no files.
 
 The schema covers 22 logical checkers, which produce 29 diagnostic IDs. Full
-audits (`--all`) can also emit the run-level `policy.include` warning, which has
-no checker switch of its own and brings the built-in diagnostic IDs to 30.
+audits (`--all`) can also emit the run-level `policy.include` and
+`policy.external_semantics` warnings, neither of which has a checker switch of
+its own.
 Full-audit liveness warnings also cover unmatched path patterns in
 `architecture.owner`, `architecture.import`, `architecture.structure` and
 `architecture.object_model`; architecture violations remain errors, only dead
@@ -228,7 +231,11 @@ path patterns warn, and warnings do not change the exit code. An unmatched
 `type.boundary` warning during `--all`, anchored at the policy file; an empty
 list and `--base`/`--staged` runs stay silent. Matching uses each language
 adapter's import classification, including Rust crate roots, and disabling
-`type.boundary` also disables this warning. Language syntax,
+`type.boundary` also disables this warning. Unmatched project-custom external
+semantic declarations emit one non-blocking `policy.external_semantics` warning
+during `--all`, anchored at line 1 of the specific custom profile file (see
+[External semantic profiles](#external-semantic-profiles)); built-in profiles
+and `--base`/`--staged` runs stay silent. Language syntax,
 region boundaries and a configuration example are documented in
 [the guarded projection checker reference](../.agents/skills/pluvy/references/checkers/structure.guarded_projection.md).
 Custom plugin settings continue
@@ -274,8 +281,8 @@ Every analyzer registers the same base set of 19 diagnostic IDs:
 
 `test.deletion` is not part of that per-language set: no analyzer registers it,
 and it is produced by the run-level deletion gate in `--base` and `--staged` mode.
-`policy.include` is not part of that set either: it is a run-level full-audit
-warning with no checker switch.
+`policy.include` and `policy.external_semantics` are not part of that set either:
+both are run-level full-audit (`--all`) warnings with no checker switch.
 
 The remaining nine diagnostic IDs are registered per language:
 
@@ -390,6 +397,81 @@ rejected as an unknown checker. Parser warnings have no enable/disable option.
 Changing enable flags is a policy change subject to the same full-audit and review
 requirements as changing thresholds or boundaries. Staged-policy changes remain
 blocked by the staged gate; unstaged options do not alter index-based checks.
+
+## External semantic profiles
+
+External framework and library contracts are modeled declaratively as JSON
+profiles rather than hardcoded in language analyzers. Packaged built-in profiles
+are enabled by default; currently `junit5` ships built in for `java` and
+declares `org.junit.jupiter.params.provider.MethodSource` as a
+`sibling_method_reference` (`argument: "value"`,
+`default_to_annotated_name: true`, `target: "sibling_method"`).
+
+The disk policy file (`pluvy.json`, whose `version` remains `2`) accepts only
+`external_semantics.disable_builtin_profiles` to opt out of complete built-in
+profiles by ID:
+
+```json
+{
+  "version": 2,
+  "external_semantics": {
+    "disable_builtin_profiles": ["junit5"]
+  }
+}
+```
+
+Unknown built-in profile IDs fail validation with exit code 2. Inline `profiles`
+in `pluvy.json` are rejected (`extra="forbid"`); project-custom profiles always
+live as standalone JSON files in a sibling directory next to the policy file:
+`<policy_dir>/external_semantics/<profile-id>.json` (default
+`.pluvy/external_semantics/<profile-id>.json`; for `--config custom/policy.json`,
+`custom/external_semantics/<profile-id>.json`; for `--config policy.json`,
+`external_semantics/<profile-id>.json`).
+
+Custom profile files share the exact schema of built-in profiles:
+
+```json
+{
+  "schema_version": 1,
+  "id": "company-testing",
+  "languages": ["java"],
+  "declarations": [
+    {
+      "kind": "sibling_method_reference",
+      "annotation": "com.example.testing.DataProvider",
+      "argument": "source",
+      "default_to_annotated_name": false,
+      "target": "sibling_method"
+    }
+  ]
+}
+```
+
+Validation is strict and fail-closed (exit code 2):
+
+- The `external_semantics/` directory must be a single flat level of regular
+  UTF-8 `.json` files: nested subdirectories, symlinks (on the directory, its
+  ancestors or entries), non-regular files and non-`.json` entries are rejected.
+- Each filename `<profile-id>.json` must match its `id` field
+  (`^[a-z][a-z0-9-]*$`). `schema_version` must be the JSON integer `1`,
+  `languages` must be non-empty with unique language identifiers, and
+  `declarations` must be non-empty.
+- Duplicate custom profile IDs, custom IDs colliding with an enabled built-in
+  profile (disable the built-in in `disable_builtin_profiles` first to replace
+  it) and conflicting `(language, annotation)` declarations across active
+  profiles are rejected.
+
+In `--staged` mode, pluvy reads both `pluvy.json` and `external_semantics/*.json`
+exclusively from the Git index (unstaged working-tree edits or new files do not
+affect `--staged`) and rejects any staged addition, modification or deletion of
+the policy file, the `external_semantics` path itself or any entry under
+`external_semantics/` with exit code 2 until reviewed with `--all`.
+
+During `--all`, each project-custom declaration that matches no selected source
+annotation emits one non-blocking `policy.external_semantics` warning (exit code
+0), anchored at line 1, column 1 of that custom profile file. Built-in profiles
+never emit `policy.external_semantics` warnings, and `--base`/`--staged` runs
+stay silent.
 
 ## Source structure
 
