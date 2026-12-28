@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "id": "pydantic",
+  "languages": ["python"],
+  "declarations": [
+    {
+      "kind": "member_encoder",
+      "member_name": "dump_json"
+    },
+    {
+      "kind": "member_encoder",
+      "member_name": "model_dump_json"
+    },
+    {
+      "kind": "erased_type",
+      "name": "pydantic.JsonValue",
+      "evidence": "qualified_name"
+    },
+    {
+      "kind": "erased_type",
+      "name": "JsonValue",
+      "evidence": "terminal_name"
+    },
+    {
+      "kind": "erased_type",
+      "name": "BaseModel",
+      "evidence": "terminal_name"
+    }
+  ]
+}

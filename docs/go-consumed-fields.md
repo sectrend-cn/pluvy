@@ -21,13 +21,26 @@ structural-equality scope traversal (aliases, return results and generic
 parameter argument lookup through `GoProjectValues.call_sites`) as well as
 standard encoder parameter and single-hop short-declaration alias proof.
 
-Recognized consumers are imported JSON/XML `Marshal`, `MarshalIndent` and
-encoder `Encode`, `reflect.DeepEqual`, Kubernetes
-`DefaultUnstructuredConverter.ToUnstructured`, and structural
-equality/inequality (`==` / `!=`). Serialization skips private named fields and
-exact `-` tags. Custom marshal methods prevent blanket storage-field consumption.
-Equality does not traverse pointer targets; `DeepEqual` does. Anonymous struct
-embedding permits traversal to exported nested fields.
+Recognized consumers are Go standard-library JSON/XML `Marshal`,
+`MarshalIndent` and encoder `Encode`, `reflect.DeepEqual`, structural
+equality/inequality (`==` / `!=`), and external `field_consumer` declarations
+such as Kubernetes
+`k8s.io/apimachinery/pkg/runtime.DefaultUnstructuredConverter.ToUnstructured`,
+which is supplied by the built-in `k8s-apimachinery` external semantic profile
+(`consumption: "json"`). That built-in profile can be opted out as a whole via
+`external_semantics.disable_builtin_profiles: ["k8s-apimachinery"]`, and
+projects can declare additional JSON field consumers in
+`.pluvy/external_semantics/<id>.json` (see
+[External semantic profiles](checker-configuration.md#external-semantic-profiles)).
+Go standard-library consumption modes (`encoding/json`, `encoding/xml`,
+`reflect.DeepEqual`) always take precedence over external `field_consumer`
+declarations when choosing the consumption mode; `GoConsumedFields._mode()`
+still queries `field_consumers` before returning from the standard-library
+branches so a project-custom declaration sharing a standard-library call name
+records liveness when genuinely called. Serialization skips private named fields
+and exact `-` tags. Custom marshal methods prevent blanket storage-field
+consumption. Equality does not traverse pointer targets; `DeepEqual` does.
+Anonymous struct embedding permits traversal to exported nested fields.
 
 For `.Encode` calls, `GoConsumedFields` unwraps parentheses on the receiver and
 attempts proof in order: (1) `GoValueOrigins.encoder_parameter()` for a direct

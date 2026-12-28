@@ -139,7 +139,23 @@ def test_manifests_restate_the_loaded_case_strictly(case: BenchmarkCase) -> None
 def _valid_external_profile(profile_id: str = "custom-source") -> str:
     return (
         '{"schema_version":1,"id":"' + profile_id + '","languages":["java"],"declarations":'
-        '[{"annotation":"app.CustomSource","argument":"value"}]}'
+        '[{"kind":"sibling_method_reference","annotation":"app.CustomSource",'
+        '"argument":"value"}]}'
+    )
+
+
+def _field_consumer_profile(profile_id: str = "custom-source") -> str:
+    return (
+        '{"schema_version":1,"id":"' + profile_id + '","languages":["go"],"declarations":'
+        '[{"kind":"field_consumer","call":"k8s.io/apimachinery/pkg/runtime/'
+        'DefaultUnstructuredConverter.ToUnstructured","consumption":"json"}]}'
+    )
+
+
+def _encoder_api_profile(profile_id: str = "custom-source") -> str:
+    return (
+        '{"schema_version":1,"id":"' + profile_id + '","languages":["java"],"declarations":'
+        '[{"kind":"encoder_api","call":"example.Codec.encode","argument_count":1}]}'
     )
 
 
@@ -165,9 +181,20 @@ def _write_external_semantics_case(
         target.write_text(profile, encoding="utf-8")
 
 
-def test_corpus_accepts_external_semantics_profile_warnings(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "profile",
+    [
+        pytest.param(_valid_external_profile(), id="sibling-method-reference"),
+        pytest.param(_field_consumer_profile(), id="field-consumer"),
+        pytest.param(_encoder_api_profile(), id="encoder-api"),
+    ],
+)
+def test_corpus_accepts_external_semantics_profile_warnings(
+    tmp_path: Path,
+    profile: str,
+) -> None:
     path = ".pluvy/external_semantics/custom-source.json"
-    _write_external_semantics_case(tmp_path, path, path, _valid_external_profile())
+    _write_external_semantics_case(tmp_path, path, path, profile)
 
     cases = corpus_cases(tmp_path)
 

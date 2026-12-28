@@ -4,6 +4,7 @@ from typing import Literal
 
 from tree_sitter import Node
 
+from pluvy.external_semantics.selection import LanguageExternalSemantics
 from pluvy.languages.go.encoding import GoEncodingNames
 from pluvy.languages.go.project_values import GoProjectValues
 from pluvy.languages.go.serialization_fields import GoSerializationFields
@@ -43,21 +44,41 @@ class GoConsumedFields:
             return
         mode = self._mode(callee)
         if mode is not None:
-            arguments = self.index.syntax.arguments(node)
+            arguments = self._arguments(node)
             for value in arguments if mode == "deep" else arguments[:1]:
                 self._value(value, mode)
 
+    def _arguments(self, node: Node) -> tuple[Node, ...]:
+        return tuple(
+            argument for argument in self.index.syntax.arguments(node) if not argument.is_extra
+        )
+
     def _mode(self, callee: Node) -> Consumption | None:
         name = self.names.qualified(callee)
+        external = self._external_mode(name)
         if name in {"encoding/json.Marshal", "encoding/json.MarshalIndent"}:
             return "json"
         if name in {"encoding/xml.Marshal", "encoding/xml.MarshalIndent"}:
             return "xml"
         if name == "reflect.DeepEqual":
             return "deep"
-        if name == "k8s.io/apimachinery/pkg/runtime.DefaultUnstructuredConverter.ToUnstructured":
-            return "json"
+        if external is not None:
+            return external
         return self._encoder_mode(callee)
+
+    def _external_mode(self, name: str) -> Consumption | None:
+        semantics = self.index.context.external_semantics
+        view = (
+            semantics.for_language(self.index.context.source.language)
+            if semantics is not None
+            else LanguageExternalSemantics()
+        )
+        entry = view.field_consumers.get(name)
+        if entry is None:
+            return None
+        if entry.key is not None:
+            self.index.context.record_external_semantic_match(entry.key)
+        return entry.declaration.consumption
 
     def _encoder_mode(self, callee: Node) -> Consumption | None:
         receiver, member = self.index.syntax.member_parts(callee)

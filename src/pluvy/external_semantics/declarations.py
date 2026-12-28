@@ -1,13 +1,39 @@
 """Strict external semantic profile declarations and policy document contracts."""
 
-from typing import Annotated, Literal
+import re
+from typing import Annotated, Literal, Self
 
-from pydantic import Field, field_validator
+from pydantic import AfterValidator, Field, field_validator, model_validator
 
 from pluvy.policy.contracts import Contract
 
 type ProfileId = Annotated[str, Field(pattern=r"^[a-z][a-z0-9-]*$")]
 type LanguageId = Annotated[str, Field(pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")]
+
+_MEMBER_NAME_PATTERN = r"^[A-Za-z_$][A-Za-z0-9_$]*$"
+_QUALIFIED_SEPARATOR = re.compile(r"\.|::")
+
+
+def _validate_qualified_api_name(value: str) -> str:
+    """Require at least two nonempty segments without whitespace or wildcards."""
+    if any(character.isspace() or character in "*?[]" for character in value):
+        raise ValueError("Qualified API names must not contain whitespace, wildcards or brackets")
+    segments = _QUALIFIED_SEPARATOR.split(value)
+    if len(segments) < 2 or any(not segment for segment in segments):
+        raise ValueError(
+            "Qualified API names must have at least two nonempty dot or :: separated segments"
+        )
+    if any(":" in segment for segment in segments):
+        raise ValueError("Qualified API names must not contain stray colons")
+    return value
+
+
+type QualifiedApiName = Annotated[
+    str,
+    Field(min_length=1),
+    AfterValidator(_validate_qualified_api_name),
+]
+type MemberName = Annotated[str, Field(pattern=_MEMBER_NAME_PATTERN)]
 
 
 class SiblingMethodReference(Contract):
@@ -37,7 +63,85 @@ class SiblingMethodReference(Contract):
         return value
 
 
-type ExternalDeclaration = SiblingMethodReference
+class FieldConsumer(Contract):
+    """Declare a third-party API that consumes structured fields."""
+
+    kind: Literal["field_consumer"] = "field_consumer"
+    call: QualifiedApiName
+    consumption: Literal["json"] = "json"
+
+
+class EncoderApi(Contract):
+    """Declare a third-party API that encodes values into serialized output."""
+
+    kind: Literal["encoder_api"] = "encoder_api"
+    call: QualifiedApiName
+    argument_count: Annotated[int, Field(ge=0)] | None = None
+
+
+class MemberEncoder(Contract):
+    """Declare an encoding member matched by its explicit terminal name."""
+
+    kind: Literal["member_encoder"] = "member_encoder"
+    member_name: MemberName
+
+
+class DecoderApi(Contract):
+    """Declare a third-party API that decodes serialized input into values."""
+
+    kind: Literal["decoder_api"] = "decoder_api"
+    call: QualifiedApiName
+
+
+class ErasedType(Contract):
+    """Declare a type-erased library spelling proven by qualified or terminal evidence."""
+
+    kind: Literal["erased_type"] = "erased_type"
+    name: str
+    evidence: Literal["qualified_name", "terminal_name"] = "qualified_name"
+    aliases: tuple[QualifiedApiName, ...] = ()
+
+    @model_validator(mode="after")
+    def validate_erased_type(self) -> Self:
+        """Bind the spelling grammar and aliases to the declared evidence kind."""
+        if self.evidence == "qualified_name":
+            if _validate_qualified_api_name(self.name) in self.aliases:
+                raise ValueError("Erased type aliases must not repeat the declared name")
+            if len(set(self.aliases)) != len(self.aliases):
+                raise ValueError("Erased type aliases must be unique")
+        else:
+            if re.fullmatch(_MEMBER_NAME_PATTERN, self.name) is None:
+                raise ValueError("Terminal-name erased types require a valid member name")
+            if self.aliases:
+                raise ValueError("Terminal-name erased types must not declare aliases")
+        return self
+
+
+class TypeParameterFactory(Contract):
+    """Declare a third-party API that creates type parameters."""
+
+    kind: Literal["type_parameter_factory"] = "type_parameter_factory"
+    call: QualifiedApiName
+
+
+class TypeAssertionApi(Contract):
+    """Declare a third-party API that asserts or casts a value's static type."""
+
+    kind: Literal["type_assertion_api"] = "type_assertion_api"
+    call: QualifiedApiName
+
+
+type ExternalDeclaration = Annotated[
+    SiblingMethodReference
+    | FieldConsumer
+    | EncoderApi
+    | MemberEncoder
+    | DecoderApi
+    | ErasedType
+    | TypeParameterFactory
+    | TypeAssertionApi,
+    Field(discriminator="kind"),
+]
 
 
 class ExternalProfile(Contract):

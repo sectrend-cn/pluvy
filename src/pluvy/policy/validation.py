@@ -4,6 +4,17 @@ from dataclasses import dataclass
 
 from pluvy.architecture.options import IMPORTS, OBJECT_MODEL, OWNERSHIP, STRUCTURE
 from pluvy.diagnostics import Finding
+from pluvy.external_semantics.declarations import (
+    DecoderApi,
+    EncoderApi,
+    ErasedType,
+    ExternalDeclaration,
+    FieldConsumer,
+    MemberEncoder,
+    SiblingMethodReference,
+    TypeAssertionApi,
+    TypeParameterFactory,
+)
 from pluvy.external_semantics.selection import DeclarationKey
 from pluvy.policy.models import Policy
 from pluvy.policy.paths import matches
@@ -74,7 +85,7 @@ def external_semantics_warnings(
     policy: Policy,
     matched: frozenset[DeclarationKey],
 ) -> tuple[Finding, ...]:
-    """Report project-owned external semantic declarations no source annotation matches."""
+    """Report project-owned external semantic declarations no source syntax matches."""
     findings: list[Finding] = []
     for configured in policy.external_semantics.profiles:
         origin = configured.origin
@@ -84,6 +95,7 @@ def external_semantics_warnings(
             key: DeclarationKey = (origin, configured.profile.id, index)
             if key in matched:
                 continue
+            identity = _declaration_identity(declaration)
             findings.append(
                 Finding(
                     path=origin,
@@ -91,8 +103,8 @@ def external_semantics_warnings(
                     column=1,
                     rule=_EXTERNAL_SEMANTICS_RULE,
                     message=(
-                        f"external semantic declaration {declaration.annotation!r} in profile "
-                        f"{configured.profile.id!r} matches no selected source annotations"
+                        f"external semantic declaration {declaration.kind} {identity!r} "
+                        f"in profile {configured.profile.id!r} matches no selected source syntax"
                     ),
                     severity="warning",
                     scope="file",
@@ -100,6 +112,21 @@ def external_semantics_warnings(
             )
     disabled = policy.checkers.disabled_rules()
     return tuple(finding for finding in findings if finding.rule not in disabled)
+
+
+def _declaration_identity(declaration: ExternalDeclaration) -> str:
+    """Return the primary spelling that identifies one declaration in warnings."""
+    match declaration:
+        case SiblingMethodReference():
+            return declaration.annotation
+        case FieldConsumer() | EncoderApi() | DecoderApi():
+            return declaration.call
+        case TypeParameterFactory() | TypeAssertionApi():
+            return declaration.call
+        case MemberEncoder():
+            return declaration.member_name
+        case ErasedType():
+            return declaration.name
 
 
 def _unmatched(patterns: tuple[str, ...], paths: tuple[str, ...]) -> tuple[str, ...]:

@@ -147,6 +147,14 @@ class PythonSemanticSyntax(PythonResultSyntax):
         parameters = field(node, "parameters")
         return _names(parameters) if parameters is not None else ()
 
+    def arguments(self, node: Node) -> tuple[Node, ...]:
+        arguments = field(node, "arguments")
+        if arguments is None:
+            return ()
+        if arguments.type == "generator_expression":
+            return (arguments,)
+        return tuple(arguments.named_children)
+
     def exported(self, node: Node, name: str, context: TreeContext) -> bool:
         if context.source.path.endswith(".pyi"):
             return True

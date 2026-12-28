@@ -5,8 +5,10 @@ from dataclasses import dataclass
 from tree_sitter import Node
 
 from pluvy.analysis.context import TreeContext
+from pluvy.external_semantics.declarations import ErasedType
+from pluvy.external_semantics.selection import IndexedDeclaration
 from pluvy.languages.rust.imports import PATHS
-from pluvy.languages.rust.paths import _qualified_path
+from pluvy.languages.rust.paths import RustPathNames, _qualified_path
 from pluvy.languages.rust.syntax import _children
 from pluvy.parsing.treesitter import field, spelling
 from pluvy.policy.type_options import ASSERTION
@@ -15,7 +17,6 @@ from pluvy.semantics.encoding_options import BROAD_TYPE
 from pluvy.source import Source
 
 _ANY = frozenset({"Any", "std::any::Any", "core::any::Any", "alloc::any::Any"})
-_JSON_VALUE = frozenset({"serde_json::Value", "serde_json::value::Value"})
 _TRANSMUTE = frozenset(
     {
         "std::mem::transmute",
@@ -59,16 +60,18 @@ class RustTypeChecks:
         parent = node.parent
         if parent is not None and parent.type == "scoped_type_identifier":
             return None
-        if _qualified_path(node, self.names) in _JSON_VALUE:
-            return BROAD_TYPE.name, "Use a concrete contract instead of serde_json::Value"
+        entry = _erased_type_name(node, self.names, self.context)
+        if entry is not None:
+            return BROAD_TYPE.name, f"Use a concrete contract instead of {entry.declaration.name}"
         return None
 
     def _path_value(self, node: Node) -> tuple[str, str] | None:
         """Flag qualified expressions and variant constructors that name the erased value."""
         if _import_path(node):
             return None
-        if _qualified_path(node, self.names) in _JSON_VALUE:
-            return BROAD_TYPE.name, "Use a concrete contract instead of serde_json::Value"
+        entry = _erased_type_name(node, self.names, self.context)
+        if entry is not None:
+            return BROAD_TYPE.name, f"Use a concrete contract instead of {entry.declaration.name}"
         return None
 
     def _imported_value(self, node: Node) -> tuple[str, str] | None:
@@ -97,6 +100,34 @@ class RustTypeChecks:
         if _qualified_path(node, self.names) in _TRANSMUTE:
             return ASSERTION.name, "Preserve or validate the contract instead of transmuting it"
         return None
+
+
+def _erased_type_path(path: str, context: TreeContext) -> IndexedDeclaration[ErasedType] | None:
+    entry = (
+        context.require_external_semantics()
+        .for_language(context.source.language)
+        .erased_types.get(path)
+    )
+    if entry is not None and entry.key is not None:
+        context.record_external_semantic_match(entry.key)
+    return entry
+
+
+def _erased_type_name(
+    node: Node, names: QualifiedNames, context: TreeContext
+) -> IndexedDeclaration[ErasedType] | None:
+    return _erased_type_path(_qualified_path(node, names), context)
+
+
+def _erased_type(
+    node: Node, context: TreeContext, imported: str = ""
+) -> IndexedDeclaration[ErasedType] | None:
+    if imported:
+        return _erased_type_path(imported, context)
+    if node.type in _PATHS:
+        names = QualifiedNames(context.require_index(), RustPathNames())
+        return _erased_type_path(_qualified_path(node, names), context)
+    return None
 
 
 def _cast_target(node: Node) -> Node | None:

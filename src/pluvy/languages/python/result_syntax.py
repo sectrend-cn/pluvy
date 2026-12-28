@@ -2,6 +2,8 @@
 
 from tree_sitter import Node
 
+from pluvy.external_semantics.declarations import TypeParameterFactory
+from pluvy.external_semantics.selection import IndexedDeclaration
 from pluvy.languages.python.qualified_names import PythonNameSyntax
 from pluvy.languages.semantic_nodes import SemanticNodes
 from pluvy.parsing.treesitter import field, walk
@@ -20,9 +22,19 @@ class PythonResultSyntax(SemanticNodes):
         if self._deferred_result(function):
             return ResultKind.VALUE
         annotation = symbol.annotation
-        if annotation is None or not self._type_variable(annotation, function, results):
+        if annotation is None:
             return super().call_result(call, symbol, results)
-        return self._inferred_result(call, function, self._result_type(annotation), results)
+        type_variable, factory = self._type_variable(annotation, function, results)
+        if not type_variable:
+            return super().call_result(call, symbol, results)
+        inferred = self._inferred_result(call, function, self._result_type(annotation), results)
+        if (
+            factory is not None
+            and factory.key is not None
+            and inferred is not ResultKind.UNRESOLVED
+        ):
+            results.index_for(annotation).context.record_external_semantic_match(factory.key)
+        return inferred
 
     def _inferred_result(
         self, call: Node, function: Node, result: Node, results: ResultResolver
@@ -55,23 +67,29 @@ class PythonResultSyntax(SemanticNodes):
             return ResultKind.UNRESOLVED
         return results.callback(argument)
 
-    def _type_variable(self, node: Node, function: Node, results: ResultResolver) -> bool:
+    def _type_variable(
+        self, node: Node, function: Node, results: ResultResolver
+    ) -> tuple[bool, IndexedDeclaration[TypeParameterFactory] | None]:
         node = self._result_type(node)
         if node.type != "identifier":
-            return False
+            return False, None
         parameters = field(function, "type_parameters")
         if parameters is not None and any(child.text == node.text for child in walk(parameters)):
-            return True
+            return True, None
         index = results.index_for(node)
         symbol = index.resolve(node)
         if symbol is None or symbol.value is None or len(symbol.writes) != 1:
-            return False
+            return False, None
         callee = self.call(symbol.value)
-        names = QualifiedNames(index, PythonNameSyntax())
-        return callee is not None and names.qualified(callee) in {
-            "typing.TypeVar",
-            "typing_extensions.TypeVar",
-        }
+        if callee is None:
+            return False, None
+        qualified = QualifiedNames(index, PythonNameSyntax()).qualified(callee)
+        entry = (
+            index.context.require_external_semantics()
+            .for_language(index.context.source.language)
+            .type_parameter_factories.get(qualified)
+        )
+        return qualified == "typing.TypeVar" or entry is not None, entry
 
     def _callable_return(self, annotation: Node, results: ResultResolver) -> Node | None:
         node = self._result_type(annotation)

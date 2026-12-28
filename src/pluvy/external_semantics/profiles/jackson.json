@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "id": "jackson",
+  "languages": ["java"],
+  "declarations": [
+    {
+      "kind": "encoder_api",
+      "call": "com.fasterxml.jackson.databind.ObjectMapper.writeValueAsString"
+    },
+    {
+      "kind": "encoder_api",
+      "call": "com.fasterxml.jackson.databind.ObjectMapper.writeValueAsBytes"
+    },
+    {
+      "kind": "decoder_api",
+      "call": "com.fasterxml.jackson.databind.ObjectMapper.readValue"
+    },
+    {
+      "kind": "decoder_api",
+      "call": "com.fasterxml.jackson.databind.ObjectMapper.readTree"
+    }
+  ]
+}
