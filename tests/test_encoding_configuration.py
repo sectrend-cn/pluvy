@@ -138,6 +138,53 @@ def test_go_member_encoder_with_bytes_and_error_keeps_the_internal_finding() -> 
     assert "Encode" in findings[0].message
 
 
+def test_go_commented_marshal_target_keeps_the_single_result_flow() -> None:
+    code = (
+        'package sample\nimport "encoding/json"\nimport "os"\n'
+        "func run() {\n"
+        "    data, /* problem */ err := json.Marshal(1)\n"
+        "    _ = err\n"
+        "    os.Stdout.Write(data)\n"
+        "}\n"
+    )
+    assert _findings(code, Language.GO) == ()
+
+
+def test_go_commented_marshal_target_keeps_internal_consumers_reported() -> None:
+    code = (
+        'package sample\nimport "encoding/json"\n'
+        "func run() {\n"
+        "    data, /* problem */ err := json.Marshal(1)\n"
+        "    _ = err\n"
+        "    consume(data)\n"
+        "}\n"
+    )
+    findings = _findings(code, Language.GO)
+    assert len(findings) == 1
+    assert "Marshal" in findings[0].message
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "    _, /* problem */ err := json.Marshal(1)\n    _ = err",
+        "    data, /* problem */ err, extra := json.Marshal(1)\n    _ = err\n    _ = extra\n"
+        "    os.Stdout.Write(data)",
+        "    data, /* problem */ err := json.Marshal(1)\n    _ = err\n    data = replacement\n"
+        "    os.Stdout.Write(data)",
+        "    data, /* problem */ err := json.Marshal(1)\n    _ = err\n"
+        "    values := [][]byte{data}\n    consume(values)",
+        "    data, /* problem */ err := json.Marshal(1)\n    _ = err\n"
+        "    values = append(values, data)\n    consume(values)",
+    ],
+)
+def test_go_commented_marshal_target_rejects_unproven_bindings(body: str) -> None:
+    code = 'package sample\nimport "encoding/json"\nimport "os"\nfunc run() {\n' + body + "\n}\n"
+    findings = _findings(code, Language.GO)
+    assert len(findings) == 1
+    assert "Marshal" in findings[0].message
+
+
 def test_member_encoder_hits_bypass_the_adapter_single_result_path() -> None:
     syntax = _NonSingleResultEncodingSyntax()
     assert _adapter_findings("print(codec.dump_json(item))", syntax) == ()
@@ -310,6 +357,45 @@ def test_comment_arguments_do_not_shift_payload_positions() -> None:
     code = "import * as codec from 'codec'; import * as transport from 'transport'; "
     code += "transport.publish(/* target */ 'out', /* payload */ codec.encode({}));"
     assert _findings(code, Language.TYPESCRIPT) == ()
+
+
+def test_python_line_continuations_do_not_shift_configured_output_positions() -> None:
+    policy = Policy.model_validate_json("""{
+      "checkers": {"type.broad": {"encoding": {
+        "outputs": [
+          {"call": "click.echo", "arguments": [0]},
+          {"call": "transport.publish", "arguments": [1]}
+        ]
+      }}}
+    }""")
+    permitted = "import json\nimport click\nclick.echo(\\\n    json.dumps(2))"
+    missed = 'import json\nimport transport\ntransport.publish(\\\n    json.dumps(4), "event")'
+    assert _findings(permitted, Language.PYTHON, policy) == ()
+    assert len(_findings(missed, Language.PYTHON, policy)) == 1
+
+
+def test_python_line_continuations_do_not_hide_internal_consumption() -> None:
+    policy = Policy.model_validate_json("""{
+      "checkers": {"type.broad": {"encoding": {
+        "outputs": [{"call": "click.echo", "arguments": [0]}]
+      }}}
+    }""")
+    consumed = "import json\ndef consume(value):\n    pass\nconsume(\\\n    json.dumps(2))"
+    shifted = 'import json\nimport click\nclick.echo("tag", \\\n    json.dumps(2))'
+    assert len(_findings(consumed, Language.PYTHON, policy)) == 1
+    assert len(_findings(shifted, Language.PYTHON, policy)) == 1
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "System.err.println(/* payload */ gson.toJson(2));",
+        "System.out.print( // payload\n        gson.toJson(3));",
+    ],
+)
+def test_java_comments_do_not_shift_terminal_output_positions(body: str) -> None:
+    code = "import com.google.gson.Gson; class Cli { void run(Gson gson) { " + body + " } }"
+    assert _findings(code, Language.JAVA, Policy()) == ()
 
 
 def test_decorator_factories_do_not_hide_actual_library_payload_results() -> None:

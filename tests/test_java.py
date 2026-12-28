@@ -77,6 +77,49 @@ def test_java_imported_raw_collection_is_reported() -> None:
     assert any(f.rule == "type.broad" and "List" in f.message for f in findings)
 
 
+@pytest.mark.parametrize(
+    "content",
+    [
+        "import java.util.List; class Example { String name() { return List.class.getName(); } }",
+        "class Example { String name() { return java.util.List.class.getName(); } }",
+        "import java.util.Map; class Example { String name() { return Map.class.getName(); } }",
+        "import java.util.List; class Example { String name() { return List[].class.getName(); } }",
+        "class Example { String name() { return java.util.List[].class.getName(); } }",
+    ],
+)
+def test_java_class_literals_remain_clean(content: str) -> None:
+    assert _check(content) == ()
+
+
+@pytest.mark.parametrize(
+    ("content", "message"),
+    [
+        (
+            "import java.util.List; class Example { List data; }",
+            "Declare concrete type arguments for List",
+        ),
+        (
+            "import java.util.Map; class Example { Map value; }",
+            "Declare concrete type arguments for Map",
+        ),
+        (
+            "import java.util.ArrayList; class Example { void run() { new ArrayList(); } }",
+            "Declare concrete type arguments for ArrayList",
+        ),
+        (
+            "class Example { void use(java.util.List<?> items) { items.clear(); } }",
+            "An unbounded wildcard erases the element contract",
+        ),
+        (
+            "class Example { void use(java.util.Map<?, ?> entries) { entries.clear(); } }",
+            "An unbounded wildcard erases the element contract",
+        ),
+    ],
+)
+def test_java_raw_collections_and_wildcards_remain_reported(content: str, message: str) -> None:
+    assert any(f.rule == "type.broad" and message in f.message for f in _check(content))
+
+
 def test_java_lexical_reads_preserve_field_owners_and_parameter_scopes() -> None:
     findings = _check("""
 class Example {

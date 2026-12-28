@@ -2,12 +2,18 @@
 
 from tree_sitter import Node
 
+from pluvy.analysis.context import walk
 from pluvy.architecture.options import DispatchSelector
 from pluvy.languages.design_syntax import GrammarDesignSyntax
 from pluvy.languages.import_syntax import TreeImports
 from pluvy.languages.metric_syntax import GrammarMetrics
-from pluvy.parsing.treesitter import field, spelling
+from pluvy.parsing.treesitter import field, node_text, spelling
 from pluvy.source import Source
+
+
+def _qualified_name(node: Node) -> str:
+    """Spell a qualified Java name from identifier leaves, ignoring whitespace and comments."""
+    return ".".join(node_text(child) for child in walk(node) if child.type == "identifier")
 
 
 class JavaMetrics(GrammarMetrics):
@@ -78,7 +84,7 @@ class JavaImports(TreeImports):
         if target is None:
             return None
         suffix = ".*" if any(child.type == "asterisk" for child in node.named_children) else ""
-        return spelling(target, source) + suffix
+        return _qualified_name(target) + suffix
 
 
 class JavaDesignSyntax(GrammarDesignSyntax):

@@ -5,8 +5,9 @@ import copy
 from tree_sitter import Node
 
 from pluvy.analysis.context import TreeContext
+from pluvy.languages.java.syntax import _qualified_name
 from pluvy.languages.semantic_nodes import SemanticNodes
-from pluvy.parsing.treesitter import field, spelling
+from pluvy.parsing.treesitter import field, node_text, spelling
 from pluvy.semantics.model import ImportedName, Symbol
 
 
@@ -267,7 +268,7 @@ class JavaSemanticSyntax(SemanticNodes):
                 None,
             )
             if target is not None:
-                module = spelling(target, context.source)
+                module = _qualified_name(target)
                 name = field(target, "name") or target
-                result.append(ImportedName(spelling(name, context.source), module, name))
+                result.append(ImportedName(node_text(name), module, name))
         return tuple(result)

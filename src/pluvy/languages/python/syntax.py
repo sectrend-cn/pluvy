@@ -11,8 +11,21 @@ from pluvy.languages.comments import GrammarComments
 from pluvy.languages.metric_syntax import GrammarMetrics
 from pluvy.languages.python.import_aliases import ImportAliases
 from pluvy.languages.python.type_syntax import _expression_name, _name
-from pluvy.parsing.treesitter import field, spelling
+from pluvy.parsing.treesitter import field, node_text, spelling
 from pluvy.source import Source
+
+
+def _dotted_name(node: Node) -> str:
+    """Spell a Python dotted or relative name from its identifier and prefix nodes."""
+    if node.type == "identifier":
+        return node_text(node)
+    if node.type == "relative_import":
+        prefix = _first_child(node, "import_prefix")
+        level = sum(child.type == "." for child in prefix.children) if prefix is not None else 0
+        dotted = _first_child(node, "dotted_name")
+        suffix = _dotted_name(dotted) if dotted is not None else ""
+        return "." * level + suffix
+    return ".".join(node_text(child) for child in node.named_children if child.type == "identifier")
 
 
 def _docstring_scope(node: Node) -> bool:
@@ -108,20 +121,20 @@ class PythonImports:
 
     def _modules(self, node: Node, source: Source) -> tuple[str, ...]:
         if node.type == "import_statement":
-            return tuple(self._name(child, source) for child in node.children_by_field_name("name"))
+            return tuple(self._name(child) for child in node.children_by_field_name("name"))
         if node.type != "import_from_statement":
             return ()
         module_node = field(node, "module_name")
         if module_node is None:
             return ()
         module = self._module_name(module_node, source)
-        names = [self._name(child, source) for child in node.children_by_field_name("name")]
+        names = [self._name(child) for child in node.children_by_field_name("name")]
         if any(child.type == "wildcard_import" for child in node.named_children):
             names.append("*")
         return (module, *(f"{module}.{name}".strip(".") for name in names))
 
     def _module_name(self, module_node: Node, source: Source) -> str:
-        raw = spelling(module_node, source)
+        raw = _dotted_name(module_node)
         level = len(raw) - len(raw.lstrip("."))
         package = posixpath.dirname(source.path).split("/")
         parts = package[: len(package) - level + 1] if level else []
@@ -129,9 +142,9 @@ class PythonImports:
             parts.append(raw.lstrip("."))
         return ".".join(parts)
 
-    def _name(self, node: Node, source: Source) -> str:
+    def _name(self, node: Node) -> str:
         target = field(node, "name") if node.type == "aliased_import" else node
-        return spelling(target or node, source)
+        return _dotted_name(target or node)
 
 
 class PythonSuppressions(GrammarComments):
