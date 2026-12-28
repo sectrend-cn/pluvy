@@ -5,6 +5,7 @@ import copy
 from tree_sitter import Node
 
 from pluvy.analysis.context import TreeContext
+from pluvy.languages.java.annotation_references import JavaAnnotationReferences
 from pluvy.languages.java.syntax import _qualified_name
 from pluvy.languages.semantic_nodes import SemanticNodes
 from pluvy.parsing.treesitter import field, node_text, spelling
@@ -49,11 +50,18 @@ class JavaSemanticSyntax(SemanticNodes):
 
     def __init__(self) -> None:
         self._overload_tables: dict[int, dict[int, dict[str, int]]] = {}
+        self._annotation_references = JavaAnnotationReferences()
 
     def for_session(self) -> "JavaSemanticSyntax":
-        """Give each session a copy of this adapter that owns its own overload evidence."""
+        """Give each session a copy of this adapter that owns its own evidence caches."""
         session = copy.copy(self)
         object.__setattr__(session, "_overload_tables", {})
+        references = (
+            self._annotation_references.for_session()
+            if hasattr(self, "_annotation_references")
+            else JavaAnnotationReferences()
+        )
+        object.__setattr__(session, "_annotation_references", references)
         return session
 
     def base_receiver(self, node: Node) -> bool:
@@ -196,6 +204,7 @@ class JavaSemanticSyntax(SemanticNodes):
         return node.type == "object_creation_expression"
 
     def exported(self, node: Node, name: str, context: TreeContext) -> bool:
+        self._annotation_references.observe(node, context)
         if self._overload_count(node, name, context) > 1:
             return True
         modifiers = next(
@@ -207,7 +216,9 @@ class JavaSemanticSyntax(SemanticNodes):
             child.type in {"annotation", "marker_annotation"} for child in modifiers.named_children
         ):
             return True
-        return not any(child.type == "private" for child in modifiers.children)
+        if any(child.type == "private" for child in modifiers.children):
+            return self._annotation_references.is_referenced(node, name, context)
+        return True
 
     def _overload_count(self, node: Node, name: str, context: TreeContext) -> int:
         """Count same-named method siblings through one table per class body."""

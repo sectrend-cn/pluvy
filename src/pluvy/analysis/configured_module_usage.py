@@ -28,13 +28,7 @@ class ConfiguredModuleUsage:
 
     def _narrowed_policy(self, module: str) -> Policy:
         """Isolate one declared module so each language classifies its own imports."""
-        return Policy(
-            version=self._policy.version,
-            include=self._policy.include,
-            exclude=self._policy.exclude,
-            third_party_modules=(module,),
-            checkers=self._policy.checkers,
-        )
+        return self._policy.model_copy(update={"third_party_modules": (module,)})
 
     def _index_matches(self, narrowed: Policy, index: SemanticIndex) -> bool:
         context = replace(index.context, policy=narrowed)

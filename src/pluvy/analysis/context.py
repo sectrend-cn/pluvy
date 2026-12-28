@@ -14,6 +14,11 @@ from pluvy.policy.models import Policy
 from pluvy.source import Source
 
 if TYPE_CHECKING:
+    from pluvy.external_semantics.selection import (
+        DeclarationKey,
+        ExternalSemantics,
+        ExternalSemanticUsage,
+    )
     from pluvy.semantics.boundaries import BoundaryEvidence
     from pluvy.semantics.index import SemanticIndex
     from pluvy.semantics.model import UsageEvidence
@@ -41,6 +46,8 @@ class TreeContext:
     boundary_evidence: BoundaryEvidence | None = None
     usage_evidence: UsageEvidence | None = None
     suppression_evidence: SuppressionEvidence | None = None
+    external_semantics: ExternalSemantics | None = None
+    external_semantic_usage: ExternalSemanticUsage | None = None
 
     @property
     def root(self) -> Node:
@@ -72,3 +79,15 @@ class TreeContext:
         if self.usage_evidence is None:
             raise AnalysisError("Usage evidence was not prepared for this rule")
         return self.usage_evidence
+
+    def require_external_semantics(self) -> ExternalSemantics:
+        """Expose compiled external semantics or fail when session wiring omitted it."""
+        if self.external_semantics is None:
+            raise AnalysisError("External semantics were not prepared for this rule")
+        return self.external_semantics
+
+    def record_external_semantic_match(self, key: DeclarationKey) -> None:
+        """Record one matched project external declaration in the owning session."""
+        if self.external_semantic_usage is None:
+            raise AnalysisError("External semantic usage was not prepared for this rule")
+        self.external_semantic_usage.record(key)

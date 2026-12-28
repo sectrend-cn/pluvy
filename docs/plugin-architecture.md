@@ -13,11 +13,13 @@ compatibility behavior.
 | Parsing | `ContextParser` produces `TreeContext` backed by a concrete tree-sitter `Tree`; `.root` exposes its root `Node` and `.nodes` lazily materializes an immutable document-preorder `tuple[Node, ...]` of named nodes once per snapshot, released with the context and its `AnalysisSession` |
 | Grammar interpretation | Language adapters implement the consuming domain's narrow syntax protocols |
 | Rule behavior | `RuleBundle` consumes `TreeContext` and declares identity, API version, diagnostic IDs and `RuleRequirements` |
-| Checker configuration | Owner-local typed fragments declare schemas and identities; `policy.models.Checkers` explicitly composes them |
+| Checker configuration | Owner-local typed fragments declare schemas and identities; `policy.models.Checkers` explicitly composes them; `PolicyDocument` and `Policy` share `_PolicySettings` to separate disk policy schema from runtime profiles |
+| External semantics | `external_semantics/` (`declarations.py`, `catalog.py`, `selection.py`, `profiles/*.json`) defines strict profile contracts, loads packaged JSON profiles via `importlib.resources` and compiles immutable `ExternalSemantics` views indexed by open `Language` identity alongside mutable `ExternalSemanticUsage` |
+| Project policy loading | `ProjectPolicy` (`project_policy.py`) validates disk or index `PolicyDocument` settings with sibling `external_semantics/*.json` profiles, enforces `--staged` freeze protection and assembles `Policy` via `PolicyDocument.with_profiles()` |
 | Application policy | `AnalysisProfile` specifies required diagnostic coverage and explicitly unavailable optional analysis |
 | Composition | `plugins/builtins.py` connects language adapters, shared rules and language-specific checks |
 | Execution | `TypedAnalyzer` validates its composition, uses the session's parse, prepares `SuppressionEvidence` for its `DirectiveSyntax` instance and runs enabled bundles |
-| Session lifetime | `AnalysisSession` owns exact snapshot parsing (including cached `SyntaxFailure` outcomes), reusable semantic evidence and session-scoped adapter instances created by `for_session()` within one execution, shared by the CLI across `AnalyzerRegistry.analyze_sources()` and `TestDeletionGate` |
+| Session lifetime | `AnalysisSession` compiles `ExternalSemantics` once from `policy`, owns `ExternalSemanticUsage` (attaching both to each `TreeContext`), owns exact snapshot parsing (including cached `SyntaxFailure` outcomes), reusable semantic evidence and session-scoped adapter instances created by `for_session()` within one execution, shared by the CLI across `AnalyzerRegistry.analyze_sources()` and `TestDeletionGate` |
 | Registration | Language discovery and rule ownership are registered separately; `AnalyzerRegistry` validates composed analyzers |
 
 Checker configuration and its compatibility contract are described in
@@ -62,9 +64,28 @@ the grammar they interpret, and there is no root-level catch-all rule package.
 Language plugins do not assemble analyzers or select shared rule sets, and shared
 analysis and rules do not import concrete language plugins. Application
 composition imports concrete languages and rules, binds them through typed
-construction and dispatches on no language identity; the CLI, snapshot and
-Git-blob infrastructure (`cli.py`, `snapshots.py`, `git_blobs.py`) stay outside
-domain analysis. Snapshot identity includes content
+construction and dispatches on no language identity; the CLI, snapshot,
+project-policy loading and Git-blob infrastructure (`cli.py`, `snapshots.py`,
+`project_policy.py`, `git_blobs.py`) stay outside domain analysis.
+Declarative external semantics live in their dedicated `external_semantics/`
+domain: `declarations.py` stays independent of tree-sitter, language plugins,
+parsing, analysis and semantics; `catalog.py` loads packaged `profiles/*.json`
+through `importlib.resources` without hardcoding profile names; `selection.py`
+compiles immutable `ExternalSemantics` views keyed by open `Language` identity
+and tracks project-owned declaration matches in `ExternalSemanticUsage`. Neither
+`policy/*` nor `languages/*` imports `external_semantics.catalog`, and
+`policy/*` does not import `importlib.resources`. In `policy/models.py`,
+`PolicyDocument` and `Policy` share `_PolicySettings`: disk `PolicyDocument`
+accepts only `ExternalSemanticsDocument` (`disable_builtin_profiles`), while
+runtime `Policy` holds `ExternalSemanticsOptions` (`disable_builtin_profiles`
+plus `profiles` excluded from serialization), assembled through
+`PolicyDocument.with_profiles()` without serialization round trips.
+`AnalysisSession.__init__()` compiles `ExternalSemantics.from_policy(policy)`
+once and creates `ExternalSemanticUsage()`, attaching both to every parsed
+`TreeContext` (which exposes `require_external_semantics()` and
+`record_external_semantic_match()`); `ConfiguredModuleUsage._narrowed_policy()`
+uses `model_copy(update=...)` so `external_semantics` is preserved across
+narrowed checks. Snapshot identity includes content
 and grammar, so staged and working-tree sources never share stale evidence.
 Conflicting contents for one semantic module within one execution are rejected
 explicitly, sessions reject a different policy, and a selected source snapshot
@@ -73,10 +94,19 @@ takes precedence over a reference with the same language and path.
 Java is registered through the same composition. Its grammar interpretation
 and type policy live in `languages/java/`; shared engines never import that
 package. `JavaSemanticSyntax.for_session()` shallow-copies (`copy.copy`) the
-composed adapter—preserving subclasses and instance configuration—and resets an
-independent session-scoped `_overload_tables` cache (grouped by snapshot root
-`context.root.id` and enclosing class-body `parent.id`) so overload counting
-stays isolated to the active `AnalysisSession`. `JavaTypeChecks` (used by
+composed adapter—preserving subclasses and instance configuration—and resets
+both an independent session-scoped `_overload_tables` cache (grouped by
+snapshot root `context.root.id` and enclosing class-body `parent.id`) and an
+independent `JavaAnnotationReferences` instance (`languages/java/annotation_references.py`,
+via `for_session()`), keeping overload counting and sibling annotation reference
+tables isolated to the active `AnalysisSession`. `JavaAnnotationReferences`
+contains no hardcoded JUnit package names: it reads active
+`sibling_method_references` from
+`context.require_external_semantics().for_language(Language.JAVA)`, caches
+resolved container reference tables by `(context.root.id, parent.id)`, records
+matched project-owned declaration keys through
+`context.record_external_semantic_match()`, and answers `is_referenced()` for
+`private` methods in `JavaSemanticSyntax.exported()`. `JavaTypeChecks` (used by
 `JavaTypeRule`) reuses `SemanticIndex.import_entries()` from the prepared
 context instead of constructing a fresh semantic adapter per type node.
 `BindingSyntax.inherited_types` returns `tuple[Node, ...]` so a language

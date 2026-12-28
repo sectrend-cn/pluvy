@@ -4,14 +4,23 @@ from dataclasses import dataclass
 
 from pluvy.architecture.options import IMPORTS, OBJECT_MODEL, OWNERSHIP, STRUCTURE
 from pluvy.diagnostics import Finding
+from pluvy.external_semantics.selection import DeclarationKey
 from pluvy.policy.models import Policy
 from pluvy.policy.paths import matches
 from pluvy.semantics.options import BOUNDARY
 
 _INCLUDE_RULE = "policy.include"
+_EXTERNAL_SEMANTICS_RULE = "policy.external_semantics"
 
 POLICY_WARNING_RULES: frozenset[str] = frozenset(
-    {_INCLUDE_RULE, IMPORTS.name, STRUCTURE.name, OBJECT_MODEL.name, OWNERSHIP.name}
+    {
+        _INCLUDE_RULE,
+        _EXTERNAL_SEMANTICS_RULE,
+        IMPORTS.name,
+        STRUCTURE.name,
+        OBJECT_MODEL.name,
+        OWNERSHIP.name,
+    }
 )
 
 
@@ -58,6 +67,38 @@ def configured_module_warnings(
         for module in policy.third_party_modules
         if module not in matched_modules
     ]
+    return tuple(finding for finding in findings if finding.rule not in disabled)
+
+
+def external_semantics_warnings(
+    policy: Policy,
+    matched: frozenset[DeclarationKey],
+) -> tuple[Finding, ...]:
+    """Report project-owned external semantic declarations no source annotation matches."""
+    findings: list[Finding] = []
+    for configured in policy.external_semantics.profiles:
+        origin = configured.origin
+        if origin is None:
+            continue
+        for index, declaration in enumerate(configured.profile.declarations):
+            key: DeclarationKey = (origin, configured.profile.id, index)
+            if key in matched:
+                continue
+            findings.append(
+                Finding(
+                    path=origin,
+                    line=1,
+                    column=1,
+                    rule=_EXTERNAL_SEMANTICS_RULE,
+                    message=(
+                        f"external semantic declaration {declaration.annotation!r} in profile "
+                        f"{configured.profile.id!r} matches no selected source annotations"
+                    ),
+                    severity="warning",
+                    scope="file",
+                )
+            )
+    disabled = policy.checkers.disabled_rules()
     return tuple(finding for finding in findings if finding.rule not in disabled)
 
 

@@ -1,6 +1,7 @@
 """Strict benchmark corpus manifests and case loading."""
 
 import os
+import re
 from dataclasses import dataclass
 from enum import StrEnum
 from functools import lru_cache
@@ -11,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 
 from pluvy.diagnostics import GateError
 from pluvy.engine import registry
+from pluvy.external_semantics.declarations import ExternalProfile
 from pluvy.plugins.builtins import builtin_analyzers, builtin_deletion_gate
 from pluvy.plugins.registry import AnalyzerRegistry
 from pluvy.policy.models import Policy
@@ -19,6 +21,11 @@ from pluvy.snapshots import read_disk, selected
 
 MANIFEST_NAME = "case.json"
 POLICY_PATH = Path(".pluvy") / "pluvy.json"
+_EXTERNAL_SEMANTICS_RULE = "policy.external_semantics"
+_EXTERNAL_SEMANTICS_DIRECTORY = PurePosixPath(
+    (POLICY_PATH.parent / "external_semantics").as_posix()
+)
+_PROFILE_ID = re.compile(r"[a-z][a-z0-9-]*")
 BASELINE_TREE = "before"
 CURRENT_TREE = "after"
 
@@ -140,20 +147,47 @@ class CaseSources:
             tree = _label_tree(self.case_id, (self.root, self.baseline), expected.path)
             _validate_line(self.case_id, tree, expected)
             return expected
-        if (
-            self.baseline is None
-            and expected.rule in POLICY_WARNING_RULES
-            and expected.path == POLICY_PATH.as_posix()
-            and expected.severity == "warning"
-        ):
-            _validate_path(self.case_id, self.root, expected.path)
-            _validate_line(self.case_id, self.root, expected)
-            return expected
+        if self._is_external_semantics_warning(expected):
+            return self._validate_external_semantics(expected)
+        if self._is_policy_warning(expected):
+            return self._validate_policy_warning(expected)
         if expected.rule not in registered_rules():
             raise CorpusError(f"{self.case_id}: unknown diagnostic id {expected.rule!r}")
         _validate_path(self.case_id, self.root, expected.path)
         if not selected(expected.path, self.policy, self.analyzers):
             raise CorpusError(f"{self.case_id}: {expected.path!r} is outside the selected sources")
+        _validate_line(self.case_id, self.root, expected)
+        return expected
+
+    def _is_external_semantics_warning(self, expected: ExpectedFinding) -> bool:
+        return (
+            self.baseline is None
+            and expected.rule == _EXTERNAL_SEMANTICS_RULE
+            and expected.severity == "warning"
+        )
+
+    def _validate_external_semantics(self, expected: ExpectedFinding) -> ExpectedFinding:
+        profile_id = _profile_id(self.case_id, expected.path)
+        _validate_path(self.case_id, self.root, expected.path)
+        profile = _external_profile(self.case_id, self.root, expected.path)
+        if profile.id != profile_id:
+            raise CorpusError(
+                f"{self.case_id}: external semantic profile {expected.path!r} "
+                f"id {profile.id!r} does not match {profile_id!r}"
+            )
+        _validate_line(self.case_id, self.root, expected)
+        return expected
+
+    def _is_policy_warning(self, expected: ExpectedFinding) -> bool:
+        return (
+            self.baseline is None
+            and expected.rule in POLICY_WARNING_RULES
+            and expected.path == POLICY_PATH.as_posix()
+            and expected.severity == "warning"
+        )
+
+    def _validate_policy_warning(self, expected: ExpectedFinding) -> ExpectedFinding:
+        _validate_path(self.case_id, self.root, expected.path)
         _validate_line(self.case_id, self.root, expected)
         return expected
 
@@ -262,6 +296,31 @@ def _validate_syntax(case_id: str, value: str) -> None:
         raise CorpusError(
             f"{case_id}: expected path must be a normalized relative POSIX path: {value!r}"
         )
+
+
+def _profile_id(case_id: str, value: str) -> str:
+    _validate_syntax(case_id, value)
+    path = PurePosixPath(value)
+    profile_id = path.name[:-5] if path.name.endswith(".json") else ""
+    if path.parent != _EXTERNAL_SEMANTICS_DIRECTORY or _PROFILE_ID.fullmatch(profile_id) is None:
+        raise CorpusError(
+            f"{case_id}: policy.external_semantics must target "
+            f"{_EXTERNAL_SEMANTICS_DIRECTORY.as_posix()}/<id>.json: {value!r}"
+        )
+    return profile_id
+
+
+def _external_profile(case_id: str, case_root: Path, path: str) -> ExternalProfile:
+    try:
+        content = read_disk(case_root, path)
+    except (OSError, UnicodeError, GateError) as error:
+        raise CorpusError(f"{case_id}: cannot read expected source {path!r}: {error}") from error
+    try:
+        return ExternalProfile.model_validate_json(content)
+    except ValidationError as error:
+        raise CorpusError(
+            f"{case_id}: invalid external semantic profile {path!r}: {error}"
+        ) from error
 
 
 def _validate_line(case_id: str, case_root: Path, expected: ExpectedFinding) -> None:

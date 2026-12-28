@@ -85,6 +85,18 @@
           ]
         },
         {
+          "name": "project policy loading",
+          "paths": [
+            "src/pluvy/project_policy.py"
+          ]
+        },
+        {
+          "name": "external semantic declarations and selection",
+          "paths": [
+            "src/pluvy/external_semantics/*"
+          ]
+        },
+        {
           "name": "compatibility exports",
           "paths": [
             "src/pluvy/models.py"
@@ -117,6 +129,11 @@
           "name": "language rule modules belong with language plugins",
           "paths": ["src/pluvy/*_rules.py", "src/pluvy/languages/*/rules.py"],
           "allowed_paths": ["src/pluvy/languages/*"]
+        },
+        {
+          "name": "external semantic declarations use their dedicated domain",
+          "paths": ["src/pluvy/*external_semantics*"],
+          "allowed_paths": ["src/pluvy/external_semantics/*"]
         }
       ]
     },
@@ -173,7 +190,8 @@
             "src/pluvy/metrics/*",
             "src/pluvy/suppressions.py",
             "src/pluvy/semantics/*",
-            "src/pluvy/architecture/*"
+            "src/pluvy/architecture/*",
+            "src/pluvy/external_semantics/*"
           ],
           "forbidden_imports": [
             "pluvy.languages",
@@ -226,7 +244,8 @@
             "src/pluvy/architecture.py",
             "src/pluvy/imports.py",
             "src/pluvy/syntax.py",
-            "src/pluvy/parsing/*"
+            "src/pluvy/parsing/*",
+            "src/pluvy/external_semantics/*"
           ],
           "forbidden_imports": [
             "pluvy.cli",
@@ -235,6 +254,68 @@
             "pluvy.snapshots.*",
             "pluvy.git_blobs",
             "pluvy.git_blobs.*"
+          ]
+        },
+        {
+          "name": "analysis does not depend on project policy loading",
+          "sources": [
+            "src/pluvy/analysis/*",
+            "src/pluvy/engine.py",
+            "src/pluvy/plugins/*",
+            "src/pluvy/languages/*",
+            "src/pluvy/suppressions.py",
+            "src/pluvy/semantics/*",
+            "src/pluvy/metrics/*",
+            "src/pluvy/architecture/*",
+            "src/pluvy/architecture.py",
+            "src/pluvy/imports.py",
+            "src/pluvy/syntax.py",
+            "src/pluvy/parsing/*",
+            "src/pluvy/external_semantics/*"
+          ],
+          "forbidden_imports": [
+            "pluvy.project_policy",
+            "pluvy.project_policy.*"
+          ]
+        },
+        {
+          "name": "language plugins do not load built-in external semantic catalogs",
+          "sources": [
+            "src/pluvy/languages/*"
+          ],
+          "forbidden_imports": [
+            "pluvy.external_semantics.catalog",
+            "pluvy.external_semantics.catalog.*"
+          ]
+        },
+        {
+          "name": "policy contracts do not load external semantic profile resources",
+          "sources": [
+            "src/pluvy/policy/*"
+          ],
+          "forbidden_imports": [
+            "importlib.resources",
+            "importlib.resources.*",
+            "pluvy.external_semantics.catalog",
+            "pluvy.external_semantics.catalog.*"
+          ]
+        },
+        {
+          "name": "external semantic declarations stay independent of languages and analysis",
+          "sources": [
+            "src/pluvy/external_semantics/declarations.py"
+          ],
+          "forbidden_imports": [
+            "tree_sitter",
+            "tree_sitter.*",
+            "pluvy.languages",
+            "pluvy.languages.*",
+            "pluvy.analysis",
+            "pluvy.analysis.*",
+            "pluvy.parsing",
+            "pluvy.parsing.*",
+            "pluvy.semantics",
+            "pluvy.semantics.*"
           ]
         }
       ]
@@ -247,7 +328,9 @@
         "src/pluvy/architecture/rules.py",
         "src/pluvy/architecture/design.py",
         "src/pluvy/analysis/analyzer.py",
-        "src/pluvy/languages/*"
+        "src/pluvy/languages/*",
+        "src/pluvy/external_semantics/*",
+        "src/pluvy/project_policy.py"
       ]
     }
   }

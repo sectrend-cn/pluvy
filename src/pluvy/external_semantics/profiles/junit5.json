@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "id": "junit5",
+  "languages": ["java"],
+  "declarations": [
+    {
+      "kind": "sibling_method_reference",
+      "annotation": "org.junit.jupiter.params.provider.MethodSource",
+      "argument": "value",
+      "default_to_annotated_name": true,
+      "target": "sibling_method"
+    }
+  ]
+}
