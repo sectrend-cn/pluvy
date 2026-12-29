@@ -142,18 +142,17 @@ Python follows the same composition under `languages/python/`.
 `languages/python/annotation_syntax.py` owns Python annotation syntax traversal
 and broad-annotation evidence (depending only on `type_syntax.py` and
 `import_aliases.py`), while `languages/python/rules.py` splits Python type
-orchestration into three cohesive rule bundles alongside pure-syntax
-`PythonImportRule`: semantic `PythonAnnotationRule` (`builtin.annotation.python`,
-`type.annotation`), pure-syntax `PythonSignatureRule` (`builtin.signature.python`,
-`type.signature`, `RuleRequirements()`) and semantic `PythonBroadTypeRule`
-(`builtin.types.python`, `type.assertion` and `type.broad`, owning
-`EncodingRule(PythonEncodingSyntax())`).
+orchestration into two cohesive rule bundles alongside pure-syntax
+`PythonImportRule`: semantic `PythonTypeRule` (`builtin.types.python`,
+`rule_ids=(type.annotation, type.assertion, type.broad)`,
+`RuleRequirements(semantic_evidence=True)`, owning
+`EncodingRule(PythonEncodingSyntax())`) and pure-syntax `PythonSignatureRule`
+(`builtin.signature.python`, `type.signature`, `RuleRequirements()`).
 `PythonExternalTypes` (`languages/python/type_syntax.py`) binds the active
 language's `erased_types`, `erased_type_names` and `type_assertion_apis` views
-with liveness recording, and both `PythonAnnotationRule` and
-`PythonBroadTypeRule` execute external declaration matching before filtering
-findings through `boundary.contains(...)` so boundary exemptions do not suppress
-liveness evidence. `PythonResultSyntax`
+with liveness recording, and `PythonTypeRule` executes external declaration
+matching before filtering findings through `boundary.contains(...)` in a single
+`check()` pass so boundary exemptions do not suppress liveness evidence. `PythonResultSyntax`
 (`languages/python/result_syntax.py`) queries `type_parameter_factories`
 alongside standard `typing.TypeVar` without short-circuiting custom liveness,
 recording a match only when inference produces a non-`UNRESOLVED` result, and
@@ -533,7 +532,7 @@ snapshots independently outside the session cache. The CLI also reuses `Analyzer
 reference snapshots. In built-in composition, Python registers
 `type.signature` (`PythonSignatureRule`) and `imports.wildcard`
 (`PythonImportRule`) as separate pure-syntax bundles (`RuleRequirements()`)
-alongside semantic `PythonAnnotationRule` and `PythonBroadTypeRule`, so
+alongside semantic `PythonTypeRule`, so
 enabling only `type.signature` or `imports.wildcard` triggers no semantic
 indexing.
 

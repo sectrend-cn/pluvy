@@ -18,10 +18,9 @@ from pluvy.external_semantics.declarations import (
 from pluvy.external_semantics.selection import DeclarationKey
 from pluvy.languages.python.encoding import PythonEncodingSyntax
 from pluvy.languages.python.rules import (
-    PythonAnnotationRule,
-    PythonBroadTypeRule,
     PythonImportRule,
     PythonSignatureRule,
+    PythonTypeRule,
 )
 from pluvy.plugins.builtins import builtin_analyzers, tree_parser
 from pluvy.plugins.bundles import BundleRegistry
@@ -85,11 +84,11 @@ def _signature_only_policy() -> Policy:
     ("rule", "name", "rule_ids", "requirements"),
     [
         pytest.param(
-            PythonAnnotationRule(),
-            "builtin.annotation.python",
-            ("type.annotation",),
+            PythonTypeRule(EncodingRule(PythonEncodingSyntax())),
+            "builtin.types.python",
+            ("type.annotation", "type.assertion", "type.broad"),
             RuleRequirements(semantic_evidence=True),
-            id="annotation",
+            id="types",
         ),
         pytest.param(
             PythonSignatureRule(),
@@ -98,17 +97,10 @@ def _signature_only_policy() -> Policy:
             RuleRequirements(),
             id="signature",
         ),
-        pytest.param(
-            PythonBroadTypeRule(EncodingRule(PythonEncodingSyntax())),
-            "builtin.types.python",
-            ("type.assertion", "type.broad"),
-            RuleRequirements(semantic_evidence=True),
-            id="broad-type",
-        ),
     ],
 )
 def test_python_rule_bundle_contracts(
-    rule: PythonAnnotationRule | PythonSignatureRule | PythonBroadTypeRule,
+    rule: PythonTypeRule | PythonSignatureRule,
     name: str,
     rule_ids: tuple[str, ...],
     requirements: RuleRequirements,
@@ -124,9 +116,8 @@ def test_python_rule_bundle_contracts(
 def test_signature_rule_does_not_require_semantic_evidence() -> None:
     assert PythonSignatureRule().requirements == RuleRequirements()
     bundles = BundleRegistry()
-    bundles.register(PythonAnnotationRule())
+    bundles.register(PythonTypeRule(EncodingRule(PythonEncodingSyntax())))
     bundles.register(PythonSignatureRule())
-    bundles.register(PythonBroadTypeRule(EncodingRule(PythonEncodingSyntax())))
     disabled = frozenset({ANNOTATION.name, ASSERTION.name, BROAD_TYPE.name})
     assert bundles.needs_semantics(disabled) is False
     assert bundles.needs_semantics(disabled - {ANNOTATION.name}) is True
@@ -214,23 +205,22 @@ def test_builtin_python_analyzer_registers_rule_bundles_in_order() -> None:
     analyzer = analyzers[Language.PYTHON]
     assert analyzer.rule_ids[:5] == (
         ANNOTATION.name,
-        SIGNATURE.name,
         ASSERTION.name,
         BROAD_TYPE.name,
+        SIGNATURE.name,
         WILDCARD.name,
     )
     bundles = BundleRegistry()
     for rule in (
-        PythonAnnotationRule(),
+        PythonTypeRule(EncodingRule(PythonEncodingSyntax())),
         PythonSignatureRule(),
-        PythonBroadTypeRule(EncodingRule(PythonEncodingSyntax())),
         PythonImportRule(),
     ):
         bundles.register(rule)
     assert bundles.rule_ids == (
         ANNOTATION.name,
-        SIGNATURE.name,
         ASSERTION.name,
         BROAD_TYPE.name,
+        SIGNATURE.name,
         WILDCARD.name,
     )

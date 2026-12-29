@@ -525,7 +525,7 @@ Supported `(kind, variant)` capabilities by built-in language and consumer rule:
 | `encoder_api` | `payload_error` | Go | `type.broad` |
 | `member_encoder` | `default` | All 7 | `type.broad` |
 | `decoder_api` | `default` | All 7 | `type.broad` |
-| `erased_type` | `qualified_name` | Python (`type.annotation`, `type.broad`, `type.boundary`), Rust (`type.broad`) | Listed per language |
+| `erased_type` | `qualified_name` | Python (`type.annotation`, `type.broad`, `type.boundary`), Rust (`type.broad`, `type.boundary`) | Listed per language |
 | `erased_type` | `terminal_name` | Python | `type.annotation`, `type.boundary` |
 | `type_parameter_factory` | `default` | Python | `unused.return` |
 | `type_assertion_api` | `default` | Python | `type.assertion` |
@@ -618,9 +618,8 @@ modules and each language's `rules.py` — to live with the language plugins:
 `src/pluvy/python_rules.py` fails this constraint even if another policy
 assigns it a valid owner. `src/pluvy/languages/python/rules.py` passes:
 the `src/pluvy/languages/*/rules.py` pattern covers that path. Application
-composition in `plugins/builtins.py` imports `PythonAnnotationRule`,
-`PythonSignatureRule`, `PythonBroadTypeRule` and `PythonImportRule` from this
-module:
+composition in `plugins/builtins.py` imports `PythonTypeRule`,
+`PythonSignatureRule` and `PythonImportRule` from this module:
 the language owner covers that path, and existing dependency restrictions and
 object-model checks apply to it.
 

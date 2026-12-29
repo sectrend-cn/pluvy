@@ -105,13 +105,14 @@ def _marker_findings(
 
 
 @dataclass(frozen=True)
-class PythonAnnotationRule:
-    """Own Python annotation policy while recording matched external declarations."""
+class PythonTypeRule:
+    """Own Python annotation, escape and broad-type policy while recording liveness evidence."""
 
-    name: str = "builtin.annotation.python"
+    encoding: EncodingRule
+    name: str = "builtin.types.python"
     api_version: int = 2
     requirements: RuleRequirements = RuleRequirements(semantic_evidence=True)
-    rule_ids: tuple[str, ...] = (ANNOTATION.name,)
+    rule_ids: tuple[str, ...] = (ANNOTATION.name, ASSERTION.name, BROAD_TYPE.name)
 
     def check(self, context: TreeContext) -> tuple[Finding, ...]:
         aliases = ImportAliases(context.nodes)
@@ -120,10 +121,15 @@ class PythonAnnotationRule:
         findings: list[Finding] = []
         for expression in _annotations(context.nodes):
             issues = _annotation_issues(expression, aliases.visible(expression), external)
-            if boundary.contains(expression):
-                continue
-            for anchor, issue in issues:
-                findings.append(_finding(context.source, anchor, ANNOTATION.name, issue))
+            if not boundary.contains(expression):
+                for anchor, issue in issues:
+                    findings.append(_finding(context.source, anchor, ANNOTATION.name, issue))
+        for node in context.nodes:
+            if node.type in _ESCAPE_NODES:
+                escapes = _escape_findings(context.source, node, aliases, external)
+                if not boundary.contains(node):
+                    findings.extend(escapes)
+        findings.extend(self.encoding.check(context))
         return tuple(findings)
 
 
@@ -142,30 +148,6 @@ class PythonSignatureRule:
             for node in context.nodes
             for finding in _signature_findings(context.source, node)
         )
-
-
-@dataclass(frozen=True)
-class PythonBroadTypeRule:
-    """Own Python escape and broad-type policy while preserving liveness evidence."""
-
-    encoding: EncodingRule
-    name: str = "builtin.types.python"
-    api_version: int = 2
-    requirements: RuleRequirements = RuleRequirements(semantic_evidence=True)
-    rule_ids: tuple[str, ...] = (ASSERTION.name, BROAD_TYPE.name)
-
-    def check(self, context: TreeContext) -> tuple[Finding, ...]:
-        aliases = ImportAliases(context.nodes)
-        external = PythonExternalTypes.for_context(context)
-        boundary = context.require_boundary()
-        findings: list[Finding] = []
-        for node in context.nodes:
-            if node.type in _ESCAPE_NODES:
-                escapes = _escape_findings(context.source, node, aliases, external)
-                if not boundary.contains(node):
-                    findings.extend(escapes)
-        findings.extend(self.encoding.check(context))
-        return tuple(findings)
 
 
 @dataclass(frozen=True)

@@ -117,7 +117,7 @@ _MATRIX = (
     _row(
         (Language.RUST,),
         ErasedType(name="serde_json::Value", evidence="qualified_name"),
-        _BROAD,
+        _consumers("type.broad", "type.boundary"),
     ),
     _row(
         (Language.PYTHON,),

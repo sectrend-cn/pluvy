@@ -82,7 +82,7 @@ _ROWS: tuple[_CapabilityRow, ...] = (
         (Language.RUST,),
         "erased_type",
         _variants("qualified_name"),
-        _BROAD,
+        _consumers("type.broad", "type.boundary"),
     ),
     _CapabilityRow(
         (Language.PYTHON,),

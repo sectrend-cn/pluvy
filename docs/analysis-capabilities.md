@@ -54,7 +54,7 @@ Application composition supplies Python, Go, Java, Rust and JavaScript adapters.
 type-rule objects receive an `EncodingRule` through their constructor
 and retain ownership of their combined `type.broad` diagnostics; JavaScript
 registers that rule directly. This keeps diagnostic ownership unique. Custom
-construction of `PythonBroadTypeRule`, `GoTypeRule`, `JavaTypeRule`,
+construction of `PythonTypeRule`, `GoTypeRule`, `JavaTypeRule`,
 `RustTypeRule` or `TypeScriptTypeRule` must supply the encoding rule
 explicitly. They reuse the
 session's existing context and boundary index. Both boundary and encoding

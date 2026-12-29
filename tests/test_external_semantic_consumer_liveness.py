@@ -49,21 +49,36 @@ def _configured(
 def _policy(
     *profiles: ConfiguredExternalProfile,
     checkers: Checkers | None = None,
+    third_party_modules: tuple[str, ...] = (),
 ) -> Policy:
     return Policy(
+        third_party_modules=third_party_modules,
         checkers=checkers if checkers is not None else Checkers(),
         external_semantics=ExternalSemanticsOptions(profiles=profiles),
     )
+
+
+def _analyze_source(
+    source: Source,
+    policy: Policy,
+) -> tuple[tuple[Finding, ...], frozenset[DeclarationKey]]:
+    session = AnalysisSession(policy)
+    findings = registry().analyze_sources((source,), policy, session=session)
+    return findings, session.external_semantic_usage.matched()
 
 
 def _analyze(
     code: str,
     policy: Policy,
 ) -> tuple[tuple[Finding, ...], frozenset[DeclarationKey]]:
-    source = Source("Use.py", code.encode(), Language.PYTHON)
-    session = AnalysisSession(policy)
-    findings = registry().analyze_sources((source,), policy, session=session)
-    return findings, session.external_semantic_usage.matched()
+    return _analyze_source(Source("Use.py", code.encode(), Language.PYTHON), policy)
+
+
+def _analyze_rust(
+    code: str,
+    policy: Policy,
+) -> tuple[tuple[Finding, ...], frozenset[DeclarationKey]]:
+    return _analyze_source(Source("Use.rs", code.encode(), Language.RUST), policy)
 
 
 def _capability_warnings(
@@ -222,3 +237,141 @@ def test_full_audit_skips_encoder_warning_when_type_consumers_are_disabled(
     assert {"type.annotation", "type.signature", "type.assertion", "type.broad"} <= set(
         report.disabled_checkers
     )
+
+
+_TERMINAL_ANNOTATION_SOURCE = (
+    "import codec\ndef parse(val: codec.Payload) -> int:\n    return len(val)\n"
+)
+_QUALIFIED_ANNOTATION_SOURCE = (
+    "import codec\ndef parse(val: 'codec.Payload') -> int:\n    return len(val)\n"
+)
+_RUST_ERASED_SOURCE = (
+    "use vendor_api::Client;\npub fn run() -> usize { Client::fetch::<custom::Raw>().len() }\n"
+)
+
+
+def _write_erased_annotation_project(
+    root: Path,
+    declaration: ErasedType,
+    code: str,
+) -> None:
+    policy_directory = root / ".pluvy"
+    profile_directory = policy_directory / "external_semantics"
+    profile_directory.mkdir(parents=True)
+    policy_directory.joinpath("pluvy.json").write_text(
+        '{"checkers":{'
+        '"type.annotation":{"enabled":false},'
+        '"type.signature":{"enabled":false},'
+        '"unused.parameter":{"enabled":false},'
+        '"unused.function":{"enabled":false},'
+        '"unused.field":{"enabled":false},'
+        '"unused.return":{"enabled":false}}}'
+    )
+    profile_directory.joinpath("custom.json").write_text(
+        '{"schema_version":1,"id":"custom","languages":["python"],'
+        f'"declarations":[{{"kind":"erased_type","name":"{declaration.name}",'
+        f'"evidence":"{declaration.evidence}"}}]}}'
+    )
+    root.joinpath("app.py").write_text(code)
+
+
+@pytest.mark.parametrize(
+    ("declaration", "code", "warning"),
+    [
+        pytest.param(
+            ErasedType(name="Payload", evidence="terminal_name"),
+            _TERMINAL_ANNOTATION_SOURCE,
+            None,
+            id="terminal-name",
+        ),
+        pytest.param(
+            ErasedType(name="codec.Payload", evidence="qualified_name"),
+            _QUALIFIED_ANNOTATION_SOURCE,
+            None,
+            id="qualified-name",
+        ),
+        pytest.param(
+            ErasedType(name="Other.Value", evidence="qualified_name"),
+            _TERMINAL_ANNOTATION_SOURCE,
+            "erased_type 'Other.Value'",
+            id="unmatched",
+        ),
+    ],
+)
+def test_full_audit_records_erased_annotation_liveness_when_annotation_disabled(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    declaration: ErasedType,
+    code: str,
+    warning: str | None,
+) -> None:
+    _write_erased_annotation_project(tmp_path, declaration, code)
+    assert (
+        main(
+            [
+                "--all",
+                "--root",
+                str(tmp_path),
+                "--config",
+                ".pluvy/pluvy.json",
+                "--format",
+                "json",
+            ]
+        )
+        == 0
+    )
+    report = Report.model_validate_json(capsys.readouterr().out)
+    warnings = [
+        finding for finding in report.findings if finding.rule == "policy.external_semantics"
+    ]
+    if warning is None:
+        assert not report.findings
+    else:
+        assert len(warnings) == 1
+        assert warning in warnings[0].message
+
+
+def _rust_erased_policy(declaration: ErasedType, *, boundary: bool = True) -> Policy:
+    profile = _configured("custom-erased", "rust", (declaration,))
+    return _policy(
+        profile,
+        third_party_modules=("vendor_api::Client",),
+        checkers=Checkers(
+            type_broad=BroadTypeOptions(enabled=False),
+            type_assertion=CheckerOptions(enabled=False),
+            type_boundary=CheckerOptions(enabled=boundary),
+        ),
+    )
+
+
+def test_rust_boundary_records_erased_type_liveness_when_broad_disabled() -> None:
+    declaration = ErasedType(name="custom::Raw", evidence="qualified_name")
+    policy = _rust_erased_policy(declaration)
+    findings, matched = _analyze_rust(_RUST_ERASED_SOURCE, policy)
+    assert matched == frozenset({(_ORIGIN, "custom-erased", 0)})
+    assert [finding.rule for finding in findings if finding.rule == "type.boundary"] == [
+        "type.boundary"
+    ]
+    assert _capability_warnings(policy, matched) == ()
+
+
+def test_rust_boundary_warns_for_unmatched_erased_type_when_broad_disabled() -> None:
+    declaration = ErasedType(name="custom::Wrong", evidence="qualified_name")
+    policy = _rust_erased_policy(declaration)
+    _, matched = _analyze_rust(_RUST_ERASED_SOURCE, policy)
+    assert matched == frozenset()
+    warnings = _capability_warnings(policy, matched)
+    assert len(warnings) == 1
+    assert "erased_type 'custom::Wrong'" in warnings[0].message
+
+
+def test_rust_disabled_broad_and_boundary_silence_erased_type_warning() -> None:
+    declaration = ErasedType(name="custom::Wrong", evidence="qualified_name")
+    policy = _rust_erased_policy(declaration, boundary=False)
+    findings, matched = _analyze_rust(_RUST_ERASED_SOURCE, policy)
+    assert matched == frozenset()
+    assert not any(finding.rule == "type.boundary" for finding in findings)
+    assert _capability_warnings(policy, matched) == ()
+    unfiltered = external_semantics_warnings(policy, matched)
+    assert len(unfiltered) == 1
+    assert "erased_type 'custom::Wrong'" in unfiltered[0].message
