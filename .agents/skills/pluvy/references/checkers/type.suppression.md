@@ -42,7 +42,16 @@ directive reason text) and applies to any language declaring a
 `channel: "disabled_types"` marker. Disabling `foreign-suppressions` or
 `java-static-analysis` via `external_semantics.disable_builtin_profiles` stops
 reporting those external tool markers while leaving core language suppressions
-and approved next-line directive validation active.
+and approved next-line directive validation active. For both built-in and
+project-custom profiles, `comment_suppression` (`token` ×
+`exact`/`around_colon` × `comments`/`disabled_types`) is supported across all 7
+built-in languages, whereas `annotation_suppression` (`resolved` or
+`simple_name`) is supported in Java only; unsupported `(language, kind, variant)`
+combinations fail closed with exit code 2 before parsing even when
+`type.suppression` is disabled. Disabling `type.suppression` removes its sole
+consumer rule from `--all` liveness checks, so unmatched project-custom
+suppression declarations emit no `policy.external_semantics` warning while the
+checker is disabled.
 
 The only allowed form is a standalone next-line comment using the language's own
 line marker (`#` in Python, `//` in Go, Java, Rust and the JavaScript family) naming one

@@ -94,6 +94,7 @@ class EncoderApi(Contract):
     kind: Literal["encoder_api"] = "encoder_api"
     call: QualifiedApiName
     argument_count: Annotated[int, Field(ge=0)] | None = None
+    result_shape: Literal["single", "payload_error"] = "single"
 
 
 class MemberEncoder(Contract):

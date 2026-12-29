@@ -32,6 +32,11 @@ which is supplied by the built-in `k8s-apimachinery` external semantic profile
 projects can declare additional JSON field consumers in
 `.pluvy/external_semantics/<id>.json` (see
 [External semantic profiles](checker-configuration.md#external-semantic-profiles)).
+`field_consumer` (`consumption: "json"`) is supported for Go only: custom
+declarations targeting any other language fail capability validation with exit
+code 2 before parsing. Full-audit (`--all`) liveness warnings for project-custom
+`field_consumer` declarations follow the `unused.field` consumer rule (skipping
+liveness warnings when `unused.field` is disabled).
 Go standard-library consumption modes (`encoding/json`, `encoding/xml`,
 `reflect.DeepEqual`) always take precedence over external `field_consumer`
 declarations when choosing the consumption mode; `GoConsumedFields._mode()`

@@ -165,7 +165,7 @@ class PythonSemanticSyntax(PythonResultSyntax):
             return ()
         if arguments.type == "generator_expression":
             return (arguments,)
-        return tuple(arguments.named_children)
+        return tuple(child for child in arguments.named_children if not child.is_extra)
 
     def exported(self, node: Node, name: str, context: TreeContext) -> bool:
         if context.source.path.endswith(".pyi"):

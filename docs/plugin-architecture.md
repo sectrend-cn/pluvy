@@ -14,13 +14,13 @@ compatibility behavior.
 | Grammar interpretation | Language adapters implement the consuming domain's narrow syntax protocols |
 | Rule behavior | `RuleBundle` consumes `TreeContext` and declares identity, API version, diagnostic IDs and `RuleRequirements` |
 | Checker configuration | Owner-local typed fragments declare schemas and identities; `policy.models.Checkers` explicitly composes them; `PolicyDocument` and `Policy` share `_PolicySettings` to separate disk policy schema from runtime profiles |
-| External semantics | `external_semantics/` (`declarations.py`, `views.py`, `catalog.py`, `selection.py`, `profiles/*.json`) defines the 17 typed declaration primitives discriminated by `kind`, loads 14 packaged JSON profiles via `importlib.resources` and compiles immutable `ExternalSemantics` views (`IndexedDeclaration` + `MappingProxyType` O(1) lookup maps in `views.py`, re-exported by `selection.py`) indexed by open `Language` identity alongside mutable `ExternalSemanticUsage` |
+| External semantics | `external_semantics/` (`declarations.py`, `capabilities.py`, `views.py`, `catalog.py`, `selection.py`, `profiles/*.json`) defines the 17 typed declaration primitives discriminated by `kind`, the 100% language-independent capability contracts (`DeclarationCapability`, `ExternalSemanticCapabilities`), loads 14 packaged JSON profiles via `importlib.resources` and compiles immutable `ExternalSemantics` views (`IndexedDeclaration` + `MappingProxyType` O(1) lookup maps in `views.py`, re-exported by `selection.py`) indexed by open `Language` identity alongside mutable `ExternalSemanticUsage` |
 | Project policy loading | `ProjectPolicy` (`project_policy.py`) validates disk or index `PolicyDocument` settings with sibling `external_semantics/*.json` profiles, enforces `--staged` freeze protection and assembles `Policy` via `PolicyDocument.with_profiles()` |
 | Application policy | `AnalysisProfile` specifies required diagnostic coverage and explicitly unavailable optional analysis |
-| Composition | `plugins/builtins.py` and `plugins/test_bindings.py` connect language adapters, shared rules, test syntax bindings and language-specific checks |
-| Execution | `TypedAnalyzer` validates its composition, uses the session's parse, prepares `SuppressionEvidence` for its `DirectiveSyntax` instance and runs enabled bundles |
+| Composition | `plugins/builtins.py`, `plugins/capabilities.py` and `plugins/test_bindings.py` connect language adapters, shared rules, the built-in 7-language external semantic capability matrix, test syntax bindings and language-specific checks |
+| Execution | `TypedAnalyzer` validates its composition, declares optional `external_semantic_capabilities`, uses the session's parse, prepares `SuppressionEvidence` for its `DirectiveSyntax` instance and runs enabled bundles |
 | Session lifetime | `AnalysisSession` compiles `ExternalSemantics` once from `policy`, owns `ExternalSemanticUsage` (attaching both to each `TreeContext`), owns exact snapshot parsing (including cached `SyntaxFailure` outcomes), reusable semantic evidence and session-scoped adapter instances created by `for_session()` within one execution, shared by the CLI across `AnalyzerRegistry.analyze_sources()` and `TestDeletionGate` |
-| Registration | Language discovery and rule ownership are registered separately; `AnalyzerRegistry` validates composed analyzers and checks `test_binding.parser is analyzer.parser` before publishing state |
+| Registration | Language discovery and rule ownership are registered separately; `AnalyzerRegistry` validates composed analyzers, checks `test_binding.parser is analyzer.parser`, validates declared external semantic consumer rules against `analyzer.rule_ids` (stripping `test.deletion` when `test_binding is None`), exposes an immutable capability map (`MappingProxyType`) and enforces fail-closed pre-parse validation via `validate_external_semantics(policy)` before publishing state |
 
 Checker configuration and its compatibility contract are described in
 [Checker-owned registration](#checker-owned-registration).
@@ -76,6 +76,16 @@ domain: `declarations.py` defines seventeen strict `Contract` primitives
 `CommentSuppression` and `AnnotationSuppression`)
 united under `ExternalDeclaration` (discriminated by `kind`) while staying
 independent of tree-sitter, language plugins, parsing, analysis and semantics;
+`capabilities.py` defines the 100% language-independent capability contracts
+(`DeclarationKind`, `DeclarationVariant`, `ConsumerCapability`,
+`DeclarationCapability`, `ExternalSemanticCapabilities` with `variants_of()`,
+`consumers_for()` and `without_consumers()`, and `ExternalSemanticCapabilityMap`),
+importing only `external_semantics.declarations` and `pluvy.source.Language` and
+never hardcoding concrete language enum values or importing `languages/*`,
+`analysis/*`, `plugins/*`, `policy/*` or `semantics/*`;
+`plugins/capabilities.py` is the sole composition-layer owner of the built-in
+seven-language capability matrix (`builtin_external_semantic_capabilities()`),
+injected into each built-in `TypedAnalyzer` by `plugins/builtins.py`;
 `catalog.py` loads the 14 packaged `profiles/*.json` through `importlib.resources`
 without hardcoding profile names; `views.py` defines `DeclarationKey`,
 `IndexedDeclaration[DeclarationT: ExternalDeclaration]`
@@ -108,13 +118,18 @@ once and creates `ExternalSemanticUsage()`, attaching both to every parsed
 `record_external_semantic_match()`); `ConfiguredModuleUsage._narrowed_policy()`
 uses `model_copy(update=...)` so `external_semantics` is preserved across
 narrowed checks. In shared serialization analysis (`semantics/encoding.py`),
-`EncodingRule` keeps the `EncodingSyntax` protocol's public signatures unchanged
-and composes encoders, member encoders and decoders as the union of language
-standard-library syntax (`EncodingSyntax`), the active language's
+`EncodingSyntax` exposes `payload_result(node, names) -> Node | None`
+(defaulting to `None` on `GrammarEncoding` and implemented by
+`GoEncodingSyntax` to return the payload target of Go `(payload, error)`
+bindings), `_EncoderHit` carries `result_shape: Literal["single", "payload_error"] = "single"`,
+and `EncodingRule` composes encoders, member encoders and decoders as the union
+of language standard-library syntax (`EncodingSyntax`), the active language's
 `LanguageExternalSemantics` view and user-configured `EncodingOptions`
 (verifying `EncoderApi.argument_count` via `index.syntax.arguments(node)`
-excluding `is_extra` nodes, and keeping `EncodingDestinations.classify()`'s
-decoder-rejection-first order without expanding `third_party_modules`);
+excluding `is_extra` nodes, routing `payload_error` hits through
+`payload_result()` + `outputs.binding_permitted()`, and keeping
+`EncodingDestinations.classify()`'s decoder-rejection-first order without
+expanding `third_party_modules`);
 `ValueFlow.binding_permitted()` and `ValueFlow._forwarded()` (`semantics/flow.py`)
 evaluate every read eagerly so an earlier failed read does not short-circuit
 `decoder_api` liveness recording. Snapshot identity includes content
@@ -126,21 +141,30 @@ takes precedence over a reference with the same language and path.
 Python follows the same composition under `languages/python/`.
 `languages/python/annotation_syntax.py` owns Python annotation syntax traversal
 and broad-annotation evidence (depending only on `type_syntax.py` and
-`import_aliases.py`), keeping `languages/python/rules.py` focused on rule
-orchestration (`PythonTypeRule` and pure-syntax `PythonImportRule`).
+`import_aliases.py`), while `languages/python/rules.py` splits Python type
+orchestration into three cohesive rule bundles alongside pure-syntax
+`PythonImportRule`: semantic `PythonAnnotationRule` (`builtin.annotation.python`,
+`type.annotation`), pure-syntax `PythonSignatureRule` (`builtin.signature.python`,
+`type.signature`, `RuleRequirements()`) and semantic `PythonBroadTypeRule`
+(`builtin.types.python`, `type.assertion` and `type.broad`, owning
+`EncodingRule(PythonEncodingSyntax())`).
 `PythonExternalTypes` (`languages/python/type_syntax.py`) binds the active
 language's `erased_types`, `erased_type_names` and `type_assertion_apis` views
-with liveness recording, and `PythonTypeRule` executes external declaration
-matching before filtering findings through `boundary.contains(...)` so boundary
-exemptions do not suppress liveness evidence. `PythonResultSyntax`
+with liveness recording, and both `PythonAnnotationRule` and
+`PythonBroadTypeRule` execute external declaration matching before filtering
+findings through `boundary.contains(...)` so boundary exemptions do not suppress
+liveness evidence. `PythonResultSyntax`
 (`languages/python/result_syntax.py`) queries `type_parameter_factories`
 alongside standard `typing.TypeVar` without short-circuiting custom liveness,
-recording a match only when inference produces a non-`UNRESOLVED` result.
+recording a match only when inference produces a non-`UNRESOLVED` result, and
+filters `is_extra` inline comment nodes via `_significant_children()` inside
+`_callable_return()` and `_argument_result()`.
 `PythonSemanticSyntax.arguments()` (`languages/python/semantic_syntax.py`)
 overrides `SemanticNodes.arguments()` so an unparenthesized
 `generator_expression` argument (`codec.encode(x for x in items)`) is returned
-as a single argument `(arguments,)`, preserving `EncoderApi.argument_count`
-checks without changing `EncodingSyntax` signatures.
+as a single argument `(arguments,)`, while regular argument lists filter out
+`is_extra` inline comment nodes (preserving `keyword_argument` fallback to
+`ResultKind.UNRESOLVED` and keeping `EncoderApi.argument_count` accurate).
 
 Java is registered through the same composition. Its grammar interpretation
 and type policy live in `languages/java/`; shared engines never import that
@@ -458,7 +482,8 @@ to `semantics/testing/erosion.py`). `plugins/test_bindings.py`
 (`builtin_test_bindings()`) composes the seven built-in `TestBinding` instances
 (sharing `JavaScriptTestSyntax` and `JavaScriptExternalTestSyntax` across
 JavaScript, TypeScript and TSX; keeping Go core-only). `AnalyzerRegistry`
-structurally implements `BaselineParsing` through `binding_for(language)`, so a
+structurally implements `BaselineParsing` through `binding_for(language)` and
+`validate_external_semantics(policy)`, so a
 custom language obtains baseline test parsing only when registered with a
 `TestBinding`. Use `builtin_registry()` for the standard application
 composition. Pass the same registry to discovery and execution;
@@ -506,9 +531,11 @@ modes, `TestDeletionGate(analyzers, session=session)`. That lets
 snapshots independently outside the session cache. The CLI also reuses `AnalyzerRegistry.needs_usage(sources, policy)`
 (which inspects selected sources only) to decide whether to read unchanged usage
 reference snapshots. In built-in composition, Python registers
-`imports.wildcard` as the separate pure-syntax `PythonImportRule` bundle
-(`RuleRequirements()`) alongside the semantic `PythonTypeRule` bundle, so
-enabling only `imports.wildcard` triggers no semantic indexing.
+`type.signature` (`PythonSignatureRule`) and `imports.wildcard`
+(`PythonImportRule`) as separate pure-syntax bundles (`RuleRequirements()`)
+alongside semantic `PythonAnnotationRule` and `PythonBroadTypeRule`, so
+enabling only `type.signature` or `imports.wildcard` triggers no semantic
+indexing.
 
 For a new language, declare its identity, suffixes, grammar and adapters; build an
 application profile and compatible rule bundle registry; then compose and register
@@ -572,9 +599,25 @@ three host boundaries—`AnalyzerRegistry.register()`, `analyze()` and
 analyzer identity and original exception chain (`__cause__`), while an
 `AnalysisError` raised directly propagates unchanged; validation failure during
 `register()` publishes no partial registration state, and the CLI exits with
-code 2. Disabled bundles do not execute; disabling all rules avoids parsing
-after composition validation. Required coverage remains independent of checker
-enable flags.
+code 2. External semantic capability validation follows the same fail-closed
+contract across four pre-parse entry points: `cli.main()` (after
+`ProjectPolicy.load()` and before `sources()`), `AnalyzerRegistry.analyze()`,
+`AnalyzerRegistry.analyze_sources()` (including empty `sources=()`) and
+`TestDeletionGate.evaluate()` (before its disabled-rule early return and before
+any baseline/current parsing). When an analyzer declares
+`external_semantic_capabilities` (on `TypedAnalyzer` or a custom analyzer
+satisfying the optional `_ExternalSemanticsAnalyzer` protocol), `register()`
+verifies that every declared consumer other than `test.deletion` is in
+`analyzer.rule_ids` before publishing state and strips `test.deletion` when
+`test_binding is None`; `AnalyzerRegistry.external_semantic_capabilities()`
+exposes the resulting map as a read-only `MappingProxyType`. A legacy custom
+`Analyzer` that omits `external_semantic_capabilities` or sets it to `None`
+remains registrable and skips built-in profile capability checks so default
+built-in profiles do not break custom extensions, while any project-custom
+profile targeting that language fails closed with `AnalysisError` reporting that
+the analyzer declares no external semantic capabilities. Disabled bundles do not
+execute; disabling all rules avoids parsing after composition and capability
+validation. Required coverage remains independent of checker enable flags.
 
 Analysis runs on tree-sitter recovery and checks over the available syntax. A
 custom parser that raises `SyntaxFailure` supplies `tuple[ParseWarning, ...]` and

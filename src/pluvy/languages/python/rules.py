@@ -105,19 +105,13 @@ def _marker_findings(
 
 
 @dataclass(frozen=True)
-class PythonTypeRule:
-    """Own Python annotation, interface and escape policy over tree evidence."""
+class PythonAnnotationRule:
+    """Own Python annotation policy while recording matched external declarations."""
 
-    encoding: EncodingRule
-    name: str = "builtin.types.python"
+    name: str = "builtin.annotation.python"
     api_version: int = 2
     requirements: RuleRequirements = RuleRequirements(semantic_evidence=True)
-    rule_ids: tuple[str, ...] = (
-        ANNOTATION.name,
-        SIGNATURE.name,
-        ASSERTION.name,
-        BROAD_TYPE.name,
-    )
+    rule_ids: tuple[str, ...] = (ANNOTATION.name,)
 
     def check(self, context: TreeContext) -> tuple[Finding, ...]:
         aliases = ImportAliases(context.nodes)
@@ -130,8 +124,42 @@ class PythonTypeRule:
                 continue
             for anchor, issue in issues:
                 findings.append(_finding(context.source, anchor, ANNOTATION.name, issue))
+        return tuple(findings)
+
+
+@dataclass(frozen=True)
+class PythonSignatureRule:
+    """Own Python interface annotation policy over pure syntax evidence."""
+
+    name: str = "builtin.signature.python"
+    api_version: int = 2
+    requirements: RuleRequirements = RuleRequirements()
+    rule_ids: tuple[str, ...] = (SIGNATURE.name,)
+
+    def check(self, context: TreeContext) -> tuple[Finding, ...]:
+        return tuple(
+            finding
+            for node in context.nodes
+            for finding in _signature_findings(context.source, node)
+        )
+
+
+@dataclass(frozen=True)
+class PythonBroadTypeRule:
+    """Own Python escape and broad-type policy while preserving liveness evidence."""
+
+    encoding: EncodingRule
+    name: str = "builtin.types.python"
+    api_version: int = 2
+    requirements: RuleRequirements = RuleRequirements(semantic_evidence=True)
+    rule_ids: tuple[str, ...] = (ASSERTION.name, BROAD_TYPE.name)
+
+    def check(self, context: TreeContext) -> tuple[Finding, ...]:
+        aliases = ImportAliases(context.nodes)
+        external = PythonExternalTypes.for_context(context)
+        boundary = context.require_boundary()
+        findings: list[Finding] = []
         for node in context.nodes:
-            findings.extend(_signature_findings(context.source, node))
             if node.type in _ESCAPE_NODES:
                 escapes = _escape_findings(context.source, node, aliases, external)
                 if not boundary.contains(node):

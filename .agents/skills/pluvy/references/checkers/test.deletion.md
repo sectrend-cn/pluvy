@@ -64,7 +64,12 @@ as source text (non-UTF-8 content, except a Python source with a PEP 263 `coding
 declaration) both fail closed with exit code 2.
 
 Declaration and assertion recognition belongs to
-[`test.integrity`](test.integrity.md); this page does not duplicate it. Both
+[`test.integrity`](test.integrity.md); this page does not duplicate it. Before
+checking whether `test.deletion` is disabled or parsing any baseline or current
+snapshot, `TestDeletionGate.evaluate()` calls
+`BaselineParsing.validate_external_semantics(policy)` so unsupported external
+semantic declarations fail closed with `AnalysisError` (exit code 2 in the CLI)
+even when `test.deletion` is disabled. Both
 shared-session CLI runs and standalone `TestDeletionGate` constructions route
 snapshot parsing through `TestSnapshotContexts`, attaching
 `session.external_semantics` and `session.external_semantic_usage` to every
@@ -75,7 +80,7 @@ snapshots parse directly through `parser.parse(source, policy)` without emitting
 `AnalysisSession` baseline stderr warnings, while an injected session verifies
 `session.policy == policy` (raising `AnalysisError` on mismatch) and reuses its
 cached current snapshots. Because `--all` never runs `test.deletion`,
-deletion-gate-only matches do not contribute to `--all`
+`test.deletion` is excluded from `--all` active consumers when computing
 `policy.external_semantics` liveness warnings. When registering a custom
 language with `AnalyzerRegistry.register(analyzer, test_binding)`, registration
 verifies `test_binding.parser is analyzer.parser` before publishing state and

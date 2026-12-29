@@ -12,6 +12,10 @@ from pluvy.semantics.model import Symbol
 from pluvy.semantics.results import ResultKind, ResultResolver
 
 
+def _significant_children(node: Node) -> tuple[Node, ...]:
+    return tuple(child for child in node.named_children if not child.is_extra)
+
+
 class PythonResultSyntax(SemanticNodes):
     """Interpret direct TypeVar and PEP 695 callback-result relationships."""
 
@@ -62,7 +66,7 @@ class PythonResultSyntax(SemanticNodes):
         if returned is None or self._result_type(returned).text != result.text:
             return ResultKind.UNRESOLVED
         contract = self._result_type(declared)
-        parameters = contract.named_children[1].named_children[0]
+        parameters = _significant_children(_significant_children(contract)[1])[0]
         if any(node.text == result.text for node in walk(parameters)):
             return ResultKind.UNRESOLVED
         return results.callback(argument)
@@ -93,13 +97,17 @@ class PythonResultSyntax(SemanticNodes):
 
     def _callable_return(self, annotation: Node, results: ResultResolver) -> Node | None:
         node = self._result_type(annotation)
-        if node.type != "generic_type" or node.named_child_count != 2:
+        if node.type != "generic_type":
             return None
-        name, arguments = node.named_children
+        children = _significant_children(node)
+        if len(children) != 2:
+            return None
+        name, arguments = children
         qualified = QualifiedNames(results.index_for(name), PythonNameSyntax()).qualified(name)
         if qualified not in {"typing.Callable", "collections.abc.Callable"}:
             return None
-        return arguments.named_children[-1] if arguments.named_child_count == 2 else None
+        argument_children = _significant_children(arguments)
+        return argument_children[-1] if len(argument_children) == 2 else None
 
     def callback_result(
         self, node: Node | None, annotation: Node | None, results: ResultResolver

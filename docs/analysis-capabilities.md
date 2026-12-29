@@ -26,11 +26,16 @@ literal defaults. It shares no traversal or evidence with `semantics/flow.py`,
 whose carrier forwarding serves encoding output proof.
 
 `EncodingRule` consumes `EncodingSyntax`, which defines `member_encoder` for
-receiver-agnostic member recognition and also identifies qualified encoders,
+receiver-agnostic member recognition, `payload_result` for multi-return
+`(payload, error)` encoder bindings, and also identifies qualified encoders,
 decoders, argument consumers and actual output APIs. `GrammarEncoding` provides
-the default `member_encoder` implementation backed by its `member_encoders` set.
+the default `member_encoder` implementation backed by its `member_encoders` set
+and the default `payload_result` implementation returning `None` (overridden by
+`GoEncodingSyntax` to return the payload target of Go `(payload, error)`
+bindings).
 A structural `EncodingSyntax` implementation that does not inherit
-`GrammarEncoding` must define `member_encoder` itself; registration does not
+`GrammarEncoding` must define `member_encoder` and `payload_result` itself;
+registration does not
 validate protocol members, and a missing definition fails closed during analysis
 with an `AnalysisError` such as
 `Rule bundle … failed: '…' object has no attribute 'member_encoder'`. The
@@ -49,8 +54,9 @@ Application composition supplies Python, Go, Java, Rust and JavaScript adapters.
 type-rule objects receive an `EncodingRule` through their constructor
 and retain ownership of their combined `type.broad` diagnostics; JavaScript
 registers that rule directly. This keeps diagnostic ownership unique. Custom
-construction of `PythonTypeRule`, `GoTypeRule`, `JavaTypeRule`, `RustTypeRule` or
-`TypeScriptTypeRule` must supply the encoding rule explicitly. They reuse the
+construction of `PythonBroadTypeRule`, `GoTypeRule`, `JavaTypeRule`,
+`RustTypeRule` or `TypeScriptTypeRule` must supply the encoding rule
+explicitly. They reuse the
 session's existing context and boundary index. Both boundary and encoding
 analysis retain cross-file project linking (`ProjectUsage.link()`) for active
 semantic languages even when no enabled consumer requests usage evidence: in
@@ -196,19 +202,25 @@ ignoring whitespace and comments) in files matching the shared test paths (the
 default globs cover `tests/*` and `*/tests/*`, so inline `#[cfg(test)] mod tests`
 modules under `src/` are not checked by `test.integrity` or `test.deletion` unless
 those source paths are added to `paths`). `AnalyzerRegistry` structurally
-implements `BaselineParsing` via `binding_for(language)`, with no private
+implements `BaselineParsing` via `binding_for(language)` and
+`validate_external_semantics(policy)`, with no private
 parallel bindings container, so a custom `AnalyzerRegistry` passed to
-`main(..., analyzers=...)` participates directly in the deletion gate. When a
+`main(..., analyzers=...)` participates directly in the deletion gate. Before
+checking whether `test.deletion` is disabled or parsing any baseline or current
+snapshot, `TestDeletionGate.evaluate()` calls
+`self.bindings.validate_external_semantics(policy)` so unsupported external
+semantic declarations fail closed with `AnalysisError` even when the checker is
+disabled. When a
 selected deleted, modified, added or untracked test path matching
 `test.deletion.paths` belongs to a language without a registered `TestBinding`,
 the gate emits a fixed unavailable diagnostic (`rule="test.deletion"`,
 `severity="error"`, `scope="file"`, `line=1`, `column=1`), causing the CLI to
 exit with code 1; path filtering and disabling the checker (`enabled: false`)
-still take precedence. The gate is not registered by any analyzer, so
+still take precedence after capability validation. The gate is not registered by any analyzer, so
 `AnalysisProfile.required_rules` does not apply to it; this is a deliberate,
 documented exception for run-level checks. Its single diagnostic remains part of
 the policy switch, and `enabled: false` skips the gate without constructing a
-session.
+session (after `validate_external_semantics(policy)` succeeds).
 
 `cli.py` invokes the gate only for `--base` and `--staged`, creating one
 `AnalysisSession` shared across `AnalyzerRegistry.analyze_sources()` and the

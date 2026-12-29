@@ -42,6 +42,10 @@ class GoEncodingSyntax(GrammarEncoding):
             return None
         return self._payload_target(node)
 
+    def payload_result(self, node: Node, names: QualifiedNames) -> Node | None:
+        _ = names
+        return self._payload_target(node)
+
     def _payload_target(self, node: Node) -> Node | None:
         values = node.parent
         if values is None or _significant_children(values) != (node,):

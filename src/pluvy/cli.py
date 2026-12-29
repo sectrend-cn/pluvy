@@ -111,6 +111,7 @@ def main(arguments: list[str] | None = None, analyzers: AnalyzerRegistry | None 
     try:
         analyzers = analyzers if analyzers is not None else registry()
         policy = ProjectPolicy(selection, options.config).load()
+        analyzers.validate_external_semantics(policy)
         inputs = sources(selection, policy, analyzers)
         if not inputs and mode == "all":
             raise GateError("No supported source files selected; check root and policy scope")
@@ -119,7 +120,7 @@ def main(arguments: list[str] | None = None, analyzers: AnalyzerRegistry | None 
         session = AnalysisSession(policy)
         analyzed = analyzers.analyze_sources(inputs, policy, evidence, session)
         module_validation = _configured_module_findings(selection, policy, options.config, session)
-        semantic_validation = _external_semantics_findings(selection, policy, session)
+        semantic_validation = _external_semantics_findings(selection, policy, session, analyzers)
         findings = tuple(
             sorted(
                 (
@@ -181,10 +182,15 @@ def _external_semantics_findings(
     selection: Selection,
     policy: Policy,
     session: AnalysisSession,
+    analyzers: AnalyzerRegistry,
 ) -> tuple[Finding, ...]:
     if selection.mode != "all":
         return ()
-    return external_semantics_warnings(policy, session.external_semantic_usage.matched())
+    return external_semantics_warnings(
+        policy,
+        session.external_semantic_usage.matched(),
+        analyzers.external_semantic_capabilities(),
+    )
 
 
 def _usage_evidence(

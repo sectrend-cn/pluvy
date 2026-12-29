@@ -63,6 +63,13 @@ in [checker configuration](checker-configuration.md#external-semantic-profiles))
     `CHECKSTYLE: OFF`, and `noinspection` (keep those comment markers out of the
     reason text in Java files as well, since the `disabled_types` channel
     matches them independently on every comment node).
+- **Custom external suppression capability boundaries**: `comment_suppression`
+  is supported across all 7 built-in languages, whereas
+  `annotation_suppression` is supported in Java only. Unsupported
+  `(language, kind, variant)` combinations in external profiles fail closed with
+  exit code 2 before parsing (even when `type.suppression` is disabled).
+  External suppression profiles never alter the approved `pluvy: ignore-next-line`
+  directive syntax or semantics below.
 
 ## Selector and placement rules
 

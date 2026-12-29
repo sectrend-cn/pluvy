@@ -1,7 +1,7 @@
 """Language-independent serialization checks using aliases and output-flow evidence."""
 
-from dataclasses import dataclass
-from typing import Protocol
+from dataclasses import dataclass, replace
+from typing import Literal, Protocol
 
 from tree_sitter import Node
 
@@ -27,6 +27,7 @@ class EncodingSyntax(Protocol):
     def instance_member(self, callee: Node, index: SemanticIndex) -> Node | None: ...
     def qualified(self, callee: Node, names: QualifiedNames) -> str: ...
     def result_binding(self, node: Node, names: QualifiedNames) -> Node | None: ...
+    def payload_result(self, node: Node, names: QualifiedNames) -> Node | None: ...
     def single_result(self, name: str) -> bool: ...
     def encoder(self, name: str, callee: Node) -> bool: ...
     def member_encoder(self, member: str) -> bool: ...
@@ -105,6 +106,7 @@ class _EncoderHit:
 
     display: str
     member_level: bool = False
+    result_shape: Literal["single", "payload_error"] = "single"
     keys: tuple[DeclarationKey, ...] = ()
 
 
@@ -144,7 +146,7 @@ class EncodingRule:
                 continue
             for key in hit.keys:
                 context.record_external_semantic_match(key)
-            if self._permitted(node, identity.name, hit.member_level, names, outputs):
+            if self._permitted(node, identity.name, hit, names, outputs):
                 continue
             findings.append(
                 Finding(
@@ -170,7 +172,7 @@ class EncodingRule:
         member = self._member_hit(identity, options, semantics)
         if named is not None:
             keys = (*named.keys, *(member.keys if member is not None else ()))
-            return _EncoderHit(display=named.display, keys=keys)
+            return replace(named, keys=keys)
         return member
 
     def _named_hit(
@@ -185,7 +187,11 @@ class EncodingRule:
             entry.declaration.argument_count, identity.node, index
         ):
             keys = (entry.key,) if entry.key is not None else ()
-            return _EncoderHit(display=identity.name, keys=keys)
+            return _EncoderHit(
+                display=identity.name,
+                result_shape=entry.declaration.result_shape,
+                keys=keys,
+            )
         if self.syntax.encoder(identity.name, identity.callee):
             return _EncoderHit(display=identity.name)
         if options.encodes(identity.name, ""):
@@ -227,12 +233,17 @@ class EncodingRule:
         self,
         node: Node,
         name: str,
-        member_level: bool,
+        hit: _EncoderHit,
         names: QualifiedNames,
         outputs: ValueFlow,
     ) -> bool:
-        if member_level:
+        if hit.member_level:
             return outputs.permitted(node)
+        if hit.result_shape == "payload_error":
+            target = self.syntax.payload_result(node, names)
+            if target is None:
+                return False
+            return outputs.binding_permitted(target, node)
         target = self.syntax.result_binding(node, names)
         if target is not None:
             return outputs.binding_permitted(target, node)

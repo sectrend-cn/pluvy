@@ -46,8 +46,10 @@ semantic declaration—across any of the seventeen declaration kinds
 `decoder_api`, `erased_type`, `type_parameter_factory`, `type_assertion_api`,
 `test_annotation`, `test_decorator_exclusion`, `test_call_declaration`,
 `test_attribute`, `assertion_api`, `raises_api`, `expectation_api`,
-`comment_suppression`, `annotation_suppression`)—matches
-no selected source syntax (the fourteen built-in profiles—`foreign-suppressions`,
+`comment_suppression`, `annotation_suppression`)—has at least one enabled
+non-`test.deletion` consumer rule for its declared languages and matches
+no selected source syntax (declarations whose only supported consumers are
+disabled or limited to `test.deletion`, the fourteen built-in profiles—`foreign-suppressions`,
 `gson`, `jackson`, `java-static-analysis`, `jest`, `junit`, `junit4`, `junit5`,
 `k8s-apimachinery`, `pydantic`, `pytest`, `rust-test-attributes`, `serde-json`
 and `typing-extensions`—and `--base`/`--staged` runs never emit it). Architecture violations remain
@@ -58,7 +60,10 @@ reports list disabled checker names and JSON reports include a
 `disabled_checkers` array; findings keep their diagnostic IDs, so disabling
 `function_size` is reported by that name while its findings would have used the
 five `size.*` IDs. Fully disabled bundles skip parsing, and a disabled checker
-never permits broken plugin registration. Changing an enable flag is a policy
+never permits broken plugin registration or bypasses pre-parse external semantic
+capability validation (unsupported `(language, kind, variant)` combinations in
+external profiles fail closed with exit code 2 even when the consuming checker
+is disabled). Changing an enable flag is a policy
 change subject to the same full audit and review as changing a threshold.
 
 The equivalent facts appear in `docs/checker-configuration.md`, the user-facing
