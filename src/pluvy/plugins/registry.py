@@ -2,8 +2,9 @@
 
 from collections.abc import Callable
 from types import FunctionType, MethodType
+from typing import Protocol, runtime_checkable
 
-from pluvy.analysis.contracts import Analyzer
+from pluvy.analysis.contracts import Analyzer, ContextParser
 from pluvy.analysis.requirements import RuleRequirements
 from pluvy.analysis.session import AnalysisSession, SemanticBinding
 from pluvy.diagnostics import AnalysisError, Finding
@@ -12,6 +13,14 @@ from pluvy.policy.models import Policy
 from pluvy.semantics.model import SemanticSyntax
 from pluvy.semantics.testing.contracts import TestBinding
 from pluvy.source import Language, Source
+
+
+@runtime_checkable
+class _ParserAnalyzer(Protocol):
+    """Expose the parser identity that a registered test binding must match."""
+
+    @property
+    def parser(self) -> ContextParser: ...
 
 
 class AnalyzerRegistry:
@@ -27,6 +36,12 @@ class AnalyzerRegistry:
     def register(self, analyzer: Analyzer, test_binding: TestBinding | None = None) -> None:
         """Validate a whole registration before publishing any of its state."""
         self._validate(analyzer)
+        if test_binding is not None and (
+            not isinstance(analyzer, _ParserAnalyzer) or test_binding.parser is not analyzer.parser
+        ):
+            raise AnalysisError(
+                f"Test binding parser does not match analyzer parser for {analyzer.name}"
+            )
         definition = analyzer.definition
         self._languages.register(definition)
         self._names.add(analyzer.name)

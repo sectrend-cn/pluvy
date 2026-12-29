@@ -5,12 +5,8 @@ from tree_sitter import Node
 from pluvy.parsing.treesitter import field, node_text, walk
 from pluvy.semantics.testing.contracts import TestAssertion, TestDeclaration
 
-_DECLARATIONS = frozenset({"it", "test"})
 _ASSERT_ROOTS = frozenset({"assert", "_assert"})
-_EQUALITY_MATCHERS = frozenset({"toBe", "toStrictEqual", "toEqual"})
 _EQUALITY_ASSERT_MEMBERS = frozenset({"equal", "strictEqual", "deepEqual", "deepStrictEqual"})
-_ALWAYS_TRUE_MATCHERS = frozenset({"toBeDefined", "toBeTruthy"})
-_SNAPSHOT_MATCHERS = frozenset({"toMatchInlineSnapshot", "toMatchSnapshot"})
 _PRINT_ROOT = "console"
 _CALLBACKS = frozenset({"arrow_function", "function", "function_expression"})
 _ASSERTION_PREFIXES = ("assert", "_assert")
@@ -64,29 +60,6 @@ def _root_name(node: Node) -> str:
     return node_text(current) if current.type == "identifier" else ""
 
 
-def _expect_call(node: Node) -> Node | None:
-    current = node
-    while current.type == "member_expression":
-        owner = field(current, "object")
-        if owner is None:
-            return None
-        current = owner
-    callee = _callee(current) if current.type == "call_expression" else None
-    if callee is not None and callee.type == "identifier" and node_text(callee) == "expect":
-        return current
-    return None
-
-
-def _chain_has_not(function: Node) -> bool:
-    current = field(function, "object")
-    while current is not None and current.type == "member_expression":
-        property_name = field(current, "property")
-        if property_name is not None and node_text(property_name) == "not":
-            return True
-        current = field(current, "object")
-    return False
-
-
 def _mirrored(left: Node, right: Node) -> bool:
     left = _unwrapped(left)
     right = _unwrapped(right)
@@ -110,6 +83,16 @@ def _pair_mirrored(call: Node) -> bool:
     return _mirrored(pair[0], pair[1])
 
 
+def _chain_has_not(function: Node) -> bool:
+    current = field(function, "object")
+    while current is not None and current.type == "member_expression":
+        property_name = field(current, "property")
+        if property_name is not None and node_text(property_name) == "not":
+            return True
+        current = field(current, "object")
+    return False
+
+
 def _negated(function: Node, name: str) -> bool:
     lowered = name.lower()
     return _chain_has_not(function) or "not" in lowered or lowered.endswith("false")
@@ -125,23 +108,6 @@ def _assertion_mirrored(call: Node, function: Node, name: str) -> bool:
         function.type == "member_expression"
         and name in _EQUALITY_ASSERT_MEMBERS
         and _pair_mirrored(call)
-    )
-
-
-def _equality_mirrored(call: Node, function: Node) -> bool:
-    receiver = field(function, "object")
-    if receiver is None or receiver.type != "call_expression":
-        return False
-    callee = _callee(receiver)
-    expected = _arguments(receiver)
-    actual = _arguments(call)
-    return (
-        callee is not None
-        and callee.type == "identifier"
-        and node_text(callee) == "expect"
-        and len(expected) == 1
-        and len(actual) == 1
-        and _mirrored(expected[0], actual[0])
     )
 
 
@@ -175,23 +141,7 @@ def _identifier(call: Node, function: Node) -> TestAssertion | None:
 def _member(call: Node, function: Node) -> TestAssertion | None:
     property_name = field(function, "property")
     matcher = node_text(property_name) if property_name is not None else ""
-    if _expect_call(function) is not None:
-        return _expect_matcher(call, function, matcher)
     return _assert_member(call, function, matcher)
-
-
-def _expect_matcher(call: Node, function: Node, matcher: str) -> TestAssertion:
-    inverted = _chain_has_not(function)
-    always_true = (matcher in _ALWAYS_TRUE_MATCHERS and not inverted) or (
-        matcher == "toThrow" and inverted and not _arguments(call)
-    )
-    return TestAssertion(
-        call,
-        "matcher",
-        always_true=always_true,
-        mirrored=matcher in _EQUALITY_MATCHERS and _equality_mirrored(call, function),
-        snapshot=matcher in _SNAPSHOT_MATCHERS,
-    )
 
 
 def _assert_member(call: Node, function: Node, name: str) -> TestAssertion | None:
@@ -217,39 +167,12 @@ def _callback(call: Node) -> Node | None:
     return None
 
 
-def _name(argument: Node) -> str:
-    if argument.type == "string":
-        fragments = [
-            node_text(child) for child in argument.named_children if child.type == "string_fragment"
-        ]
-        return "".join(fragments)
-    return " ".join(node_text(argument).split())[:80]
-
-
-def _test_name(call: Node, callback: Node) -> str:
-    for argument in _arguments(call):
-        if _unwrapped(argument) != callback:
-            return _name(argument)
-    return "unnamed test"
-
-
 class JavaScriptTestSyntax:
-    """Interpret Jasmine/Jest/Vitest-style declarations in the JS grammar family."""
+    """Interpret core Node assertions and calls in the JS grammar family."""
 
     def declarations(self, root: Node) -> tuple[TestDeclaration, ...]:
-        declarations: list[TestDeclaration] = []
-        for node in walk(root):
-            if node.type != "call_expression":
-                continue
-            function = _callee(node)
-            if function is None or function.type != "identifier":
-                continue
-            if node_text(function) not in _DECLARATIONS:
-                continue
-            callback = _callback(node)
-            if callback is not None:
-                declarations.append(TestDeclaration(node, _test_name(node, callback)))
-        return tuple(declarations)
+        _ = root
+        return ()
 
     def assertions(self, declaration: Node) -> tuple[TestAssertion, ...]:
         callback = _callback(declaration)

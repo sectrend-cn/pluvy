@@ -9,15 +9,40 @@ unused approved next-line exceptions.
 
 **Languages**: every analyzer.
 
-Shared foreign directives are reported in every supported language: `noqa`,
-`type: ignore`, `pyright: ignore`, `mypy: ignore`, the `@ts-ignore` family, the
-`eslint-disable` family, `nolint` and `lint:ignore`. Three further marker families
-are language-specific:
+Suppression detection separates core language/compiler markers (always active)
+from default-enabled built-in external semantic profiles:
 
-| Language | Markers |
-| --- | --- |
-| Java | `NOSONAR`, `CHECKSTYLE:OFF`, `noinspection` and the `@SuppressWarnings`/`@SuppressFBWarnings` annotations. |
-| Rust | every `#[allow(...)]` and `#[expect(...)]` attribute, including `#![allow(...)]` crate-root forms and single-level `#[cfg_attr(..., allow(...))]` / `#[cfg_attr(..., expect(...))]` attributes that apply `allow` or `expect`, reported at the attribute regardless of the lint named. `#[derive]`, `#[deny]`, `#[warn]`, `#[cfg(...)]`, `cfg_attr` predicates such as `#[cfg_attr(allow, derive(Clone))]` and nested `#[cfg_attr(..., cfg_attr(...))]` attributes (not expanded recursively) are not suppressions. |
+- **Core language suppressions (always active)**:
+  - **All languages**: `type: ignore`, `@ts-ignore`, `@ts-expect-error`, and
+    `@ts-nocheck` (matched on the `comments` channel, skipping valid/candidate
+    `pluvy: ignore-next-line` directive lines).
+  - **Java**: `@SuppressWarnings` (matched on the `disabled_types` channel).
+  - **Rust**: every `#[allow(...)]` and `#[expect(...)]` attribute, including
+    `#![allow(...)]` crate-root forms and single-level
+    `#[cfg_attr(..., allow(...))]` / `#[cfg_attr(..., expect(...))]` attributes
+    that apply `allow` or `expect`, reported at the attribute regardless of the
+    lint named. `#[derive]`, `#[deny]`, `#[warn]`, `#[cfg(...)]`, `cfg_attr`
+    predicates such as `#[cfg_attr(allow, derive(Clone))]` and nested
+    `#[cfg_attr(..., cfg_attr(...))]` attributes (not expanded recursively) are
+    not suppressions.
+  - **Python**: `typing.no_type_check` and `typing.no_type_check_decorator`
+    references (described under [Python](#python) below).
+- **Built-in external profiles (enabled by default)**:
+  - **`foreign-suppressions` (all 7 languages, `comments` channel)**: `noqa`,
+    `pyright: ignore`, `mypy: ignore`, the `eslint-disable` family (`-line`,
+    `-next-line`), `nolint` and `lint:ignore`.
+  - **`java-static-analysis` (Java)**: `@SuppressFBWarnings`
+    (`annotation_suppression`, `simple_name`) plus case-insensitive `NOSONAR`,
+    `CHECKSTYLE: OFF` and `noinspection` (`comment_suppression`,
+    `disabled_types` channel).
+
+The `comments` channel skips `pluvy: ignore-next-line` directive candidate lines,
+whereas the `disabled_types` channel inspects every comment node (including
+directive reason text) and applies to any language declaring a
+`channel: "disabled_types"` marker. Disabling `foreign-suppressions` or
+`java-static-analysis` via `external_semantics.disable_builtin_profiles` stops
+reporting those external tool markers while leaving core language suppressions
+and approved next-line directive validation active.
 
 The only allowed form is a standalone next-line comment using the language's own
 line marker (`#` in Python, `//` in Go, Java, Rust and the JavaScript family) naming one

@@ -107,21 +107,35 @@ jobs:
           from pluvy.external_semantics.declarations import ExternalProfile
 
           expected_files = {
-              "junit5.json",
-              "k8s-apimachinery.json",
+              "foreign-suppressions.json",
               "gson.json",
               "jackson.json",
-              "serde-json.json",
+              "java-static-analysis.json",
+              "jest.json",
+              "junit.json",
+              "junit4.json",
+              "junit5.json",
+              "k8s-apimachinery.json",
               "pydantic.json",
+              "pytest.json",
+              "rust-test-attributes.json",
+              "serde-json.json",
               "typing-extensions.json",
           }
           expected_ids = {
-              "junit5",
-              "k8s-apimachinery",
+              "foreign-suppressions",
               "gson",
               "jackson",
-              "serde-json",
+              "java-static-analysis",
+              "jest",
+              "junit",
+              "junit4",
+              "junit5",
+              "k8s-apimachinery",
               "pydantic",
+              "pytest",
+              "rust-test-attributes",
+              "serde-json",
               "typing-extensions",
           }
           profiles = (

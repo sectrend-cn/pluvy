@@ -2,8 +2,8 @@
 
 Shared analyses consumed by rules registered under the
 [language and rule architecture](plugin-architecture.md): alias and output
-flow, guarded projections, changed-scope filtering, the run-level deletion gate
-and the known limits of Rust name resolution.
+flow, guarded projections, suppression matching, changed-scope filtering, the
+run-level deletion gate and the known limits of Rust name resolution.
 
 ## Shared alias and output analysis
 
@@ -104,6 +104,38 @@ new language must supply equivalent adapters and behavioral tests before claimin
 coverage. Exact syntax coverage and conservative limits are documented in
 [the guarded projection checker reference](../.agents/skills/pluvy/references/checkers/structure.guarded_projection.md).
 
+## Shared suppression analysis
+
+`SuppressionRule` (`suppressions.py`) owns comment-based suppression detection
+across every tree-backed language using fixed literal marker matching—no
+user-controlled regular expressions are compiled or executed from external
+profiles. Each `comment_suppression` declaration precomputes literal segments
+(with optional `around_colon` whitespace skipping), longest-first literal
+suffixes, fixed word boundaries and a fixed equal-length case-insensitive
+translation table.
+
+Detection runs over two independent channels:
+
+- **`comments` channel**: scans `self.syntax.comments(context.root)` while
+  skipping prepared `DirectiveSyntax` candidate nodes, matching core language
+  markers (`type: ignore`, `@ts-ignore`, `@ts-expect-error`, `@ts-nocheck`) and
+  external `comment_suppressions` (`channel="comments"`, including built-in
+  `foreign-suppressions`). Multiple matched external declarations on one
+  comment record every project liveness key while emitting at most one finding.
+- **`disabled_types` channel**: merges `self.syntax.disabled_types(context)`
+  (core language forms plus Java external `annotation_suppressions` resolved
+  through `JavaAnnotationResolution`) with comment nodes matching
+  `disabled_type_comment_suppressions` (`channel="disabled_types"`, including
+  built-in `java-static-analysis`) without skipping directive candidate nodes,
+  deduplicating by `Node.id` and recording liveness keys before boundary
+  exemptions.
+
+When `SuppressionRule.check(context)` is called on an unprepared `TreeContext`
+(`context.external_semantics is None`), it compiles
+`ExternalSemantics.from_policy(context.policy)` fail-closed and attaches a
+context-local `ExternalSemanticUsage` if absent; normal `AnalysisSession` runs
+reuse the session-attached instances without recompiling.
+
 ## Changed-scope capability
 
 `Source.changed_lines` is `None` for a full audit and a concrete frozen set for
@@ -140,21 +172,27 @@ Full-source library calls remain compatible with the default `Source` constructo
 `TestDeletionGate` in `semantics/testing/gate.py` is a run-level execution shape,
 not a `RuleBundle`. It consumes the baseline evidence ports supplied by the CLI
 and the narrow `BaselineParsing` protocol, whose `TestBinding` pairs a
-`ContextParser` with the same `TestSyntax` used by `TestIntegrityRule` (which
-attributes each `test.tautology` assertion site to the nearest enclosing
+`ContextParser`, core `TestSyntax` and optional `ExternalTestSyntax`, exposing
+`TestEvidence` (`semantics/testing/evidence.py`) shared with `TestIntegrityRule`
+(which attributes each `test.tautology` assertion site to the nearest enclosing
 declaration that recognizes it while keeping full assertion counts per
-declaration). The gate
-itself imports no snapshot, language or plugin module: reading baseline blobs
-belongs to `snapshots.py`, and parser/syntax assembly belongs to application
-composition.
+declaration). Erosion accounting (`_TestCounts`, `_PairedErosion`,
+`_ChangeEvidence`) lives in `semantics/testing/erosion.py` and consumes
+`TestEvidence` alongside `TreeContext`. The gate itself imports no snapshot,
+language or plugin module: reading baseline blobs belongs to `snapshots.py`,
+and parser/syntax assembly belongs to application composition.
 
 `plugins/builtins.py` exposes `builtin_deletion_gate()`, which composes
-`TestDeletionGate(builtin_registry())`. `builtin_registry()` iterates
-`builtin_languages()`, pairs each plugin's parser with its matching `TestSyntax`
-into a `TestBinding`, and registers it alongside the analyzer via
-`AnalyzerRegistry.register(analyzer, test_binding)`; TypeScript and TSX reuse
-`JavaScriptTestSyntax`, and Rust binds `RustTestSyntax`, whose candidates are
-`#[test]` (and `*::test`) functions whose file matches the shared test paths (the
+`TestDeletionGate(builtin_registry())`. `builtin_registry()` obtains the seven
+language `TestBinding` instances from `builtin_test_bindings()` in
+`plugins/test_bindings.py` and registers each alongside its analyzer via
+`AnalyzerRegistry.register(analyzer, test_binding)`, which validates
+`test_binding.parser is analyzer.parser` before publishing state. TypeScript
+and TSX share `JavaScriptTestSyntax` and `JavaScriptExternalTestSyntax`; Go
+binds core `GoTestSyntax` only; and Rust binds `RustTestSyntax` with
+`RustExternalTestSyntax`, whose candidates are bare `#[test]` and externally
+declared attribute paths such as `*::test` (matching normalized AST paths
+ignoring whitespace and comments) in files matching the shared test paths (the
 default globs cover `tests/*` and `*/tests/*`, so inline `#[cfg(test)] mod tests`
 modules under `src/` are not checked by `test.integrity` or `test.deletion` unless
 those source paths are added to `paths`). `AnalyzerRegistry` structurally
@@ -169,22 +207,31 @@ exit with code 1; path filtering and disabling the checker (`enabled: false`)
 still take precedence. The gate is not registered by any analyzer, so
 `AnalysisProfile.required_rules` does not apply to it; this is a deliberate,
 documented exception for run-level checks. Its single diagnostic remains part of
-the policy switch, and `enabled: false` skips the gate.
+the policy switch, and `enabled: false` skips the gate without constructing a
+session.
 
 `cli.py` invokes the gate only for `--base` and `--staged`, creating one
 `AnalysisSession` shared across `AnalyzerRegistry.analyze_sources()` and the
-registry-backed `TestDeletionGate(analyzers, session=session)`. It
-reads changed paths, asks `candidates()` for current changed test sources that
-match `test.deletion.paths` and have a registered `TestBinding` so baseline
-blobs are read only for languages with bindings, collects deleted-file
+registry-backed `TestDeletionGate(analyzers, session=session)`. When a session
+is injected, `TestDeletionGate` validates `session.policy == policy` (raising
+`AnalysisError` on mismatch); when constructed standalone without a session, it
+lazily creates one `AnalysisSession(policy)` inside `evaluate()`. Snapshot
+parsing is delegated to `TestSnapshotContexts` (`semantics/testing/contexts.py`):
+for each current changed test snapshot with a binding, an injected session
+reuses `current_session.context(source, parser)`—so a current snapshot with
+syntax errors is neither reparsed nor reported with duplicate syntax
+warnings—while baseline, deleted and standalone-current snapshots call
+`parser.parse(source, policy)` directly, attach `session.external_semantics` and
+`session.external_semantic_usage` to the returned `TreeContext` (so external
+test profiles apply identically to baseline and current trees), and propagate
+`SyntaxFailure` without emitting `AnalysisSession` baseline stderr warnings.
+`cli.py` reads changed paths, asks `candidates()` for current changed test
+sources that match `test.deletion.paths` and have a registered `TestBinding` so
+baseline blobs are read only for languages with bindings, collects deleted-file
 baselines, then merges the returned findings with analyzer findings under the
 same sort key. Selected changed, added, untracked or deleted test targets
 without a `TestBinding` enter the explicit unavailable diagnostic rather than
-being skipped silently. For each current changed test snapshot with a binding,
-`TestDeletionGate` obtains its `TreeContext` through the shared session rather
-than reparsing it—so a current snapshot with syntax errors is neither reparsed
-nor reported with duplicate syntax warnings—while baseline and deleted snapshots
-are parsed independently outside the session cache. Across the changed set, the
+being skipped silently. Across the changed set, the
 gate pairs removed baseline declarations with net-new exact-name declarations in
 other changed or new candidate test files as moves and deducts moved baseline
 assertion sites from every declaration that collected them.

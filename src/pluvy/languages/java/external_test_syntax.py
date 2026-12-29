@@ -1,0 +1,237 @@
+"""Resolve declared Java test annotations and assertion APIs over core syntax."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Literal
+
+from tree_sitter import Node
+
+from pluvy.analysis.context import TreeContext
+from pluvy.external_semantics.views import (
+    IndexedAssertionApi,
+    IndexedTestAnnotation,
+    LanguageExternalSemantics,
+)
+from pluvy.languages.java.annotation_resolution import JavaAnnotationResolution, JavaImports
+from pluvy.languages.java.test_syntax import (
+    _ASSERTION_PREFIX,
+    _EQUALITY_ASSERTIONS,
+    _arguments,
+    _call_name,
+    _mirrored,
+    _unwrapped,
+)
+from pluvy.parsing.treesitter import field, node_text, walk
+from pluvy.semantics.testing.contracts import TestAssertion, TestDeclaration
+from pluvy.source import Language
+
+_ANONYMOUS_SUPERCLASS = "<anonymous>"
+
+
+def _superclass_fqn(enclosing: Node, imports: JavaImports) -> str | None:
+    superclass = field(enclosing, "superclass")
+    if superclass is None:
+        return None
+    children = superclass.named_children
+    if len(children) != 1:
+        return node_text(superclass)
+    parent = children[0]
+    text = node_text(parent)
+    if parent.type == "type_identifier":
+        return imports.type_imports.get(text, text)
+    return text
+
+
+def _class_chain(call: Node) -> tuple[Node | None, ...]:
+    """List enclosing class declarations from nearest to outermost; None marks anonymous bodies."""
+    frames: list[Node | None] = []
+    current = call.parent
+    while current is not None:
+        if current.type == "class_declaration":
+            frames.append(current)
+        elif current.type == "class_body" and current.parent is not None:
+            if current.parent.type == "object_creation_expression":
+                frames.append(None)
+        current = current.parent
+    return tuple(frames)
+
+
+def _mirrored_call(call: Node, position: Literal["first", "last"]) -> bool:
+    arguments = _arguments(call)
+    if position == "last":
+        return _unwrapped(arguments[2]).type == "string_literal" and _mirrored(
+            arguments[0], arguments[1]
+        )
+    return _unwrapped(arguments[0]).type == "string_literal" and _mirrored(
+        arguments[1], arguments[2]
+    )
+
+
+@dataclass(frozen=True)
+class _AssertionResolution:
+    """Resolve one call's owner candidates against declared Java assertion APIs."""
+
+    resolution: JavaAnnotationResolution
+    view: LanguageExternalSemantics
+
+    @classmethod
+    def for_context(cls, context: TreeContext) -> _AssertionResolution:
+        return cls(
+            JavaAnnotationResolution.for_context(context),
+            context.require_external_semantics().for_language(Language.JAVA),
+        )
+
+    def matches(self, call: Node) -> tuple[IndexedAssertionApi, ...]:
+        candidates = self._candidates(call, _call_name(call))
+        if not candidates:
+            return ()
+        found: dict[str, IndexedAssertionApi] = {}
+        for candidate in candidates:
+            indexed = self.view.assertion_apis.get(candidate)
+            if indexed is None:
+                return ()
+            found[candidate] = indexed
+        return tuple(found.values())
+
+    def _candidates(self, call: Node, name: str) -> tuple[str, ...]:
+        receiver = field(call, "object")
+        if receiver is not None:
+            return self._receiver_candidates(receiver, call)
+        imports = self.resolution.imports
+        inherited = self._inherited_superclasses(call)
+        if inherited:
+            return (*imports.static_members.get(name, ()), *inherited)
+        members = imports.static_members.get(name, ())
+        if members:
+            return members
+        return imports.static_wildcards
+
+    def _receiver_candidates(self, receiver: Node, call: Node) -> tuple[str, ...]:
+        if receiver.type == "identifier":
+            imported = self.resolution.imports.type_imports.get(node_text(receiver))
+            return () if imported is None else (imported,)
+        if receiver.type == "field_access":
+            return (node_text(receiver),)
+        if receiver.type == "this":
+            frame = next(iter(_class_chain(call)), None)
+            if frame is None:
+                return ()
+            superclass = _superclass_fqn(frame, self.resolution.imports)
+            return () if superclass is None else (superclass,)
+        return ()
+
+    def _inherited_superclasses(self, call: Node) -> tuple[str, ...]:
+        superclasses: list[str] = []
+        for frame in _class_chain(call):
+            if frame is None:
+                superclasses.append(_ANONYMOUS_SUPERCLASS)
+                continue
+            superclass = _superclass_fqn(frame, self.resolution.imports)
+            if superclass is not None:
+                superclasses.append(superclass)
+        return tuple(superclasses)
+
+
+def _is_declared_assertion(node: Node) -> bool:
+    if node.type != "method_invocation":
+        return False
+    name = _call_name(node)
+    return (
+        name.startswith(_ASSERTION_PREFIX)
+        and name in _EQUALITY_ASSERTIONS
+        and len(_arguments(node)) == 3
+    )
+
+
+class JavaExternalTestSyntax:
+    """Apply declared JUnit annotations and assertion APIs to Java test syntax."""
+
+    def declarations(
+        self, context: TreeContext, core: tuple[TestDeclaration, ...]
+    ) -> tuple[TestDeclaration, ...]:
+        view = context.require_external_semantics().for_language(Language.JAVA)
+        resolution = JavaAnnotationResolution.for_context(context)
+        declarations = list(core)
+        seen = {declaration.node.id for declaration in core}
+        for node in walk(context.root):
+            if node.type == "method_declaration":
+                declaration = self._declaration(context, view, resolution, node)
+                if declaration is not None and node.id not in seen:
+                    seen.add(node.id)
+                    declarations.append(declaration)
+        return tuple(declarations)
+
+    def assertions(
+        self, context: TreeContext, declaration: TestDeclaration
+    ) -> tuple[TestAssertion, ...]:
+        body = field(declaration.node, "body")
+        if body is None:
+            return ()
+        resolution = _AssertionResolution.for_context(context)
+        assertions: list[TestAssertion] = []
+        for node in walk(body):
+            assertion = self._assertion(context, resolution, node)
+            if assertion is not None:
+                assertions.append(assertion)
+        return tuple(assertions)
+
+    def _declaration(
+        self,
+        context: TreeContext,
+        view: LanguageExternalSemantics,
+        resolution: JavaAnnotationResolution,
+        method: Node,
+    ) -> TestDeclaration | None:
+        matches = tuple(
+            indexed
+            for annotation in resolution.annotations(method)
+            for indexed in self._annotation_matches(view, resolution, annotation)
+        )
+        if not matches:
+            return None
+        for indexed in matches:
+            key = indexed.key
+            if key is not None:
+                context.record_external_semantic_match(key)
+        name = field(method, "name")
+        return TestDeclaration(method, node_text(name)) if name is not None else None
+
+    def _assertion(
+        self,
+        context: TreeContext,
+        resolution: _AssertionResolution,
+        node: Node,
+    ) -> TestAssertion | None:
+        if not _is_declared_assertion(node):
+            return None
+        matches = resolution.matches(node)
+        if not matches:
+            return None
+        for indexed in matches:
+            key = indexed.key
+            if key is not None:
+                context.record_external_semantic_match(key)
+        positions = {indexed.declaration.message_position for indexed in matches}
+        if len(positions) != 1:
+            return None
+        position = next(iter(positions))
+        return TestAssertion(node, "assertion", mirrored=_mirrored_call(node, position))
+
+    def _annotation_matches(
+        self,
+        view: LanguageExternalSemantics,
+        resolution: JavaAnnotationResolution,
+        annotation: Node,
+    ) -> tuple[IndexedTestAnnotation, ...]:
+        simple = resolution.simple(annotation)
+        matches: list[IndexedTestAnnotation] = []
+        named = view.test_annotation_names.get(simple)
+        if named is not None:
+            matches.append(named)
+        matches.extend(
+            indexed
+            for qualified, indexed in view.test_annotations.items()
+            if resolution.proves(annotation, qualified)
+        )
+        return tuple(matches)

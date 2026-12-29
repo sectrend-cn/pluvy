@@ -14,13 +14,13 @@ compatibility behavior.
 | Grammar interpretation | Language adapters implement the consuming domain's narrow syntax protocols |
 | Rule behavior | `RuleBundle` consumes `TreeContext` and declares identity, API version, diagnostic IDs and `RuleRequirements` |
 | Checker configuration | Owner-local typed fragments declare schemas and identities; `policy.models.Checkers` explicitly composes them; `PolicyDocument` and `Policy` share `_PolicySettings` to separate disk policy schema from runtime profiles |
-| External semantics | `external_semantics/` (`declarations.py`, `catalog.py`, `selection.py`, `profiles/*.json`) defines the 8 typed declaration primitives discriminated by `kind`, loads packaged JSON profiles via `importlib.resources` and compiles immutable `ExternalSemantics` views (`IndexedDeclaration` + `MappingProxyType` O(1) lookup maps) indexed by open `Language` identity alongside mutable `ExternalSemanticUsage` |
+| External semantics | `external_semantics/` (`declarations.py`, `views.py`, `catalog.py`, `selection.py`, `profiles/*.json`) defines the 17 typed declaration primitives discriminated by `kind`, loads 14 packaged JSON profiles via `importlib.resources` and compiles immutable `ExternalSemantics` views (`IndexedDeclaration` + `MappingProxyType` O(1) lookup maps in `views.py`, re-exported by `selection.py`) indexed by open `Language` identity alongside mutable `ExternalSemanticUsage` |
 | Project policy loading | `ProjectPolicy` (`project_policy.py`) validates disk or index `PolicyDocument` settings with sibling `external_semantics/*.json` profiles, enforces `--staged` freeze protection and assembles `Policy` via `PolicyDocument.with_profiles()` |
 | Application policy | `AnalysisProfile` specifies required diagnostic coverage and explicitly unavailable optional analysis |
-| Composition | `plugins/builtins.py` connects language adapters, shared rules and language-specific checks |
+| Composition | `plugins/builtins.py` and `plugins/test_bindings.py` connect language adapters, shared rules, test syntax bindings and language-specific checks |
 | Execution | `TypedAnalyzer` validates its composition, uses the session's parse, prepares `SuppressionEvidence` for its `DirectiveSyntax` instance and runs enabled bundles |
 | Session lifetime | `AnalysisSession` compiles `ExternalSemantics` once from `policy`, owns `ExternalSemanticUsage` (attaching both to each `TreeContext`), owns exact snapshot parsing (including cached `SyntaxFailure` outcomes), reusable semantic evidence and session-scoped adapter instances created by `for_session()` within one execution, shared by the CLI across `AnalyzerRegistry.analyze_sources()` and `TestDeletionGate` |
-| Registration | Language discovery and rule ownership are registered separately; `AnalyzerRegistry` validates composed analyzers |
+| Registration | Language discovery and rule ownership are registered separately; `AnalyzerRegistry` validates composed analyzers and checks `test_binding.parser is analyzer.parser` before publishing state |
 
 Checker configuration and its compatibility contract are described in
 [Checker-owned registration](#checker-owned-registration).
@@ -68,22 +68,33 @@ construction and dispatches on no language identity; the CLI, snapshot,
 project-policy loading and Git-blob infrastructure (`cli.py`, `snapshots.py`,
 `project_policy.py`, `git_blobs.py`) stay outside domain analysis.
 Declarative external semantics live in their dedicated `external_semantics/`
-domain: `declarations.py` defines eight strict `Contract` primitives
+domain: `declarations.py` defines seventeen strict `Contract` primitives
 (`SiblingMethodReference`, `FieldConsumer`, `EncoderApi`, `MemberEncoder`,
-`DecoderApi`, `ErasedType`, `TypeParameterFactory` and `TypeAssertionApi`)
+`DecoderApi`, `ErasedType`, `TypeParameterFactory`, `TypeAssertionApi`,
+`TestAnnotation`, `TestDecoratorExclusion`, `TestCallDeclaration`,
+`TestAttribute`, `AssertionApi`, `RaisesApi`, `ExpectationApi`,
+`CommentSuppression` and `AnnotationSuppression`)
 united under `ExternalDeclaration` (discriminated by `kind`) while staying
 independent of tree-sitter, language plugins, parsing, analysis and semantics;
-`catalog.py` loads packaged `profiles/*.json` through `importlib.resources`
-without hardcoding profile names; `selection.py` wraps each compiled declaration
-in a single generic `IndexedDeclaration[DeclarationT: ExternalDeclaration]`
-(preserving `type IndexedSiblingMethodReference = IndexedDeclaration[SiblingMethodReference]`),
-compiles immutable `ExternalSemantics` views keyed by open `Language` identity
-with `MappingProxyType`-backed O(1) per-kind lookup maps on
-`LanguageExternalSemantics` (`field_consumers`, `encoder_apis`,
-`member_encoders`, `decoder_apis`, `erased_types`, `erased_type_names`,
-`type_parameter_factories`, `type_assertion_apis`, plus
-`sibling_method_references`) so hot paths avoid branching on `kind`, and tracks
-project-owned declaration matches in `ExternalSemanticUsage`. Neither
+`catalog.py` loads the 14 packaged `profiles/*.json` through `importlib.resources`
+without hardcoding profile names; `views.py` defines `DeclarationKey`,
+`IndexedDeclaration[DeclarationT: ExternalDeclaration]`
+(preserving `type IndexedSiblingMethodReference = IndexedDeclaration[SiblingMethodReference]`)
+and the immutable `LanguageExternalSemantics` read-only view with
+`MappingProxyType`-backed O(1) per-kind lookup maps (`field_consumers`,
+`encoder_apis`, `member_encoders`, `decoder_apis`, `erased_types`,
+`erased_type_names`, `type_parameter_factories`, `type_assertion_apis`,
+`test_annotations`, `test_annotation_names`, `test_decorator_exclusions`,
+`test_call_declarations`, `test_attributes`, `test_attribute_suffixes`,
+`assertion_apis`, `raises_apis`, `expectation_apis`,
+`annotation_suppressions`, `annotation_suppression_names`) and immutable tuples
+(`sibling_method_references`, `comment_suppressions`,
+`disabled_type_comment_suppressions`) so hot paths avoid branching on `kind`;
+and `selection.py` (which re-exports `DeclarationKey`, `IndexedDeclaration`,
+`IndexedSiblingMethodReference` and `LanguageExternalSemantics` for
+compatibility) owns compilation, conflict validation, activation into
+`ExternalSemantics` keyed by open `Language` identity, and project-owned
+declaration match tracking in `ExternalSemanticUsage`. Neither
 `policy/*` nor `languages/*` imports `external_semantics.catalog`, and
 `policy/*` does not import `importlib.resources`. In `policy/models.py`,
 `PolicyDocument` and `Policy` share `_PolicySettings`: disk `PolicyDocument`
@@ -133,15 +144,19 @@ checks without changing `EncodingSyntax` signatures.
 
 Java is registered through the same composition. Its grammar interpretation
 and type policy live in `languages/java/`; shared engines never import that
-package. `JavaSemanticSyntax.for_session()` shallow-copies (`copy.copy`) the
-composed adapter—preserving subclasses and instance configuration—and resets
-both an independent session-scoped `_overload_tables` cache (grouped by
-snapshot root `context.root.id` and enclosing class-body `parent.id`) and an
-independent `JavaAnnotationReferences` instance (`languages/java/annotation_references.py`,
-via `for_session()`), keeping overload counting and sibling annotation reference
-tables isolated to the active `AnalysisSession`. `JavaAnnotationReferences`
-contains no hardcoded JUnit package names: it reads active
-`sibling_method_references` from
+package. `JavaAnnotationResolution` (`languages/java/annotation_resolution.py`,
+backed by `JavaImports`) is the single canonical resolver for Java annotation
+names against compilation-unit imports and enclosing member-type shadowing,
+shared by `languages/java/annotation_references.py`, `languages/java/rules.py`
+and `languages/java/external_test_syntax.py`. `JavaSemanticSyntax.for_session()`
+shallow-copies (`copy.copy`) the composed adapter—preserving subclasses and
+instance configuration—and resets both an independent session-scoped
+`_overload_tables` cache (grouped by snapshot root `context.root.id` and
+enclosing class-body `parent.id`) and an independent `JavaAnnotationReferences`
+instance (`languages/java/annotation_references.py`, via `for_session()`),
+keeping overload counting and sibling annotation reference tables isolated to
+the active `AnalysisSession`. `JavaAnnotationReferences` contains no hardcoded
+JUnit package names: it reads active `sibling_method_references` from
 `context.require_external_semantics().for_language(Language.JAVA)`, caches
 resolved container reference tables by `(context.root.id, parent.id)`, records
 matched project-owned declaration keys through
@@ -415,7 +430,24 @@ the appropriate typed syntax capability instead of assuming identical node shape
 
 `builtin_analyzers()` returns concrete `TypedAnalyzer` objects. Extend their
 `bundles` before registering them in an `AnalyzerRegistry` via
-`AnalyzerRegistry.register(analyzer, test_binding=None)`. `AnalyzerRegistry`
+`AnalyzerRegistry.register(analyzer, test_binding=None)`. When `test_binding` is
+supplied, `AnalyzerRegistry.register()` verifies that `analyzer` exposes a
+`parser` and that `test_binding.parser is analyzer.parser` before publishing any
+registration state, raising `AnalysisError` on mismatch. `TestSyntax` keeps its
+four-method core contract unchanged while `semantics/testing/contracts.py` adds
+`ExternalTestSyntax` (`declarations(context, core)` and
+`assertions(context, declaration)`); `TestBinding(parser, syntax, external=None)`
+pairs core and optional external test syntax and exposes `evidence() -> TestEvidence`.
+`TestEvidence` (`semantics/testing/evidence.py`) merges core and external
+declarations (deduplicated by `Node.id` and ordered by `start_byte`) and
+assertions (with external results overriding matching core `Node.id` sites) and
+is shared by `TestIntegrityRule` and `TestDeletionGate` (which delegates
+snapshot parsing with session-owned external semantics to
+`TestSnapshotContexts` in `semantics/testing/contexts.py` and erosion accounting
+to `semantics/testing/erosion.py`). `plugins/test_bindings.py`
+(`builtin_test_bindings()`) composes the seven built-in `TestBinding` instances
+(sharing `JavaScriptTestSyntax` and `JavaScriptExternalTestSyntax` across
+JavaScript, TypeScript and TSX; keeping Go core-only). `AnalyzerRegistry`
 structurally implements `BaselineParsing` through `binding_for(language)`, so a
 custom language obtains baseline test parsing only when registered with a
 `TestBinding`. Use `builtin_registry()` for the standard application

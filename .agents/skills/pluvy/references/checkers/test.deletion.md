@@ -64,7 +64,22 @@ as source text (non-UTF-8 content, except a Python source with a PEP 263 `coding
 declaration) both fail closed with exit code 2.
 
 Declaration and assertion recognition belongs to
-[`test.integrity`](test.integrity.md); this page does not duplicate it. The known
+[`test.integrity`](test.integrity.md); this page does not duplicate it. Both
+shared-session CLI runs and standalone `TestDeletionGate` constructions route
+snapshot parsing through `TestSnapshotContexts`, attaching
+`session.external_semantics` and `session.external_semantic_usage` to every
+parsed baseline and current `TreeContext` so built-in and custom external test
+profiles (`junit`, `junit4`, `junit5`, `pytest`, `jest`, `rust-test-attributes`)
+apply identically on both sides. Baseline, deleted and standalone-current
+snapshots parse directly through `parser.parse(source, policy)` without emitting
+`AnalysisSession` baseline stderr warnings, while an injected session verifies
+`session.policy == policy` (raising `AnalysisError` on mismatch) and reuses its
+cached current snapshots. Because `--all` never runs `test.deletion`,
+deletion-gate-only matches do not contribute to `--all`
+`policy.external_semantics` liveness warnings. When registering a custom
+language with `AnalyzerRegistry.register(analyzer, test_binding)`, registration
+verifies `test_binding.parser is analyzer.parser` before publishing state and
+raises `AnalysisError` on mismatch. The known
 false-positive surface follows from that comparison: legitimately deleting an
 obsolete test, or renaming a test declaration, is reported because no similarity
 or intent analysis exists. A deleted helper file that matches the test globs, such

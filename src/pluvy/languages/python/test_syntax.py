@@ -11,9 +11,8 @@ _EQUALITY_OPERATORS = frozenset({"==", "is"})
 _EQUALITY_CALLS = frozenset({"assertEqual", "assertEquals", "assertIs"})
 _NON_OPERANDS = frozenset({"comment", "line_continuation"})
 _ASSERTION_PREFIXES = ("assert", "_assert")
-_RAISES_NAMES = frozenset({"assertRaises", "raises"})
+_RAISES_NAMES = frozenset({"assertRaises"})
 _PRINT_NAME = "print"
-_FIXTURE_NAME = "fixture"
 _FAILABLE_STATEMENTS = frozenset(
     {
         "with_statement",
@@ -135,34 +134,8 @@ def _declared_at_module_or_class(node: Node) -> bool:
     )
 
 
-def _decorator_name(decorator: Node) -> str:
-    expression = decorator.named_children[0] if decorator.named_children else None
-    if expression is None:
-        return ""
-    while expression.type == "call":
-        function = field(expression, "function")
-        if function is None:
-            return ""
-        expression = function
-    if expression.type == "attribute":
-        attribute = field(expression, "attribute")
-        return node_text(attribute) if attribute is not None else ""
-    return node_text(expression) if expression.type == "identifier" else ""
-
-
-def _fixture_decorated(node: Node) -> bool:
-    parent = node.parent
-    if parent is None or parent.type != "decorated_definition":
-        return False
-    return any(
-        _decorator_name(child) == _FIXTURE_NAME
-        for child in parent.named_children
-        if child.type == "decorator"
-    )
-
-
 class PythonTestSyntax:
-    """Interpret Python test functions, unittest methods and pytest forms."""
+    """Interpret Python test functions, unittest methods and core assertions."""
 
     def declarations(self, root: Node) -> tuple[TestDeclaration, ...]:
         declarations: list[TestDeclaration] = []
@@ -173,7 +146,6 @@ class PythonTestSyntax:
                 and name is not None
                 and node_text(name).startswith("test_")
                 and _declared_at_module_or_class(node)
-                and not _fixture_decorated(node)
             ):
                 declarations.append(TestDeclaration(node, node_text(name)))
         return tuple(declarations)

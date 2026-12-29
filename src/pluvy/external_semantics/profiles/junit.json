@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "id": "junit",
+  "languages": ["java"],
+  "declarations": [
+    {
+      "kind": "test_annotation",
+      "annotation": "Test",
+      "evidence": "simple_name"
+    }
+  ]
+}

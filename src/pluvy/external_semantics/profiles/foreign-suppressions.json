@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "id": "foreign-suppressions",
+  "languages": ["python", "go", "java", "javascript", "typescript", "tsx", "rust"],
+  "declarations": [
+    {
+      "kind": "comment_suppression",
+      "marker": "noqa",
+      "channel": "comments"
+    },
+    {
+      "kind": "comment_suppression",
+      "marker": "pyright: ignore",
+      "whitespace": "around_colon",
+      "channel": "comments"
+    },
+    {
+      "kind": "comment_suppression",
+      "marker": "mypy: ignore",
+      "whitespace": "around_colon",
+      "channel": "comments"
+    },
+    {
+      "kind": "comment_suppression",
+      "marker": "eslint-disable",
+      "suffixes": ["-line", "-next-line"],
+      "channel": "comments"
+    },
+    {
+      "kind": "comment_suppression",
+      "marker": "nolint",
+      "channel": "comments"
+    },
+    {
+      "kind": "comment_suppression",
+      "marker": "lint:ignore",
+      "channel": "comments"
+    }
+  ]
+}

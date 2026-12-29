@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "id": "pytest",
+  "languages": ["python"],
+  "declarations": [
+    {
+      "kind": "test_decorator_exclusion",
+      "decorator": "pytest.fixture",
+      "evidence": "simple_name"
+    },
+    {
+      "kind": "raises_api",
+      "call": "pytest.raises",
+      "evidence": "member_name"
+    }
+  ]
+}

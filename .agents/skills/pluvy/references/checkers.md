@@ -41,12 +41,16 @@ snapshot-only case of `test.vacuous`; changed snapshot paths reported by
 at line 1 of the specific custom profile file
 (`<policy_dir>/external_semantics/<profile-id>.json`, default
 `.pluvy/external_semantics/<profile-id>.json`) when a project-custom external
-semantic declaration—across any of the eight declaration kinds
+semantic declaration—across any of the seventeen declaration kinds
 (`sibling_method_reference`, `field_consumer`, `encoder_api`, `member_encoder`,
-`decoder_api`, `erased_type`, `type_parameter_factory`, `type_assertion_api`)—matches
-no selected source syntax (the seven built-in profiles—`junit5`,
-`k8s-apimachinery`, `gson`, `jackson`, `serde-json`, `pydantic` and
-`typing-extensions`—and `--base`/`--staged` runs never emit it). Architecture violations remain
+`decoder_api`, `erased_type`, `type_parameter_factory`, `type_assertion_api`,
+`test_annotation`, `test_decorator_exclusion`, `test_call_declaration`,
+`test_attribute`, `assertion_api`, `raises_api`, `expectation_api`,
+`comment_suppression`, `annotation_suppression`)—matches
+no selected source syntax (the fourteen built-in profiles—`foreign-suppressions`,
+`gson`, `jackson`, `java-static-analysis`, `jest`, `junit`, `junit4`, `junit5`,
+`k8s-apimachinery`, `pydantic`, `pytest`, `rust-test-attributes`, `serde-json`
+and `typing-extensions`—and `--base`/`--staged` runs never emit it). Architecture violations remain
 errors, and only dead path patterns or declarations that match nothing warn.
 
 Disabling a checker removes its diagnostics from every selected file. Text
