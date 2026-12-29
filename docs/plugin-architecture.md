@@ -170,7 +170,13 @@ must return an empty tuple when there are no bases. Java's checked scope and
 resolution limits follow the shared per-checker coverage in
 [checker configuration](checker-configuration.md).
 
-Rust follows the same composition under `languages/rust/`. Its semantic adapter
+Rust follows the same composition under `languages/rust/`. Its composed semantic
+adapter `RustSemanticSyntax` (`languages/rust/semantic_syntax.py`) uses
+cooperative multiple inheritance to combine six capability modules:
+`binding_syntax.py` (`RustBindingSyntax`), `reference_syntax.py`
+(`RustReferenceSyntax`), `type_evidence.py` (`RustTypeEvidence`),
+`flow_syntax.py` (`RustFlowSyntax`), `project_evidence.py`
+(`RustProjectEvidence`) and `session_evidence.py` (`RustSessionEvidence`). It
 analyzes each `.rs` file independently (`package()` returns the file path,
 `module_names` uses the extension-stripped file path, `import_target()` links
 only keyword-rooted imports to file-level declarations in the same file rather
@@ -223,15 +229,18 @@ Session-scoped adapter instances are created through `for_session()`.
 `AnalysisSession` caches one session-scoped instance per composed adapter
 instance by object identity (holding the composed instance so dataclass-derived
 adapters work without custom equality handling), calling `for_session()` once
-per composed adapter per session. `RustSemanticSyntax.for_session()`
-shallow-copies (`copy.copy`) the composed adapter per `AnalysisSession` and
-resets six independent plain-dictionary caches keyed by snapshot root
-(`context.root.id` / `root.id`) and released with the session:
+per composed adapter per session. `RustSessionEvidence`
+(`languages/rust/session_evidence.py`) owns `for_session()` (returning `Self`)
+and the lifecycle of six independent plain-dictionary caches keyed by snapshot
+root (`context.root.id` / `root.id`) and released with the session—shallow-copying
+(`copy.copy`) the composed adapter per `AnalysisSession` and resetting
 `_module_evidence` (`ModuleUses`, carrying `RustModuleItems`), `_imports`
 (`ImportEvidence`), `_renamed` (renamed/aliased type names), `_expanded`
 (expanded `use` and `extern crate` declarations), `_captures`
 (`RustCaptureEvidence`) and `_names` (`RustScopeNames`), while the
-composition-time instance holds no per-snapshot evidence.
+composition-time instance holds no per-snapshot evidence; the composed
+`RustSemanticSyntax.for_session()` remains the public session-isolation entry
+point.
 `RustCaptureEvidence` (`languages/rust/captures.py`) indexes macro invocations
 per enclosing function/root scope and caches internal non-print capture targets;
 `RustModuleItems` (`languages/rust/modules.py`) lazily indexes each module
@@ -245,10 +254,11 @@ paths for foreign syntax adapters: `CaptureEvidenceOwner` (`capture_evidence` in
 to a fresh `RustModuleItems`) and `ImportedEntryOwner` (`imported_entry` in
 `languages/rust/paths.py`, falling back to scanning
 `SemanticIndex.import_entries()`). `ImportEvidence` and `ImportNamespaces` live
-canonically in `languages/rust/imports.py`: `RustSemanticSyntax` retains session
-caching and computes each declaration's value/type namespaces using
-`RustModuleItems`, passing that `ImportNamespaces` map into
-`imports._import_evidence()` to assemble `ImportEvidence`; `ImportEvidence.primary`
+canonically in `languages/rust/imports.py`: `RustProjectEvidence`
+(`languages/rust/project_evidence.py`) computes each declaration's value/type
+namespaces using `RustModuleItems` and passes that `ImportNamespaces` map into
+`imports._import_evidence()` to assemble `ImportEvidence` (stored in the session
+caches owned by `RustSessionEvidence`); `ImportEvidence.primary`
 retains the first `ImportedName` declared for each binding `node.id` so path
 resolution selects the same primary binding as linear lookup.
 `GoSemanticSyntax.for_session()` likewise returns an independent session-scoped
@@ -268,7 +278,7 @@ items, attributed items, trait and trait-impl methods, root `fn main` outside
 `lib.rs`, and `ModuleUses` reachability, while `implicit_use()` exempts
 `_`-prefixed names, matching rustc's dead-code conventions. Both
 `languages/rust/type_syntax.py` (`RustTypeChecks` and `_erased_type()`) and
-`languages/rust/semantic_syntax.py` (`RustSemanticSyntax.dictionary()`) share
+`languages/rust/type_evidence.py` (`RustTypeEvidence.dictionary()`) share
 the compiled `erased_types` lookup from `LanguageExternalSemantics`, where a
 declaration's canonical `name` and each of its `aliases` (such as
 `serde_json::Value` and `serde_json::value::Value`) resolve to the same
@@ -523,11 +533,15 @@ language-specific one:
 - Language plugins do not assemble analyzers; built-in assembly is
   application-owned.
 - `AnalysisProfile.required_rules` declares required diagnostic coverage.
-- Custom analyzers provide `validate()`, `requirements(policy)`,
-  `needs_semantics(policy)` and accept an optional execution session; they
-  expose a typed optional `semantic_binding` whose `syntax` must provide
-  `semantic_peers()`, which registration attaches automatically, and remain
-  responsible for their declared contract and failures.
+- Custom analyzers provide `validate()`, `requirements(policy)` and accept an
+  optional execution session; `requirements(policy)` is the sole protocol source
+  of truth for semantic needs (`TypedAnalyzer.needs_semantics(policy)` and
+  `BundleRegistry.needs_semantics(disabled)` remain concrete derived convenience
+  methods, while `AnalyzerRegistry` and the CLI consume only
+  `requirements(policy)`). Analyzers expose a typed optional `semantic_binding`
+  whose `syntax` must provide `semantic_peers()`, which registration attaches
+  automatically, and remain responsible for their declared contract and
+  failures.
 - `ProjectionSyntax` (`semantics/projection/contracts.py`) requires
   `for_file(index: SemanticIndex) -> ProjectionSyntax`. Adapters inheriting
   `GrammarProjection` (`languages/projection_syntax.py`) automatically inherit
@@ -551,9 +565,16 @@ capabilities, and declaring `api_version = 2` does not substitute for capability
 validation: legacy-shaped extension objects that omit required capabilities are
 still rejected alongside ambiguous suffixes, invalid identities, missing
 required coverage and conflicting rule ownership.
-Undeclared findings and executing plugin failures still fail closed. Disabled
-bundles do not execute; disabling all rules avoids parsing after composition
-validation. Required coverage remains independent of checker enable flags.
+Undeclared findings and executing plugin failures still fail closed. Across all
+three host boundaries—`AnalyzerRegistry.register()`, `analyze()` and
+`analyze_sources()`—any non-`AnalysisError` exception raised by
+`analyzer.validate()` is normalized into an `AnalysisError` carrying the
+analyzer identity and original exception chain (`__cause__`), while an
+`AnalysisError` raised directly propagates unchanged; validation failure during
+`register()` publishes no partial registration state, and the CLI exits with
+code 2. Disabled bundles do not execute; disabling all rules avoids parsing
+after composition validation. Required coverage remains independent of checker
+enable flags.
 
 Analysis runs on tree-sitter recovery and checks over the available syntax. A
 custom parser that raises `SyntaxFailure` supplies `tuple[ParseWarning, ...]` and

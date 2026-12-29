@@ -5,6 +5,8 @@ import stat
 from dataclasses import dataclass
 from pathlib import Path
 
+from pydantic import ValidationError
+
 from pluvy.diagnostics import GateError
 from pluvy.external_semantics.declarations import (
     ConfiguredExternalProfile,
@@ -56,7 +58,7 @@ class ProjectPolicy:
         profiles: list[ConfiguredExternalProfile] = []
         for name in _directory_names(external_dir, directory):
             origin = (Path(external_dir) / name).as_posix()
-            profile = ExternalProfile.model_validate_json(read_disk(root, origin))
+            profile = _parse_profile(read_disk(root, origin), origin)
             if name != f"{profile.id}{_PROFILE_SUFFIX}":
                 raise GateError(
                     f"External semantic profile filename does not match its id: {origin}"
@@ -76,11 +78,18 @@ class ProjectPolicy:
         )
         profiles: list[ConfiguredExternalProfile] = []
         for path in paths:
-            profile = ExternalProfile.model_validate_json(read_index(root, path))
+            profile = _parse_profile(read_index(root, path), path)
             if Path(path).name != f"{profile.id}{_PROFILE_SUFFIX}":
                 raise GateError(f"External semantic profile filename does not match its id: {path}")
             profiles.append(ConfiguredExternalProfile(profile=profile, origin=path))
         return tuple(profiles)
+
+
+def _parse_profile(raw: bytes, origin: str) -> ExternalProfile:
+    try:
+        return ExternalProfile.model_validate_json(raw)
+    except ValidationError as error:
+        raise GateError(f"Invalid external semantic profile {origin}: {error}") from error
 
 
 def _lstat(path: Path, display: str) -> os.stat_result | None:
