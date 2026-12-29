@@ -5,9 +5,12 @@ import posixpath
 from tree_sitter import Node
 
 from pluvy.analysis.context import TreeContext
+from pluvy.languages.python.annotation_syntax import _erased_annotation
+from pluvy.languages.python.import_aliases import ImportAliases
 from pluvy.languages.python.result_syntax import PythonResultSyntax
+from pluvy.languages.python.type_syntax import PythonExternalTypes
 from pluvy.parsing.treesitter import field, node_text, spelling
-from pluvy.semantics.model import ImportedName
+from pluvy.semantics.model import ImportedName, Symbol
 
 
 def _names(node: Node) -> tuple[Node, ...]:
@@ -139,6 +142,15 @@ class PythonSemanticSyntax(PythonResultSyntax):
         if node.parent is not None and node.parent.type == "decorator":
             return False
         return super().result_consumed(node)
+
+    def concrete_result(self, symbol: Symbol, context: TreeContext) -> bool:
+        """Also reject declared results that name an enabled erased external type."""
+        annotation = symbol.annotation
+        if annotation is None or not super().concrete_result(symbol, context):
+            return False
+        aliases = ImportAliases(context.nodes)
+        external = PythonExternalTypes.for_context(context)
+        return not _erased_annotation(annotation, aliases.visible(annotation), external)
 
     def package(self, context: TreeContext) -> str:
         return context.source.path

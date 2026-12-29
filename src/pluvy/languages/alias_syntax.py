@@ -14,9 +14,14 @@ class GrammarNames:
     builtins: frozenset[str] = frozenset()
 
     def transparent(self, node: Node) -> Node | None:
-        if node.type == "parenthesized_expression" and node.named_child_count == 1:
-            return node.named_children[0]
-        return None
+        if node.type != "parenthesized_expression":
+            return None
+        children = tuple(
+            child
+            for child in node.named_children
+            if child.type not in {"comment", "line_comment", "block_comment"}
+        )
+        return children[0] if len(children) == 1 else None
 
     def imported(self, entry: ImportedName) -> str:
         if not entry.original or entry.original == entry.module:

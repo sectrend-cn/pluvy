@@ -11,6 +11,7 @@ from pluvy.external_semantics.selection import IndexedDeclaration, LanguageExter
 from pluvy.parsing.treesitter import field
 
 _LOCAL = "<local>"
+_NON_EXPRESSION = frozenset({"comment", "line_continuation"})
 
 
 def _text(node: Node) -> str:
@@ -20,9 +21,16 @@ def _text(node: Node) -> str:
     return content.decode("utf-8")
 
 
+def _expression_children(node: Node) -> tuple[Node, ...]:
+    return tuple(child for child in node.named_children if child.type not in _NON_EXPRESSION)
+
+
 def _expression(node: Node) -> Node:
-    while node.type in {"type", "parenthesized_expression"} and node.named_child_count == 1:
-        node = node.named_children[0]
+    while node.type in {"type", "parenthesized_expression"}:
+        children = _expression_children(node)
+        if len(children) != 1:
+            break
+        node = children[0]
     return node
 
 
@@ -84,12 +92,12 @@ class PythonExternalTypes:
             context.require_external_semantics().for_language(context.source.language), context
         )
 
-    def annotation(self, qualified: str, terminal: str) -> bool:
+    def annotation(self, qualified: str, terminal: str | None) -> bool:
         """Report an erased type named by an annotation expression."""
         matched = False
         entries = (
             self.semantics.erased_types.get(qualified),
-            self.semantics.erased_type_names.get(terminal),
+            self.semantics.erased_type_names.get(terminal) if terminal is not None else None,
         )
         for entry in entries:
             if entry is not None:
