@@ -1,6 +1,9 @@
 """External semantic encoder, member encoder and decoder declarations through shared flow."""
 
+from dataclasses import dataclass
+
 import pytest
+from tree_sitter import Node
 
 from pluvy.analysis.session import AnalysisSession
 from pluvy.diagnostics import Finding
@@ -15,6 +18,8 @@ from pluvy.external_semantics.declarations import (
     MemberEncoder,
 )
 from pluvy.external_semantics.selection import DeclarationKey
+from pluvy.languages.python.semantic_syntax import PythonSemanticSyntax
+from pluvy.plugins.builtins import tree_parser
 from pluvy.policy.models import (
     BroadTypeOptions,
     Checkers,
@@ -23,6 +28,8 @@ from pluvy.policy.models import (
     Policy,
 )
 from pluvy.policy.validation import external_semantics_warnings
+from pluvy.semantics.flow import Destination, ValueFlow
+from pluvy.semantics.index import SemanticIndex
 from pluvy.source import Language, Source
 
 _CUSTOM_ORIGIN = "external_semantics/custom.json"
@@ -332,3 +339,217 @@ def test_profiles_do_not_expand_third_party_modules_or_boundary_findings() -> No
     )
     custom_findings, _ = _analyze(custom_code, _policy(_custom_profile()))
     assert not any(finding.rule == "type.boundary" for finding in custom_findings)
+
+
+@dataclass(frozen=True)
+class _AllowedDestinations:
+    allowed: frozenset[int]
+
+    def classify(self, node: Node) -> Destination:
+        return "permit" if node.id in self.allowed else "follow"
+
+
+def _count_permitted_calls(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    calls: list[int] = []
+    original = ValueFlow._permitted
+
+    def counted(self: ValueFlow, node: Node, active: frozenset[int], memo: dict[int, bool]) -> bool:
+        calls.append(node.id)
+        return original(self, node, active, memo)
+
+    monkeypatch.setattr(ValueFlow, "_permitted", counted)
+    return calls
+
+
+def _overlapping_container_dag(
+    *tail: str,
+    imports: tuple[str, ...] = ("import json",),
+) -> str:
+    lines = [*imports, "x0 = json.dumps(42)"]
+    lines.extend(f"x{level} = [x{level - 1}, x{level - 1}]" for level in range(1, 17))
+    lines.extend(tail)
+    return "\n".join(lines) + "\n"
+
+
+def _go_double_return_payload_reads() -> str:
+    lines = [
+        "package main",
+        'import "encoding/json"',
+        'import "example"',
+        'import "fmt"',
+        "func main() {",
+        "\tv := 1",
+        "\tpayload, err := json.Marshal(v)",
+        "\t_ = err",
+    ]
+    previous = "payload"
+    for level in range(1, 17):
+        lines.append(f"\tp{level} := []string{{{previous}, {previous}}}")
+        previous = f"p{level}"
+    lines.extend(
+        [
+            "\texample.Decode(payload)",
+            "\tfmt.Println(len(p16))",
+            "}",
+        ]
+    )
+    return "\n".join(lines) + "\n"
+
+
+def test_binding_permitted_shares_memo_across_payload_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = _count_permitted_calls(monkeypatch)
+    code = _overlapping_container_dag("len(x16)")
+    source = Source("Use.py", code.encode(), Language.PYTHON)
+    context = tree_parser(Language.PYTHON).parse(source, Policy())
+    index = SemanticIndex(context, PythonSemanticSyntax())
+    call = next(
+        node for node in context.nodes if node.type == "call" and node.text == b"json.dumps(42)"
+    )
+    target = index.syntax.forwarded_assignment(call)
+    assert target is not None
+    flow = ValueFlow(index, _AllowedDestinations(frozenset()))
+    assert flow.binding_permitted(target, call) is False
+    assert 0 < len(calls) < 100
+
+
+def test_overlapping_container_dag_visits_each_node_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = _count_permitted_calls(monkeypatch)
+    findings, _ = _analyze_source(
+        "Use.py",
+        Language.PYTHON,
+        _overlapping_container_dag("len(x16)"),
+        Policy(),
+    )
+    broad = _broad(findings)
+    assert len(broad) == 1
+    assert "json.dumps" in broad[0].message
+    assert 0 < len(calls) < 200
+
+
+def test_overlapping_container_dag_permits_terminal_output(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = _count_permitted_calls(monkeypatch)
+    findings, matched = _analyze_source(
+        "Use.py",
+        Language.PYTHON,
+        _overlapping_container_dag("print(x16)"),
+        Policy(),
+    )
+    assert findings == ()
+    assert matched == frozenset()
+    assert 0 < len(calls) < 200
+
+
+def test_overlapping_container_dag_records_all_decoder_liveness(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = _count_permitted_calls(monkeypatch)
+    profile = _profile(
+        "python-flow",
+        "python",
+        (
+            EncoderApi(call="json.dumps", argument_count=1),
+            DecoderApi(call="codec.decode"),
+            DecoderApi(call="codec.unpack"),
+        ),
+    )
+    findings, matched = _analyze_source(
+        "Use.py",
+        Language.PYTHON,
+        _overlapping_container_dag(
+            "codec.decode(x16)",
+            "codec.unpack(x0)",
+            imports=("import json", "import codec"),
+        ),
+        _policy(profile),
+    )
+    assert len(_broad(findings)) == 1
+    assert matched == frozenset(
+        {
+            (_CUSTOM_ORIGIN, "python-flow", 0),
+            (_CUSTOM_ORIGIN, "python-flow", 1),
+            (_CUSTOM_ORIGIN, "python-flow", 2),
+        }
+    )
+    assert 0 < len(calls) < 200
+
+
+def test_go_double_return_payload_binding_preserves_decoder_liveness(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = _count_permitted_calls(monkeypatch)
+    profile = _profile("go-flow", "go", (DecoderApi(call="example.Decode"),))
+    findings, matched = _analyze_source(
+        "Use.go",
+        Language.GO,
+        _go_double_return_payload_reads(),
+        _policy(profile),
+    )
+    broad = _broad(findings)
+    assert len(broad) == 1
+    assert "encoding/json.Marshal" in broad[0].message
+    assert matched == frozenset({(_CUSTOM_ORIGIN, "go-flow", 0)})
+    assert 0 < len(calls) < 200
+
+
+def test_cyclical_container_flow_preserves_sibling_decoder_liveness(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = _count_permitted_calls(monkeypatch)
+    profile = _profile(
+        "python-cycle",
+        "python",
+        (DecoderApi(call="codec.decode"), DecoderApi(call="codec.unpack")),
+    )
+    code = "import json\nimport codec\nx = [json.dumps(42), x]\ncodec.decode(x)\ncodec.unpack(x)\n"
+    findings, matched = _analyze_source("Use.py", Language.PYTHON, code, _policy(profile))
+    assert len(_broad(findings)) == 1
+    assert matched == frozenset(
+        {
+            (_CUSTOM_ORIGIN, "python-cycle", 0),
+            (_CUSTOM_ORIGIN, "python-cycle", 1),
+        }
+    )
+    assert 0 < len(calls) < 200
+
+
+def test_cyclical_container_flow_rejects_encoded_output(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = _count_permitted_calls(monkeypatch)
+    code = "import json\nx = [json.dumps(42), x]\nprint(x)\n"
+    findings, _ = _analyze_source("Use.py", Language.PYTHON, code, Policy())
+    assert len(_broad(findings)) == 1
+    assert 0 < len(calls) < 200
+
+
+def test_reused_value_flow_isolates_seen_between_top_level_calls() -> None:
+    source = Source(
+        "Use.py",
+        b"import json\nbody = json.dumps(42)\nprint(body)\n",
+        Language.PYTHON,
+    )
+    context = tree_parser(Language.PYTHON).parse(source, Policy())
+    index = SemanticIndex(context, PythonSemanticSyntax())
+    call = next(
+        node for node in context.nodes if node.type == "call" and node.text == b"json.dumps(42)"
+    )
+    read = next(
+        node
+        for node in context.nodes
+        if node.type == "identifier"
+        and node.text == b"body"
+        and node.parent is not None
+        and node.parent.type == "argument_list"
+    )
+    flow = ValueFlow(index, _AllowedDestinations(frozenset({read.id})))
+    assert flow.permitted(call)
+    assert not flow.permitted(call, frozenset({read.id}))
+    assert flow.permitted(call)
+    assert not flow.permitted(call, frozenset({call.id}))
+    assert flow.permitted(call)
