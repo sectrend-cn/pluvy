@@ -59,7 +59,15 @@ class AnalyzerRegistry:
         self._validate_capabilities(analyzer)
         self._languages.validate(analyzer.definition)
         self._validate_rules(analyzer)
-        analyzer.validate()
+        self._validate_analyzer(analyzer)
+
+    def _validate_analyzer(self, analyzer: Analyzer) -> None:
+        try:
+            analyzer.validate()
+        except AnalysisError:
+            raise
+        except Exception as error:
+            raise AnalysisError(f"Analyzer {analyzer.name} validation failed: {error}") from error
 
     def _validate_capabilities(self, analyzer: Analyzer) -> None:
         """Reject registered extension objects that lack required runtime capabilities."""
@@ -127,7 +135,7 @@ class AnalyzerRegistry:
         analyzer = self._analyzers.get(source.language)
         if analyzer is None:
             raise AnalysisError(f"No required analyzer registered for {source.language}")
-        analyzer.validate()
+        self._validate_analyzer(analyzer)
         disabled = policy.checkers.disabled_rules()
         if all(rule in disabled for rule in analyzer.rule_ids):
             return ()
@@ -150,7 +158,7 @@ class AnalyzerRegistry:
     ) -> tuple[Finding, ...]:
         """Prepare project evidence before local rules consume shared contexts."""
         for analyzer in self._analyzers.values():
-            analyzer.validate()
+            self._validate_analyzer(analyzer)
         session = session if session is not None else AnalysisSession(policy)
         requirements = self._requirements(sources, policy)
         prepare_usage = any(item.usage_evidence for item in requirements.values())

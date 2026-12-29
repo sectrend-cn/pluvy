@@ -6,6 +6,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
 from pluvy.cli import main
 from pluvy.diagnostics import GateError, Report
@@ -63,12 +64,56 @@ def _load_staged(root: Path, config: str = ".pluvy/pluvy.json") -> Policy:
     return ProjectPolicy(Selection(root, "staged"), config).load()
 
 
+def _load_disk_mode(root: Path, mode: str) -> Policy:
+    selection = Selection(root, "all") if mode == "all" else Selection(root, "base", "HEAD")
+    return ProjectPolicy(selection, ".pluvy/pluvy.json").load()
+
+
 def _failure_message(loader: Callable[[], Policy]) -> str:
     try:
         policy = loader()
     except (GateError, ValueError) as error:
         return str(error)
     raise AssertionError(f"expected project policy failure, loaded {policy!r}")
+
+
+def _write_profiles_with_invalid(root: Path, invalid_json: str) -> str:
+    _write_profile(root, ".pluvy/external_semantics/alpha.json", "alpha")
+    origin = ".pluvy/external_semantics/broken.json"
+    (root / origin).write_text(invalid_json)
+    return origin
+
+
+_VALID_DECLARATION = (
+    '{"kind":"sibling_method_reference","annotation":"example.Annotation","argument":"value"}'
+)
+
+_INVALID_PROFILE_CASES = [
+    pytest.param("{", "JSON", id="corrupt-json"),
+    pytest.param(
+        '{"schema_version":1,"id":"broken","languages":["java"]}',
+        "declarations",
+        id="missing-declarations",
+    ),
+    pytest.param(
+        '{"schema_version":1,"id":"broken","languages":["java"],'
+        '"declarations":[{"kind":"unknown"}]}',
+        "kind",
+        id="invalid-kind",
+    ),
+    pytest.param(
+        '{"schema_version":1,"id":"broken","languages":["java","java"],'
+        f'"declarations":[{_VALID_DECLARATION}]}}',
+        "languages",
+        id="duplicate-languages",
+    ),
+    pytest.param(
+        '{"schema_version":2,"id":"broken","languages":["java"],'
+        f'"declarations":[{_VALID_DECLARATION}]}}',
+        "schema_version",
+        id="schema-version",
+    ),
+]
 
 
 @pytest.mark.parametrize(
@@ -169,7 +214,71 @@ def test_disk_rejects_corrupt_profile_json(repository: Path) -> None:
     directory = repository / ".pluvy/external_semantics"
     directory.mkdir(parents=True)
     (directory / "custom.json").write_text("{")
-    assert "JSON" in _failure_message(lambda: _load_disk(repository))
+    message = _failure_message(lambda: _load_disk(repository))
+    assert ".pluvy/external_semantics/custom.json" in message
+    assert "JSON" in message
+
+
+@pytest.mark.parametrize("mode", ["all", "base"])
+@pytest.mark.parametrize(("invalid_json", "detail"), _INVALID_PROFILE_CASES)
+def test_disk_profile_errors_include_origin_and_detail(
+    repository: Path,
+    mode: str,
+    invalid_json: str,
+    detail: str,
+) -> None:
+    origin = _write_profiles_with_invalid(repository, invalid_json)
+    failure = pytest.raises(GateError, _load_disk_mode, repository, mode)
+    message = str(failure.value)
+    assert origin in message
+    assert detail in message
+    assert isinstance(failure.value.__cause__, ValidationError)
+
+
+@pytest.mark.parametrize(("invalid_json", "detail"), _INVALID_PROFILE_CASES)
+def test_staged_profile_errors_include_origin_and_detail(
+    repository: Path,
+    invalid_json: str,
+    detail: str,
+) -> None:
+    origin = _write_profiles_with_invalid(repository, invalid_json)
+    _commit(repository, ".pluvy/external_semantics/alpha.json")
+    _commit(repository, origin)
+    failure = pytest.raises(GateError, _load_staged, repository)
+    message = str(failure.value)
+    assert origin in message
+    assert detail in message
+    assert isinstance(failure.value.__cause__, ValidationError)
+
+
+@pytest.mark.parametrize("mode", ["all", "staged"])
+@pytest.mark.parametrize(
+    ("invalid_json", "detail"),
+    [
+        pytest.param("{", "JSON", id="corrupt-json"),
+        pytest.param(
+            '{"schema_version":1,"id":"broken","languages":["java"],'
+            '"declarations":[{"kind":"unknown"}]}',
+            "kind",
+            id="invalid-kind",
+        ),
+    ],
+)
+def test_cli_profile_errors_include_origin_and_detail(
+    repository: Path,
+    capsys: pytest.CaptureFixture[str],
+    mode: str,
+    invalid_json: str,
+    detail: str,
+) -> None:
+    origin = _write_profiles_with_invalid(repository, invalid_json)
+    _commit(repository, ".pluvy/external_semantics/alpha.json")
+    _commit(repository, origin)
+    flag = "--all" if mode == "all" else "--staged"
+    assert main(["--root", str(repository), flag]) == 2
+    stderr = capsys.readouterr().err
+    assert origin in stderr
+    assert detail in stderr
 
 
 def test_disk_rejects_non_utf8_profile_filename(repository: Path) -> None:

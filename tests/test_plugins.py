@@ -733,3 +733,56 @@ def test_non_stub_semantic_peers_forms_register(factory: Callable[[], SemanticSy
 
     assert registry.language_for("app.py") == Language.PYTHON
     assert syntax.semantic_peers() == frozenset()
+
+
+@dataclass(frozen=True)
+class _MinimalAnalyzer:
+    """A custom analyzer whose semantic demand lives only in requirements."""
+
+    name: str = "test.minimal"
+    definition: LanguageDefinition = PythonLanguage().definition
+    profile: AnalysisProfile = AnalysisProfile(("imports.wildcard",))
+    semantic_binding: SemanticBinding | None = None
+    api_version: int = 2
+    rule_ids: tuple[str, ...] = ("imports.wildcard",)
+
+    def requirements(self, policy: Policy) -> RuleRequirements:
+        """Declare usage evidence only while its rule remains enabled."""
+        return RuleRequirements(
+            usage_evidence="imports.wildcard" not in policy.checkers.disabled_rules()
+        )
+
+    def validate(self) -> None:
+        """This minimal analyzer requires no syntax capabilities."""
+
+    def analyze(
+        self, source: Source, policy: Policy, session: AnalysisSession | None = None
+    ) -> tuple[Finding, ...]:
+        """Return one finding for the analyzed source."""
+        return (
+            Finding(
+                path=source.path,
+                line=1,
+                column=1,
+                rule="imports.wildcard",
+                message=f"minimal finding for {source.path} ({policy.version}, {session!r})",
+            ),
+        )
+
+
+def test_minimal_analyzer_without_needs_semantics_analyzes() -> None:
+    analyzer: Analyzer = _MinimalAnalyzer()
+    registry = AnalyzerRegistry()
+    registry.register(analyzer)
+    first = Source("first.py", b"", Language.PYTHON)
+    second = Source("second.py", b"", Language.PYTHON)
+    policy = Policy()
+
+    assert registry.needs_usage((first,), policy) is True
+    assert [(f.path, f.rule) for f in registry.analyze(first, policy)] == [
+        ("first.py", "imports.wildcard")
+    ]
+    assert [(f.path, f.rule) for f in registry.analyze_sources((first, second), policy)] == [
+        ("first.py", "imports.wildcard"),
+        ("second.py", "imports.wildcard"),
+    ]
