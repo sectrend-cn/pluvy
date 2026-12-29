@@ -24,22 +24,13 @@ class ValueFlow:
     destinations: Destinations
 
     def permitted(self, node: Node, seen: frozenset[int] = frozenset()) -> bool:
-        if node.id in seen:
-            return False
-        decision = self.destinations.classify(node)
-        if decision != "follow":
-            return decision == "permit"
-        seen = seen | {node.id}
-        parent = node.parent
-        if parent is None:
-            return False
-        if self.index.syntax.input_container(node, parent):
-            return self.permitted(parent, seen)
-        return self._forwarded(node, seen)
+        memo: dict[int, bool] = {}
+        return self._permitted(node, seen, memo)
 
     def binding_permitted(self, target: Node, origin: Node) -> bool:
         """Follow a grammar-proven payload result without including sibling results."""
         symbol = self.index.resolve(target)
+        memo: dict[int, bool] = {}
         return (
             symbol is not None
             and symbol.kind == "variable"
@@ -47,10 +38,30 @@ class ValueFlow:
             and self.index.syntax.single_value(symbol.value) == origin
             and len(symbol.writes) == 1
             and bool(symbol.reads)
-            and all([self.permitted(read, frozenset({origin.id})) for read in symbol.reads])
+            and all([self._permitted(read, frozenset({origin.id}), memo) for read in symbol.reads])
         )
 
-    def _forwarded(self, node: Node, seen: frozenset[int]) -> bool:
+    def _permitted(self, node: Node, active: frozenset[int], memo: dict[int, bool]) -> bool:
+        if node.id in active:
+            return False
+        if node.id in memo:
+            return memo[node.id]
+        decision = self.destinations.classify(node)
+        if decision != "follow":
+            result = decision == "permit"
+        else:
+            next_active = active | {node.id}
+            parent = node.parent
+            if parent is None:
+                result = False
+            elif self.index.syntax.input_container(node, parent):
+                result = self._permitted(parent, next_active, memo)
+            else:
+                result = self._forwarded(node, next_active, memo)
+        memo[node.id] = result
+        return result
+
+    def _forwarded(self, node: Node, active: frozenset[int], memo: dict[int, bool]) -> bool:
         target = self.index.syntax.forwarded_assignment(node)
         symbol = self.index.resolve(target) if target is not None else None
         return (
@@ -59,5 +70,5 @@ class ValueFlow:
             and symbol.value == node
             and len(symbol.writes) == 1
             and bool(symbol.reads)
-            and all([self.permitted(read, seen) for read in symbol.reads])
+            and all([self._permitted(read, active, memo) for read in symbol.reads])
         )
