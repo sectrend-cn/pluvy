@@ -184,9 +184,7 @@ def _mirrored(node: Node) -> bool:
 
 
 def _is_test(node: Node) -> bool:
-    return node.type == "function_item" and any(
-        path == "test" or path.endswith("::test") for path in _attribute_paths(node)
-    )
+    return node.type == "function_item" and any(path == "test" for path in _attribute_paths(node))
 
 
 class RustTestSyntax:

@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "id": "rust-test-attributes",
+  "languages": ["rust"],
+  "declarations": [
+    {
+      "kind": "test_attribute",
+      "path": "test",
+      "evidence": "suffix"
+    }
+  ]
+}

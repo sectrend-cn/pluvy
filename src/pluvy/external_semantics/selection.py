@@ -8,72 +8,57 @@ from types import MappingProxyType
 
 from pluvy.external_semantics.catalog import ExternalSemanticCatalog
 from pluvy.external_semantics.declarations import (
+    AnnotationSuppression,
+    AssertionApi,
+    CommentSuppression,
     ConfiguredExternalProfile,
     DecoderApi,
     EncoderApi,
     ErasedType,
+    ExpectationApi,
     ExternalDeclaration,
     ExternalProfile,
     FieldConsumer,
     MemberEncoder,
+    RaisesApi,
     SiblingMethodReference,
+    TestAnnotation,
+    TestAttribute,
+    TestCallDeclaration,
+    TestDecoratorExclusion,
     TypeAssertionApi,
     TypeParameterFactory,
+)
+from pluvy.external_semantics.views import (
+    DeclarationKey,
+    IndexedAnnotationSuppression,
+    IndexedDeclaration,
+    IndexedSiblingMethodReference,
+    LanguageExternalSemantics,
 )
 from pluvy.policy.models import Policy
 from pluvy.source import Language
 
-type DeclarationKey = tuple[str, str, int]
+__all__ = (
+    "DeclarationKey",
+    "IndexedDeclaration",
+    "IndexedSiblingMethodReference",
+    "LanguageExternalSemantics",
+)
+
+
+def _terminal_name(value: str) -> str:
+    """Return the last dot or :: separated segment of a qualified name."""
+    return value.replace("::", ".").rsplit(".", maxsplit=1)[-1]
+
+
+def _normalized_comment_marker(marker: str) -> str:
+    """Normalize colon whitespace and case for comment marker conflicts."""
+    return ": ".join(part.strip() for part in marker.casefold().split(":"))
 
 
 @dataclass(frozen=True)
-class IndexedDeclaration[DeclarationT: ExternalDeclaration]:
-    """Bind one compiled declaration to its liveness key when project-owned."""
-
-    declaration: DeclarationT
-    key: DeclarationKey | None = None
-
-
-type IndexedSiblingMethodReference = IndexedDeclaration[SiblingMethodReference]
-
-
-@dataclass(frozen=True)
-class LanguageExternalSemantics:
-    """Immutable external semantic declarations indexed by active language identity."""
-
-    sibling_method_references: tuple[IndexedSiblingMethodReference, ...] = ()
-    field_consumers: Mapping[str, IndexedDeclaration[FieldConsumer]] = MappingProxyType({})
-    encoder_apis: Mapping[str, IndexedDeclaration[EncoderApi]] = MappingProxyType({})
-    member_encoders: Mapping[str, IndexedDeclaration[MemberEncoder]] = MappingProxyType({})
-    decoder_apis: Mapping[str, IndexedDeclaration[DecoderApi]] = MappingProxyType({})
-    erased_types: Mapping[str, IndexedDeclaration[ErasedType]] = MappingProxyType({})
-    erased_type_names: Mapping[str, IndexedDeclaration[ErasedType]] = MappingProxyType({})
-    type_parameter_factories: Mapping[str, IndexedDeclaration[TypeParameterFactory]] = (
-        MappingProxyType({})
-    )
-    type_assertion_apis: Mapping[str, IndexedDeclaration[TypeAssertionApi]] = MappingProxyType({})
-
-    def __post_init__(self) -> None:
-        object.__setattr__(self, "field_consumers", MappingProxyType(dict(self.field_consumers)))
-        object.__setattr__(self, "encoder_apis", MappingProxyType(dict(self.encoder_apis)))
-        object.__setattr__(self, "member_encoders", MappingProxyType(dict(self.member_encoders)))
-        object.__setattr__(self, "decoder_apis", MappingProxyType(dict(self.decoder_apis)))
-        object.__setattr__(self, "erased_types", MappingProxyType(dict(self.erased_types)))
-        object.__setattr__(
-            self, "erased_type_names", MappingProxyType(dict(self.erased_type_names))
-        )
-        object.__setattr__(
-            self,
-            "type_parameter_factories",
-            MappingProxyType(dict(self.type_parameter_factories)),
-        )
-        object.__setattr__(
-            self, "type_assertion_apis", MappingProxyType(dict(self.type_assertion_apis))
-        )
-
-
-@dataclass(frozen=True)
-class _ActiveProfile:
+class _Profile:
     profile: ExternalProfile
     origin: str | None
 
@@ -96,6 +81,19 @@ class _LanguageDeclarations:
         self._erased_type_names: dict[str, IndexedDeclaration[ErasedType]] = {}
         self._type_parameter_factories: dict[str, IndexedDeclaration[TypeParameterFactory]] = {}
         self._type_assertion_apis: dict[str, IndexedDeclaration[TypeAssertionApi]] = {}
+        self._test_annotations: dict[str, IndexedDeclaration[TestAnnotation]] = {}
+        self._test_annotation_names: dict[str, IndexedDeclaration[TestAnnotation]] = {}
+        self._test_decorator_exclusions: dict[str, IndexedDeclaration[TestDecoratorExclusion]] = {}
+        self._test_call_declarations: dict[str, IndexedDeclaration[TestCallDeclaration]] = {}
+        self._test_attributes: dict[str, IndexedDeclaration[TestAttribute]] = {}
+        self._test_attribute_suffixes: dict[str, IndexedDeclaration[TestAttribute]] = {}
+        self._assertion_apis: dict[str, IndexedDeclaration[AssertionApi]] = {}
+        self._raises_apis: dict[str, IndexedDeclaration[RaisesApi]] = {}
+        self._expectation_apis: dict[str, IndexedDeclaration[ExpectationApi]] = {}
+        self._annotation_suppressions: dict[str, IndexedAnnotationSuppression] = {}
+        self._annotation_suppression_names: dict[str, IndexedAnnotationSuppression] = {}
+        self._comment_suppressions: list[IndexedDeclaration[CommentSuppression]] = []
+        self._disabled_type_comment_suppressions: list[IndexedDeclaration[CommentSuppression]] = []
 
     def add(self, declaration: ExternalDeclaration, key: DeclarationKey | None) -> None:
         """Register one declaration in the index matching its concrete kind."""
@@ -123,6 +121,8 @@ class _LanguageDeclarations:
                 self._register_call(declaration, self._type_parameter_factories, key)
             case TypeAssertionApi():
                 self._register_call(declaration, self._type_assertion_apis, key)
+            case _:
+                self._add_extension(declaration, key)
 
     def build(self) -> LanguageExternalSemantics:
         """Return the immutable view for this language's collected declarations."""
@@ -136,7 +136,84 @@ class _LanguageDeclarations:
             erased_type_names=self._erased_type_names,
             type_parameter_factories=self._type_parameter_factories,
             type_assertion_apis=self._type_assertion_apis,
+            test_annotations=self._test_annotations,
+            test_annotation_names=self._test_annotation_names,
+            test_decorator_exclusions=self._test_decorator_exclusions,
+            test_call_declarations=self._test_call_declarations,
+            test_attributes=self._test_attributes,
+            test_attribute_suffixes=self._test_attribute_suffixes,
+            assertion_apis=self._assertion_apis,
+            raises_apis=self._raises_apis,
+            expectation_apis=self._expectation_apis,
+            annotation_suppressions=self._annotation_suppressions,
+            annotation_suppression_names=self._annotation_suppression_names,
+            comment_suppressions=tuple(self._comment_suppressions),
+            disabled_type_comment_suppressions=tuple(self._disabled_type_comment_suppressions),
         )
+
+    def _add_extension(self, declaration: ExternalDeclaration, key: DeclarationKey | None) -> None:
+        match declaration:
+            case AssertionApi():
+                self._reserve((declaration.kind, declaration.owner), declaration.owner)
+                self._assertion_apis[declaration.owner] = IndexedDeclaration(declaration, key)
+            case RaisesApi():
+                call = _terminal_name(declaration.call)
+                self._reserve((declaration.kind, declaration.evidence, call), call)
+                self._raises_apis[call] = IndexedDeclaration(declaration, key)
+            case ExpectationApi():
+                self._reserve((declaration.kind, declaration.factory), declaration.factory)
+                self._expectation_apis[declaration.factory] = IndexedDeclaration(declaration, key)
+            case CommentSuppression():
+                marker = _normalized_comment_marker(declaration.marker)
+                self._reserve((declaration.kind, marker), declaration.marker)
+                target = (
+                    self._comment_suppressions
+                    if declaration.channel == "comments"
+                    else self._disabled_type_comment_suppressions
+                )
+                target.append(IndexedDeclaration(declaration, key))
+            case AnnotationSuppression():
+                resolved = declaration.evidence == "resolved"
+                annotation = declaration.annotation
+                spelling = annotation if resolved else _terminal_name(annotation)
+                mapping = (
+                    self._annotation_suppressions
+                    if resolved
+                    else self._annotation_suppression_names
+                )
+                self._reserve((declaration.kind, declaration.evidence, spelling), spelling)
+                mapping[spelling] = IndexedDeclaration(declaration, key)
+            case _:
+                self._add_test(declaration, key)
+
+    def _add_test(self, declaration: ExternalDeclaration, key: DeclarationKey | None) -> None:
+        match declaration:
+            case TestAnnotation():
+                resolved = declaration.evidence == "resolved"
+                annotation = declaration.annotation
+                spelling = annotation if resolved else _terminal_name(annotation)
+                annotation_index = (
+                    self._test_annotations if resolved else self._test_annotation_names
+                )
+                self._reserve((declaration.kind, declaration.evidence, spelling), spelling)
+                annotation_index[spelling] = IndexedDeclaration(declaration, key)
+            case TestDecoratorExclusion():
+                decorator = _terminal_name(declaration.decorator)
+                self._reserve((declaration.kind, declaration.evidence, decorator), decorator)
+                self._test_decorator_exclusions[decorator] = IndexedDeclaration(declaration, key)
+            case TestCallDeclaration():
+                call = declaration.call
+                self._reserve((declaration.kind, declaration.evidence, call), call)
+                self._test_call_declarations[call] = IndexedDeclaration(declaration, key)
+            case TestAttribute():
+                path = declaration.path
+                attribute_index = (
+                    self._test_attributes
+                    if declaration.evidence == "path"
+                    else self._test_attribute_suffixes
+                )
+                self._reserve((declaration.kind, declaration.evidence, path), path)
+                attribute_index[path] = IndexedDeclaration(declaration, key)
 
     def _reserve(self, semantic: tuple[str, ...], identity: str) -> None:
         if semantic in self._seen:
@@ -200,10 +277,17 @@ class ExternalSemantics:
     ) -> ExternalSemantics:
         """Validate and compile all enabled built-in and project profiles."""
         builtins = catalog if catalog is not None else ExternalSemanticCatalog.builtin()
-        active = cls._active_profiles(policy, builtins)
         declarations: dict[Language, _LanguageDeclarations] = {}
-        for item in active:
-            cls._add_profile(declarations, item)
+        for item in cls._activate(policy, builtins):
+            origin = item.origin
+            for language_id in item.profile.languages:
+                language = Language(language_id)
+                collector = declarations.setdefault(language, _LanguageDeclarations(language))
+                for index, declaration in enumerate(item.profile.declarations):
+                    key: DeclarationKey | None = (
+                        None if origin is None else (origin, item.profile.id, index)
+                    )
+                    collector.add(declaration, key)
         views = {language: declarations[language].build() for language in declarations}
         return cls(MappingProxyType(views))
 
@@ -212,11 +296,7 @@ class ExternalSemantics:
         return self._views.get(language, _EMPTY_LANGUAGE_SEMANTICS)
 
     @classmethod
-    def _active_profiles(
-        cls,
-        policy: Policy,
-        catalog: ExternalSemanticCatalog,
-    ) -> tuple[_ActiveProfile, ...]:
+    def _activate(cls, policy: Policy, catalog: ExternalSemanticCatalog) -> tuple[_Profile, ...]:
         options = policy.external_semantics
         known = {profile.id for profile in catalog.profiles}
         for profile_id in options.disable_builtin_profiles:
@@ -224,9 +304,7 @@ class ExternalSemantics:
                 raise ValueError(f"Unknown built-in external semantic profile: {profile_id}")
         disabled = frozenset(options.disable_builtin_profiles)
         enabled = tuple(
-            _ActiveProfile(profile, None)
-            for profile in catalog.profiles
-            if profile.id not in disabled
+            _Profile(profile, None) for profile in catalog.profiles if profile.id not in disabled
         )
         enabled_ids = {profile.profile.id for profile in enabled}
         custom = cls._custom_profiles(options.profiles, enabled_ids)
@@ -237,9 +315,9 @@ class ExternalSemantics:
         cls,
         configured: tuple[ConfiguredExternalProfile, ...],
         enabled_ids: set[str],
-    ) -> tuple[_ActiveProfile, ...]:
+    ) -> tuple[_Profile, ...]:
         seen: set[str] = set()
-        active: list[_ActiveProfile] = []
+        active: list[_Profile] = []
         for item in configured:
             identifier = item.profile.id
             if identifier in seen:
@@ -249,27 +327,8 @@ class ExternalSemantics:
                     f"External semantic profile conflicts with enabled built-in: {identifier}"
                 )
             seen.add(identifier)
-            active.append(_ActiveProfile(item.profile, item.origin))
+            active.append(_Profile(item.profile, item.origin))
         return tuple(active)
-
-    @classmethod
-    def _add_profile(
-        cls,
-        declarations: dict[Language, _LanguageDeclarations],
-        active: _ActiveProfile,
-    ) -> None:
-        for language_id in active.profile.languages:
-            language = Language(language_id)
-            collector = declarations.setdefault(language, _LanguageDeclarations(language))
-            for index, declaration in enumerate(active.profile.declarations):
-                key = cls._declaration_key(active, index)
-                collector.add(declaration, key)
-
-    @classmethod
-    def _declaration_key(cls, active: _ActiveProfile, index: int) -> DeclarationKey | None:
-        if active.origin is None:
-            return None
-        return active.origin, active.profile.id, index
 
 
 class ExternalSemanticUsage:

@@ -40,19 +40,29 @@ prove safety on its own. Revisit the exception whenever the surrounding code or
 its callers change.
 
 Foreign linter and type-checker suppression markers remain prohibited across all
-supported languages and report `type.suppression`:
+supported languages and report `type.suppression`. Ownership is split between
+core language/compiler suppressions (always active) and default-enabled external
+semantic profiles (configurable via `external_semantics.disable_builtin_profiles`
+in [checker configuration](checker-configuration.md#external-semantic-profiles)):
 
-- **All languages**: `noqa`, `type: ignore`, `pyright: ignore`, `mypy: ignore`,
-  `@ts-ignore` / `@ts-expect-error` / `@ts-nocheck`, `eslint-disable` variants,
-  `nolint`, and `lint:ignore`.
-- **Java additionally**: `NOSONAR`, `CHECKSTYLE:OFF`, `noinspection`,
-  `@SuppressWarnings`, and `@SuppressFBWarnings` (keep those markers out of the
-  reason text in Java files as well, since Java's comment check matches them
-  independently).
-- **Rust additionally**: every `#[allow(...)]` and `#[expect(...)]` attribute,
-  including `#![allow(...)]` crate-root forms and `#[cfg_attr(..., allow(...))]` /
-  `#[cfg_attr(..., expect(...))]` attributes, whatever lint they name; fix the
-  code instead of silencing rustc or clippy.
+- **Core language and compiler suppressions (always active)**:
+  - **All languages**: `type: ignore`, `@ts-ignore`, `@ts-expect-error`, and
+    `@ts-nocheck`.
+  - **Python additionally**: `typing.no_type_check` and
+    `typing.no_type_check_decorator` references.
+  - **Java additionally**: `@SuppressWarnings`.
+  - **Rust additionally**: every `#[allow(...)]` and `#[expect(...)]` attribute,
+    including `#![allow(...)]` crate-root forms and
+    `#[cfg_attr(..., allow(...))]` / `#[cfg_attr(..., expect(...))]` attributes,
+    whatever lint they name; fix the code instead of silencing rustc or clippy.
+- **Built-in external tool profiles (enabled by default)**:
+  - **`foreign-suppressions` (all 7 supported languages)**: `noqa`,
+    `pyright: ignore`, `mypy: ignore`, `eslint-disable` variants (`-line`,
+    `-next-line`), `nolint`, and `lint:ignore`.
+  - **`java-static-analysis` (Java)**: `@SuppressFBWarnings`, `NOSONAR`,
+    `CHECKSTYLE: OFF`, and `noinspection` (keep those comment markers out of the
+    reason text in Java files as well, since the `disabled_types` channel
+    matches them independently on every comment node).
 
 ## Selector and placement rules
 

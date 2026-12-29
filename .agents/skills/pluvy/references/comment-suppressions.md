@@ -34,17 +34,22 @@ fn erase(value: Box<dyn Any>) { consume(value); }
 
 Use this only for an explicitly approved exception. The nonblank reason records
 human approval; it is not proof of safety. Reviewers must reconsider the exception
-when the code changes purpose. Independently of this mechanism, a shared set of
-foreign directives stays prohibited: `noqa`, `type: ignore`, `pyright: ignore`,
-`mypy: ignore`, the `@ts-ignore` family, the `eslint-disable` family, `nolint`
-and `lint:ignore` are reported as `type.suppression` in every supported language.
-`NOSONAR`, `CHECKSTYLE:OFF`, `noinspection` and the
-`@SuppressWarnings`/`@SuppressFBWarnings` annotations are Java-only detection,
-reported there by the Java comment and annotation policy path described below.
-Rust reports every `#[allow(...)]` and `#[expect(...)]` attribute, including
-`#![allow(...)]` crate-root and `#[cfg_attr(..., allow(...))]` /
-`#[cfg_attr(..., expect(...))]` forms, as
-`type.suppression` at the attribute, as foreign lint suppressions.
+when the code changes purpose. Independently of this mechanism, foreign
+suppression directives stay prohibited across every supported language and
+report `type.suppression`:
+
+- **Core language/compiler suppressions (always active)**: `type: ignore`,
+  `@ts-ignore`, `@ts-expect-error` and `@ts-nocheck` across all languages;
+  Python `typing.no_type_check` and `typing.no_type_check_decorator`; Java
+  `@SuppressWarnings`; and Rust `#[allow(...)]` / `#[expect(...)]` attributes
+  (including `#![allow(...)]` crate-root and `#[cfg_attr(..., allow(...))]` /
+  `#[cfg_attr(..., expect(...))]` forms).
+- **Built-in external profiles (enabled by default)**: `foreign-suppressions`
+  adds `noqa`, `pyright: ignore`, `mypy: ignore`, the `eslint-disable` family
+  (`-line`, `-next-line`), `nolint` and `lint:ignore` across all seven
+  languages; `java-static-analysis` adds `@SuppressFBWarnings` and the
+  case-insensitive comment markers `NOSONAR`, `CHECKSTYLE: OFF` and
+  `noinspection` for Java.
 
 The selector must be one exact diagnostic ID registered for the source's analyzer,
 including metric IDs such as `size.lines` rather than the `function_size` checker
@@ -70,12 +75,42 @@ Existing per-checker enable flags still apply: a disabled rule emits no findings
 so a directive selecting it is unused when suppression validation is enabled.
 The report schema, checker execution and native exit semantics are unchanged.
 
-Java keeps its own comment and annotation policy path alongside this mechanism.
-A valid directive whose reason cites `NOSONAR`, `CHECKSTYLE:OFF` or `noinspection`
-(case-insensitive) reports one additional `type.suppression` finding on the
-directive line while still suppressing its target. That finding comes from the
-independent Java disabled-types check, so the directive cannot suppress it. Keep
-such markers out of the reason; the reason field only records approval.
+External `comment_suppression` declarations use fixed literal matching in
+`suppressions.py`—no user-controlled regular expressions are compiled or run
+from JSON profiles. Each declaration precomputes literal segments (with
+`whitespace: "around_colon"` skipping whitespace around `:`), longest-first
+literal suffixes, fixed word boundaries and a fixed equal-length
+case-insensitive translation table. `SuppressionRule.check(context)` evaluates
+two channels independently:
+
+- **`comments` channel**: inspects `self.syntax.comments(context.root)` while
+  skipping prepared `DirectiveSyntax` candidate nodes, matching core
+  `type: ignore` / `@ts-*` markers and external `comment_suppressions`
+  (`channel: "comments"`, including `foreign-suppressions`). One comment emits
+  at most one finding while recording liveness for every matched project
+  declaration.
+- **`disabled_types` channel**: merges `self.syntax.disabled_types(context)`
+  with comment nodes matching `disabled_type_comment_suppressions`
+  (`channel: "disabled_types"`, including `java-static-analysis`) **without**
+  skipping directive candidate lines, deduplicated by `Node.id` and recording
+  liveness before boundary exemptions. Any language may declare custom
+  `channel: "disabled_types"` markers; in Java, a valid directive whose reason
+  cites `NOSONAR`, `CHECKSTYLE: OFF` or `noinspection` (case-insensitive)
+  therefore reports one additional `type.suppression` finding on the directive
+  line while still suppressing its target. Keep such markers out of the reason;
+  the reason field only records approval.
+
+In Java, `JavaSuppressions.disabled_types(context)` retains only core
+`@SuppressWarnings` alongside external `annotation_suppressions` and
+`annotation_suppression_names` (including `@SuppressFBWarnings` from
+`java-static-analysis`), resolved via the canonical `JavaAnnotationResolution`
+in `languages/java/annotation_resolution.py`.
+
+When `SuppressionRule.check(context)` receives an unprepared `TreeContext`
+(`context.external_semantics is None`), it compiles
+`ExternalSemantics.from_policy(context.policy)` fail-closed and attaches a
+context-local `ExternalSemanticUsage` if absent; normal `AnalysisSession` runs
+reuse the session-attached instances without recompiling.
 
 ## Snapshot and scope behavior
 

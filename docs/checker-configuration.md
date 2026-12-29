@@ -401,17 +401,24 @@ blocked by the staged gate; unstaged options do not alter index-based checks.
 ## External semantic profiles
 
 External framework and library contracts are modeled declaratively as JSON
-profiles rather than hardcoded in language analyzers. Seven packaged built-in
+profiles rather than hardcoded in language analyzers. Fourteen packaged built-in
 profiles are enabled by default:
 
 | Profile ID | Language | Built-in declarations |
 | --- | --- | --- |
-| `junit5` | `java` | `sibling_method_reference`: `org.junit.jupiter.params.provider.MethodSource` (`argument: "value"`, `default_to_annotated_name: true`, `target: "sibling_method"`) |
-| `k8s-apimachinery` | `go` | `field_consumer`: `k8s.io/apimachinery/pkg/runtime.DefaultUnstructuredConverter.ToUnstructured` (`consumption: "json"`) |
+| `foreign-suppressions` | `python`, `go`, `java`, `javascript`, `typescript`, `tsx`, `rust` | `comment_suppression` (`channel: "comments"`): `noqa`, `pyright: ignore` (`whitespace: "around_colon"`), `mypy: ignore` (`whitespace: "around_colon"`), `eslint-disable` (`suffixes: ["-line", "-next-line"]`), `nolint`, `lint:ignore` |
 | `gson` | `java` | `encoder_api`: `com.google.gson.Gson.toJson` (`argument_count: 1`); `decoder_api`: `com.google.gson.Gson.fromJson` |
 | `jackson` | `java` | `encoder_api`: `com.fasterxml.jackson.databind.ObjectMapper.writeValueAsString`, `writeValueAsBytes`; `decoder_api`: `readValue`, `readTree` |
-| `serde-json` | `rust` | `encoder_api`: `serde_json::{to_string, to_string_pretty, to_vec, to_value}`; `decoder_api`: `serde_json::{from_str, from_slice, from_value, from_reader}`; `erased_type`: `serde_json::Value` (alias `serde_json::value::Value`) |
+| `java-static-analysis` | `java` | `annotation_suppression`: `SuppressFBWarnings` (`evidence: "simple_name"`); `comment_suppression` (`case_sensitive: false`, `channel: "disabled_types"`): `NOSONAR`, `CHECKSTYLE: OFF` (`whitespace: "around_colon"`), `noinspection` |
+| `jest` | `javascript`, `typescript`, `tsx` | `test_call_declaration`: `it`, `test`; `expectation_api`: `expect` (`equality_matchers`: `toBe`, `toEqual`, `toStrictEqual`; `always_true_matchers`: `toBeDefined`, `toBeTruthy`; `negated_throw_matchers`: `toThrow`; `snapshot_matchers`: `toMatchInlineSnapshot`, `toMatchSnapshot`) |
+| `junit` | `java` | `test_annotation`: `Test` (`evidence: "simple_name"`) |
+| `junit4` | `java` | `assertion_api`: `org.junit.Assert`, `junit.framework.TestCase` (`argument_count: 3`, `message_position: "first"`) |
+| `junit5` | `java` | `sibling_method_reference`: `org.junit.jupiter.params.provider.MethodSource` (`argument: "value"`, `default_to_annotated_name: true`, `target: "sibling_method"`); `assertion_api`: `org.junit.jupiter.api.Assertions` (`argument_count: 3`, `message_position: "last"`) |
+| `k8s-apimachinery` | `go` | `field_consumer`: `k8s.io/apimachinery/pkg/runtime.DefaultUnstructuredConverter.ToUnstructured` (`consumption: "json"`) |
 | `pydantic` | `python` | `member_encoder`: `dump_json`, `model_dump_json`; `erased_type`: `pydantic.JsonValue` (`qualified_name`), `JsonValue` (`terminal_name`), `BaseModel` (`terminal_name`) |
+| `pytest` | `python` | `test_decorator_exclusion`: `pytest.fixture` (`evidence: "simple_name"`); `raises_api`: `pytest.raises` (`evidence: "member_name"`) |
+| `rust-test-attributes` | `rust` | `test_attribute`: `test` (`evidence: "suffix"`) |
+| `serde-json` | `rust` | `encoder_api`: `serde_json::{to_string, to_string_pretty, to_vec, to_value}`; `decoder_api`: `serde_json::{from_str, from_slice, from_value, from_reader}`; `erased_type`: `serde_json::Value` (alias `serde_json::value::Value`) |
 | `typing-extensions` | `python` | `erased_type`: `typing_extensions.Any` (`qualified_name`); `type_parameter_factory`: `typing_extensions.TypeVar`; `type_assertion_api`: `typing_extensions.cast` |
 
 Language core and standard-library semantics remain in the language adapters.
@@ -440,9 +447,11 @@ live as standalone JSON files in a sibling directory next to the policy file:
 `custom/external_semantics/<profile-id>.json`; for `--config policy.json`,
 `external_semantics/<profile-id>.json`).
 
-Custom profile files share the exact schema of built-in profiles. Every entry in
-`declarations` must specify the required discriminator field `kind`, selecting
-one of eight declaration primitives:
+Custom profile files share the exact schema of built-in profiles. Declarations
+contain only names, fixed ASCII literals, booleans and closed enums—user-supplied
+regular expressions, tree-sitter query DSLs, scripts and callbacks are rejected.
+Every entry in `declarations` must specify the required discriminator field
+`kind`, selecting one of seventeen declaration primitives:
 
 | `kind` | Fields | Conflict semantic key (per language) |
 | --- | --- | --- |
@@ -454,6 +463,15 @@ one of eight declaration primitives:
 | `erased_type` | `name`, `evidence` (`"qualified_name"` default or `"terminal_name"`), `aliases` (tuple of qualified API names, default `[]`; `"qualified_name"` requires a qualified `name` and unique `aliases` not repeating `name`, whereas `"terminal_name"` requires a valid identifier `name` and empty `aliases`) | `(kind, evidence, spelling)` for `name` and each entry in `aliases` (canonical `name` and `aliases` share one compiled declaration and liveness key) |
 | `type_parameter_factory` | `call` (qualified API name) | `(kind, call)` |
 | `type_assertion_api` | `call` (qualified API name) | `(kind, call)` |
+| `test_annotation` | `annotation` (`.`-separated identifier segments), `evidence` (`"resolved"` default, requiring ≥2 segments, or `"simple_name"`, matching the terminal segment) | `(kind, evidence, annotation)` (`simple_name` normalized to terminal segment) |
+| `test_decorator_exclusion` | `decorator` (`.`-separated identifier segments), `evidence` (`"simple_name"`, default `"simple_name"`, matching decorator base name including call forms) | `(kind, evidence, terminal(decorator))` |
+| `test_call_declaration` | `call` (identifier `MemberName`), `evidence` (`"global"`, default `"global"`, matching bare global callees with a valid callback) | `(kind, evidence, call)` |
+| `test_attribute` | `path` (`::`-separated identifier segments), `evidence` (`"path"` default for exact normalized path or `"suffix"` for `:: + path` suffix; never matches bare core `#[test]`) | `(kind, evidence, path)` |
+| `assertion_api` | `owner` (qualified API name), `evidence` (`"resolved"` default), `argument_count` (integer `3`, default `3`), `message_position` (`"first"` or `"last"`) | `(kind, owner)` |
+| `raises_api` | `call` (one or more `.`/`::`-separated segments), `evidence` (`"member_name"` default, matching bare or terminal member calls) | `(kind, evidence, terminal(call))` |
+| `expectation_api` | `factory` (`MemberName`), `factory_evidence` (`"global"` default), `matcher_evidence` (`"member_name"` default), `equality_matchers`, `always_true_matchers`, `negated_throw_matchers`, `snapshot_matchers` (tuples of `MemberName`, each default `[]`; names must be unique within and across all four tuples; unlisted chain matchers remain ordinary behavioral assertions) | `(kind, factory)` |
+| `comment_suppression` | `marker` (non-empty ASCII literal allowing `[A-Za-z0-9_@:-]` and single spaces with fixed word/token boundaries, no regex metacharacters), `evidence` (`"token"` default), `case_sensitive` (boolean, default `true`), `whitespace` (`"exact"` default or `"around_colon"`), `suffixes` (unique non-empty `[A-Za-z0-9-]+` literals, default `[]`), `channel` (`"comments"` default or `"disabled_types"`) | `(kind, normalized_marker)` (colon whitespace normalized and casefolded; intentionally omits `channel` so one language cannot declare the same marker on both channels) |
+| `annotation_suppression` | `annotation` (`.`-separated identifier segments), `evidence` (`"resolved"` default, requiring ≥2 segments, or `"simple_name"`, matching the terminal segment) | `(kind, evidence, annotation)` (`simple_name` normalized to terminal segment) |
 
 ```json
 {
@@ -497,10 +515,15 @@ syntax emits one non-blocking `policy.external_semantics` warning (exit code 0),
 anchored at line 1, column 1 of that custom profile file, in the form
 `external semantic declaration <kind> '<identity>' in profile '<profile-id>' matches no selected source syntax`
 (where `<identity>` is `annotation` for `sibling_method_reference`,
-`member_name` for `member_encoder`, `name` for `erased_type`, and `call` for the
-other five primitives). Built-in profiles never emit `policy.external_semantics`
-warnings, and `--base`/`--staged` runs stay silent. Liveness recording follows
-each primitive's semantic evidence:
+`test_annotation` and `annotation_suppression`; `member_name` for
+`member_encoder`; `name` for `erased_type`; `decorator` for
+`test_decorator_exclusion`; `path` for `test_attribute`; `owner` for
+`assertion_api`; `factory` for `expectation_api`; `marker` for
+`comment_suppression`; and `call` for the remaining seven primitives). Built-in
+profiles never emit `policy.external_semantics` warnings, and `--base`/`--staged`
+runs stay silent. Because `--all` does not run `test.deletion`, liveness reflects
+active analyzer checks only. Liveness recording follows each primitive's
+semantic evidence:
 
 - Imports, profile loading and same-named syntax lacking the language's required
   evidence never record a match.
@@ -513,6 +536,23 @@ each primitive's semantic evidence:
   tracked encoded input does not count as a match.
 - `type_parameter_factory` records a match only when the factory actually proves
   a non-unresolved generic callback result relationship.
+- `test_annotation` records a match when an annotated method becomes a
+  recognized test declaration; `test_decorator_exclusion` records when the
+  decorator excludes a `test_*` function; `test_call_declaration` records when a
+  bare global call with a valid callback becomes a test declaration.
+- `test_attribute` records a match whenever an external attribute path matches a
+  Rust function item—including when it coexists with core `#[test]` (the test
+  declaration is not duplicated, and bare `#[test]` never triggers
+  `evidence: "suffix"`).
+- `assertion_api` records a match when a call site resolves its owner to the
+  declared API; `raises_api` records when a call produces a raises assertion
+  inside a test declaration; `expectation_api` records whenever any matcher call
+  on a matching factory chain generates a matcher assertion (including matchers
+  outside the four specialized matcher tuples).
+- `comment_suppression` records a match when a comment on its declared `channel`
+  matches the literal marker, and `annotation_suppression` records when an
+  annotation node matches—even when a finding is exempted by a boundary or
+  suppressed by an approved next-line comment.
 
 ## Source structure
 

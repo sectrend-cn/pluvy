@@ -5,13 +5,22 @@ from dataclasses import dataclass
 from pluvy.architecture.options import IMPORTS, OBJECT_MODEL, OWNERSHIP, STRUCTURE
 from pluvy.diagnostics import Finding
 from pluvy.external_semantics.declarations import (
+    AnnotationSuppression,
+    AssertionApi,
+    CommentSuppression,
     DecoderApi,
     EncoderApi,
     ErasedType,
+    ExpectationApi,
     ExternalDeclaration,
     FieldConsumer,
     MemberEncoder,
+    RaisesApi,
     SiblingMethodReference,
+    TestAnnotation,
+    TestAttribute,
+    TestCallDeclaration,
+    TestDecoratorExclusion,
     TypeAssertionApi,
     TypeParameterFactory,
 )
@@ -117,16 +126,32 @@ def external_semantics_warnings(
 def _declaration_identity(declaration: ExternalDeclaration) -> str:
     """Return the primary spelling that identifies one declaration in warnings."""
     match declaration:
-        case SiblingMethodReference():
+        case SiblingMethodReference() | TestAnnotation() | AnnotationSuppression():
             return declaration.annotation
-        case FieldConsumer() | EncoderApi() | DecoderApi():
-            return declaration.call
-        case TypeParameterFactory() | TypeAssertionApi():
+        case (
+            FieldConsumer()
+            | EncoderApi()
+            | DecoderApi()
+            | TypeParameterFactory()
+            | TypeAssertionApi()
+            | TestCallDeclaration()
+            | RaisesApi()
+        ):
             return declaration.call
         case MemberEncoder():
             return declaration.member_name
         case ErasedType():
             return declaration.name
+        case TestDecoratorExclusion():
+            return declaration.decorator
+        case TestAttribute():
+            return declaration.path
+        case AssertionApi():
+            return declaration.owner
+        case ExpectationApi():
+            return declaration.factory
+        case CommentSuppression():
+            return declaration.marker
 
 
 def _unmatched(patterns: tuple[str, ...], paths: tuple[str, ...]) -> tuple[str, ...]:

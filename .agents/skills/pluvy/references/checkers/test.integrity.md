@@ -11,14 +11,22 @@ test whose only assertions are snapshot matchers reports `test.vacuous` as a
 warning.
 
 **Languages**: every analyzer; recognized test declarations, assertions and
-failable statements differ:
+failable statements combine core language/standard-library syntax with
+default-enabled external semantic profiles (`pytest`, `jest`, `junit`, `junit4`,
+`junit5`, `rust-test-attributes`):
 
-| Language | Test declarations and recognized assertions | Failable statements other than assertions |
+| Language | Test declarations and recognized assertions (core + built-in profile) | Failable statements other than assertions |
 | --- | --- | --- |
-| Python | Module-level and class-level `def test_*` functions, excluding a function whose decorator base name is `fixture` (`@pytest.fixture`, `@pytest.fixture(...)` or `@fixture`); `assert` statements and `assert*`/`_assert*` calls, with `pytest.raises` and `assertRaises` counted as assertions. Tautology detection covers `assert` statements and the positive-equality calls `assertEqual`, `assertEquals` and `assertIs`. | `with`/`async with`, `for`, `while`, `if`, `try`, `match`, `raise`, `import`, `from … import` and `from __future__ import` statements; imports are not counted as assertions. |
-| JavaScript, TypeScript, TSX | `it(...)` and `test(...)` callbacks; `expect(...).matcher(...)` chains and `assert*`/`_assert*` calls. Tautology detection covers `expect(...).toBe`/`toEqual`/`toStrictEqual`, single-argument literal-`true` assertions, and `assert`/`_assert` members `equal`, `strictEqual`, `deepEqual` and `deepStrictEqual`. | `if`, `for`, `for...in`/`for...of`, `while`, `do`, `try`, `switch`, `with` and `throw`. |
-| Go | `func Test*` functions; `Error`, `Errorf`, `Fatal`, `Fatalf` and `Fail*` calls whose receiver is a parameter typed `*testing.T`, `*testing.B`, `*testing.F` or `testing.TB` on the test function or a nested function literal inside its body. | `if`, `for`, `switch` and `select`. |
-| Java | `@Test` methods; `Assertions.assert*` and inherited `assert*` calls plus `assert` statements. Tautology detection covers literal-`true` and `==`-mirrored `assert` statements, `assertTrue(true)`, and the positive-equality calls `assertEquals` and `assertSame`. | `if`, `for`, enhanced `for`, `while`, `do`, `try`, try-with-resources, `switch`, `synchronized` and `throw`. |
+| Python | **Core**: module-level and class-level `def test_*` functions; `assert` statements, `assert*`/`_assert*` calls, `assertRaises` and unittest positive-equality calls (`assertEqual`, `assertEquals`, `assertIs`). **Built-in `pytest` profile**: excludes `test_*` functions carrying a `fixture` decorator (`test_decorator_exclusion`, `simple_name` weak evidence: `@pytest.fixture`, `@pytest.fixture(...)` or `@fixture`) and recognizes `pytest.raises` (`raises_api`, `member_name` weak evidence). | `with`/`async with`, `for`, `while`, `if`, `try`, `match`, `raise`, `import`, `from … import` and `from __future__ import` statements; imports are not counted as assertions. |
+| JavaScript, TypeScript, TSX | **Core**: `assert*`/`_assert*` calls, single-argument literal-`true` assertions, and `assert`/`_assert` members `equal`, `strictEqual`, `deepEqual` and `deepStrictEqual`. **Built-in `jest` profile**: bare global `it(...)` and `test(...)` callbacks (`test_call_declaration`, `global` weak evidence) and `expect(...).matcher(...)` chains (`expectation_api`, `global` factory + `member_name` matcher weak evidence: equality `toBe`/`toEqual`/`toStrictEqual`, always-true `toBeDefined`/`toBeTruthy`, negated-throw `.not.toThrow()`, snapshot `toMatchSnapshot`/`toMatchInlineSnapshot`, plus unlisted chain matchers as ordinary assertions). | `if`, `for`, `for...in`/`for...of`, `while`, `do`, `try`, `switch`, `with` and `throw`. |
+| Go | **Core only** (no built-in test profile): `func Test*` functions; `Error`, `Errorf`, `Fatal`, `Fatalf` and `Fail*` calls whose receiver is a parameter typed `*testing.T`, `*testing.B`, `*testing.F` or `testing.TB` on the test function or a nested function literal inside its body. | `if`, `for`, `switch` and `select`. |
+| Java | **Core**: `assert` statements and `assert*` calls; tautology detection covers literal-`true` and `==`-mirrored `assert` statements, `assertTrue(true)`, and two-argument `assertEquals`/`assertSame`. **Built-in profiles**: `junit` recognizes `@Test` methods (`test_annotation`, `simple_name` weak evidence); `junit5` (`org.junit.jupiter.api.Assertions`, `message_position: "last"`) and `junit4` (`org.junit.Assert`, `junit.framework.TestCase`, `message_position: "first"`) supply resolved three-argument `assertion_api` message positions. | `if`, `for`, enhanced `for`, `while`, `do`, `try`, try-with-resources, `switch`, `synchronized` and `throw`. |
+
+Disabling a built-in test profile via `external_semantics.disable_builtin_profiles`
+turns off only that profile's framework-specific recognition while leaving core
+language semantics active. Weak-evidence declarations (`simple_name`,
+`member_name`, `global`, `suffix`) match by local syntax spelling without
+cross-file import or type resolution.
 
 A test is reported by default only when its path matches one of the default test
 globs. The checker classifies recognized assertions one site at a time. A
@@ -98,10 +106,15 @@ rather than the diagnostic IDs.
 
 #### Rust
 
-Test declarations are functions carrying a `#[test]` attribute, an attribute
-path ending in `::test` (such as `#[tokio::test]`) or a single-level `cfg_attr`
-applying one (such as `#[cfg_attr(test, tokio::test)]`), and `#[should_panic]`
-counts as the test's assertion. The `assert!`, `assert_eq!`, `assert_ne!`,
+Core test declarations are functions carrying a bare `#[test]` attribute (or a
+single-level `cfg_attr` applying bare `test`), and `#[should_panic]` counts as
+the test's assertion. The built-in `rust-test-attributes` profile adds
+`test_attribute` (`path: "test"`, `evidence: "suffix"`), recognizing attribute
+paths ending in `::test` (such as `#[tokio::test]` and
+`#[cfg_attr(test, tokio::test)]`) without ever matching bare `#[test]`.
+Attribute paths are normalized structurally from AST path segments, ignoring
+intervening whitespace and comments (for example `#[tokio :: /* note */ test]`),
+for both direct attributes and single-level `cfg_attr` expansion. The `assert!`, `assert_eq!`, `assert_ne!`,
 `debug_assert!`, `debug_assert_eq!` and `debug_assert_ne!` macros and the print
 family (`println!`, `print!`, `eprintln!`, `eprint!`, `dbg!`) are recognized by
 final path segment (so `std::`/`core::` prefixes match identically). Tautology

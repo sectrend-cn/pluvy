@@ -2,12 +2,12 @@
 
 from tree_sitter import Node
 
-from pluvy.languages.rust.imports import COMMENTS
+from pluvy.languages.rust.imports import COMMENTS, MODULES, PATHS, _path_text
 from pluvy.parsing.treesitter import field, node_text
 
 _ITEMS = frozenset({"attribute_item", "inner_attribute_item"})
 _SKIPPED = frozenset({"attribute_item", "line_comment", "block_comment"})
-_ATTRIBUTE_PATHS = frozenset({"identifier", "scoped_identifier"})
+_ATTRIBUTE_PATHS = frozenset({"identifier"}) | PATHS
 _COMMENTS = COMMENTS
 _CONDITIONAL = "cfg_attr"
 
@@ -64,7 +64,7 @@ def _path(item: Node) -> tuple[str, ...]:
         (child for child in attribute.named_children if child.type in _ATTRIBUTE_PATHS),
         None,
     )
-    return (node_text(target),) if target is not None else ()
+    return (_path_text(target),) if target is not None else ()
 
 
 def _arguments(item: Node) -> Node | None:
@@ -87,5 +87,14 @@ def _groups(arguments: Node) -> tuple[tuple[Node, ...], ...]:
 
 def _group_path(group: tuple[Node, ...]) -> str | None:
     """Spell one conditional argument's attribute path, ignoring its own arguments."""
-    names = [node_text(node) for node in group if node.type == "identifier"]
-    return "::".join(names) if names else None
+    names: list[str] = []
+    for node in group:
+        if node.type in _COMMENTS:
+            continue
+        if node.type in PATHS:
+            names.append(_path_text(node))
+        elif node.type == "identifier":
+            names.append(node_text(node))
+        elif node.type in MODULES:
+            names.append(node_text(node))
+    return "::".join(name for name in names if name) or None

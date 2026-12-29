@@ -9,6 +9,12 @@
       "argument": "value",
       "default_to_annotated_name": true,
       "target": "sibling_method"
+    },
+    {
+      "kind": "assertion_api",
+      "owner": "org.junit.jupiter.api.Assertions",
+      "argument_count": 3,
+      "message_position": "last"
     }
   ]
 }

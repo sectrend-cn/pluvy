@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "id": "jest",
+  "languages": ["javascript", "typescript", "tsx"],
+  "declarations": [
+    {
+      "kind": "test_call_declaration",
+      "call": "it"
+    },
+    {
+      "kind": "test_call_declaration",
+      "call": "test"
+    },
+    {
+      "kind": "expectation_api",
+      "factory": "expect",
+      "factory_evidence": "global",
+      "matcher_evidence": "member_name",
+      "equality_matchers": ["toBe", "toEqual", "toStrictEqual"],
+      "always_true_matchers": ["toBeDefined", "toBeTruthy"],
+      "negated_throw_matchers": ["toThrow"],
+      "snapshot_matchers": ["toMatchInlineSnapshot", "toMatchSnapshot"]
+    }
+  ]
+}

@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "id": "java-static-analysis",
+  "languages": ["java"],
+  "declarations": [
+    {
+      "kind": "annotation_suppression",
+      "annotation": "SuppressFBWarnings",
+      "evidence": "simple_name"
+    },
+    {
+      "kind": "comment_suppression",
+      "marker": "NOSONAR",
+      "case_sensitive": false,
+      "channel": "disabled_types"
+    },
+    {
+      "kind": "comment_suppression",
+      "marker": "CHECKSTYLE: OFF",
+      "case_sensitive": false,
+      "whitespace": "around_colon",
+      "channel": "disabled_types"
+    },
+    {
+      "kind": "comment_suppression",
+      "marker": "noinspection",
+      "case_sensitive": false,
+      "channel": "disabled_types"
+    }
+  ]
+}

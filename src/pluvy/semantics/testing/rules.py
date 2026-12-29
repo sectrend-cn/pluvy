@@ -9,7 +9,13 @@ from pluvy.analysis.context import TreeContext
 from pluvy.analysis.requirements import RuleRequirements
 from pluvy.diagnostics import Finding
 from pluvy.policy.paths import matches
-from pluvy.semantics.testing.contracts import TestAssertion, TestDeclaration, TestSyntax
+from pluvy.semantics.testing.contracts import (
+    ExternalTestSyntax,
+    TestAssertion,
+    TestDeclaration,
+    TestSyntax,
+)
+from pluvy.semantics.testing.evidence import TestEvidence
 from pluvy.semantics.testing.options import TAUTOLOGY, TEST_INTEGRITY, VACUOUS
 
 
@@ -18,6 +24,7 @@ class TestIntegrityRule:
     """Report tautological and vacuous test assertions from current syntax."""
 
     syntax: TestSyntax
+    external: ExternalTestSyntax | None = None
     name: str = "builtin.testing"
     api_version: int = 2
     requirements: RuleRequirements = RuleRequirements()
@@ -26,9 +33,11 @@ class TestIntegrityRule:
     def check(self, context: TreeContext) -> tuple[Finding, ...]:
         if not matches(context.source.path, context.policy.checkers.test_integrity.paths):
             return ()
-        declarations = self.syntax.declarations(context.root)
+        evidence = TestEvidence(self.syntax, self.external)
+        core = self.syntax.declarations(context.root)
+        declarations = evidence.declarations(context, core)
         collected = tuple(
-            (declaration, self.syntax.assertions(declaration.node)) for declaration in declarations
+            (declaration, evidence.assertions(context, declaration)) for declaration in declarations
         )
         owners = self._owners(collected)
         findings: list[Finding] = []
@@ -38,7 +47,7 @@ class TestIntegrityRule:
                 for assertion in assertions
                 if owners.get(assertion.node.id) == declaration.node.id
             )
-            body = self._body_finding(context, declaration.name, declaration.node, assertions)
+            body = self._body_finding(context, evidence, declaration, assertions)
             if body is not None:
                 findings.append(body)
         return tuple(findings)
@@ -86,18 +95,17 @@ class TestIntegrityRule:
     def _body_finding(
         self,
         context: TreeContext,
-        test: str,
-        declaration: Node,
+        evidence: TestEvidence,
+        declaration: TestDeclaration,
         assertions: tuple[TestAssertion, ...],
     ) -> Finding | None:
+        test = declaration.name
         if not assertions:
-            if self.syntax.unrecognized_calls(declaration) or self.syntax.control_statements(
-                declaration
-            ):
+            if evidence.unrecognized_calls(declaration) or evidence.control_statements(declaration):
                 return None
             return self._finding(
                 context,
-                declaration,
+                declaration.node,
                 VACUOUS,
                 "error",
                 f"Test {test} declares no assertion and cannot fail. Add an assertion on "

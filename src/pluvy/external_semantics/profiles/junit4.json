@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "id": "junit4",
+  "languages": ["java"],
+  "declarations": [
+    {
+      "kind": "assertion_api",
+      "owner": "org.junit.Assert",
+      "argument_count": 3,
+      "message_position": "first"
+    },
+    {
+      "kind": "assertion_api",
+      "owner": "junit.framework.TestCase",
+      "argument_count": 3,
+      "message_position": "first"
+    }
+  ]
+}

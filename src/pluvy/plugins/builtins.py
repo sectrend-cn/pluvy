@@ -27,6 +27,7 @@ from pluvy.languages.go.syntax import GoImports, GoMetrics
 from pluvy.languages.go.test_syntax import GoTestSyntax
 from pluvy.languages.java import JavaLanguage
 from pluvy.languages.java.encoding import JavaEncodingSyntax
+from pluvy.languages.java.external_test_syntax import JavaExternalTestSyntax
 from pluvy.languages.java.failure import JavaFailureSyntax
 from pluvy.languages.java.projection import JavaProjection
 from pluvy.languages.java.rules import JavaSuppressions, JavaTypeRule
@@ -35,6 +36,7 @@ from pluvy.languages.java.syntax import JavaDesignSyntax, JavaImports, JavaMetri
 from pluvy.languages.java.test_syntax import JavaTestSyntax
 from pluvy.languages.javascript import JavaScriptLanguage
 from pluvy.languages.javascript.encoding import JavaScriptEncodingSyntax
+from pluvy.languages.javascript.external_test_syntax import JavaScriptExternalTestSyntax
 from pluvy.languages.javascript.failure import JavaScriptFailureSyntax
 from pluvy.languages.javascript.projection import JavaScriptProjection
 from pluvy.languages.javascript.syntax import (
@@ -45,6 +47,7 @@ from pluvy.languages.javascript.syntax import (
 from pluvy.languages.javascript.test_syntax import JavaScriptTestSyntax
 from pluvy.languages.python import PythonLanguage
 from pluvy.languages.python.encoding import PythonEncodingSyntax
+from pluvy.languages.python.external_test_syntax import PythonExternalTestSyntax
 from pluvy.languages.python.failure import PythonFailureSyntax
 from pluvy.languages.python.projection import PythonProjection
 from pluvy.languages.python.rules import PythonImportRule, PythonTypeRule
@@ -53,6 +56,7 @@ from pluvy.languages.python.test_syntax import PythonTestSyntax
 from pluvy.languages.rust import RustLanguage
 from pluvy.languages.rust.change_scopes import RustScopes
 from pluvy.languages.rust.encoding import RustEncodingSyntax
+from pluvy.languages.rust.external_test_syntax import RustExternalTestSyntax
 from pluvy.languages.rust.projection import RustProjection
 from pluvy.languages.rust.rules import RustSuppressions, RustTypeRule
 from pluvy.languages.rust.semantic_syntax import RustSemanticSyntax
@@ -76,6 +80,7 @@ from pluvy.plugins.bundles import BundleRegistry
 from pluvy.plugins.languages import LanguagePlugin
 from pluvy.plugins.profiles import AnalysisProfile
 from pluvy.plugins.registry import AnalyzerRegistry
+from pluvy.plugins.test_bindings import builtin_test_bindings
 from pluvy.policy.type_options import (
     ANNOTATION,
     ASSERTION,
@@ -94,7 +99,7 @@ from pluvy.semantics.options import BOUNDARY, USAGE_RULES
 from pluvy.semantics.projection.contracts import ProjectionSyntax
 from pluvy.semantics.projection.options import GUARDED_PROJECTION
 from pluvy.semantics.projection.rules import GuardedProjectionRule
-from pluvy.semantics.testing.contracts import TestBinding, TestSyntax
+from pluvy.semantics.testing.contracts import ExternalTestSyntax, TestSyntax
 from pluvy.semantics.testing.gate import TestDeletionGate
 from pluvy.semantics.testing.options import TEST_INTEGRITY
 from pluvy.semantics.testing.rules import TestIntegrityRule
@@ -128,6 +133,7 @@ class _Capabilities:
     design: DesignSyntax
     projection: ProjectionSyntax
     testing: TestSyntax
+    external_testing: ExternalTestSyntax | None = None
     scopes: ScopeSyntax | None = None
 
 
@@ -143,28 +149,6 @@ def builtin_languages() -> tuple[LanguagePlugin, ...]:
         JavaLanguage(),
         RustLanguage(),
     )
-
-
-def _builtin_test_bindings() -> dict[Language, TestBinding]:
-    """Bind each builtin grammar to the test syntax that owns its dialect."""
-    javascript = JavaScriptTestSyntax()
-    syntaxes: dict[Language, TestSyntax] = {
-        Language.PYTHON: PythonTestSyntax(),
-        Language.GO: GoTestSyntax(),
-        Language.JAVASCRIPT: javascript,
-        Language.TYPESCRIPT: javascript,
-        Language.TSX: javascript,
-        Language.JAVA: JavaTestSyntax(),
-        Language.RUST: RustTestSyntax(),
-    }
-    bindings: dict[Language, TestBinding] = {}
-    for plugin in builtin_languages():
-        language = plugin.definition.language
-        syntax = syntaxes.get(language)
-        if syntax is None:
-            raise AnalysisError(f"No test syntax registered for {language}")
-        bindings[language] = TestBinding(plugin.parser, syntax)
-    return bindings
 
 
 def builtin_deletion_gate() -> TestDeletionGate:
@@ -189,7 +173,7 @@ def _compose(
         ArchitectureRule(syntax.imports, syntax.resolver),
         ObjectDesignRule(syntax.design),
         GuardedProjectionRule(syntax.projection),
-        TestIntegrityRule(syntax.testing),
+        TestIntegrityRule(syntax.testing, syntax.external_testing),
     )
     for shared in shared_rules:
         bundles.register(shared)
@@ -214,6 +198,7 @@ def _python_analyzer(plugin: LanguagePlugin) -> TypedAnalyzer:
         GrammarDesignSyntax(),
         PythonProjection(),
         PythonTestSyntax(),
+        PythonExternalTestSyntax(),
     )
     required = (
         ANNOTATION.name,
@@ -265,6 +250,7 @@ def _java_analyzer(plugin: LanguagePlugin) -> TypedAnalyzer:
         JavaDesignSyntax(),
         JavaProjection(),
         JavaTestSyntax(),
+        JavaExternalTestSyntax(),
     )
     directives = comments.DirectiveSyntax(frozenset({"line_comment", "block_comment"}), "//")
     rules = (
@@ -291,6 +277,7 @@ def _rust_analyzer(plugin: LanguagePlugin) -> TypedAnalyzer:
         RustDesignSyntax(),
         RustProjection(),
         RustTestSyntax(),
+        RustExternalTestSyntax(),
         RustScopes(semantics),
     )
     directives = comments.DirectiveSyntax(frozenset({"line_comment", "block_comment"}), "//")
@@ -310,6 +297,7 @@ def _javascript_analyzer(plugin: LanguagePlugin) -> TypedAnalyzer:
         GrammarDesignSyntax(),
         JavaScriptProjection(),
         JavaScriptTestSyntax(),
+        JavaScriptExternalTestSyntax(),
     )
     directives = comments.DirectiveSyntax(frozenset({"comment"}), "//")
     rules = (
@@ -329,6 +317,7 @@ def _typescript_analyzer(plugin: LanguagePlugin) -> TypedAnalyzer:
         GrammarDesignSyntax(),
         JavaScriptProjection(),
         JavaScriptTestSyntax(),
+        JavaScriptExternalTestSyntax(),
     )
     directives = comments.DirectiveSyntax(frozenset({"comment"}), "//")
     rules = (
@@ -372,7 +361,7 @@ def tree_parser(language: Language) -> TreeParser:
 def builtin_registry() -> AnalyzerRegistry:
     """Compose isolated analyzer registrations and their typed session capabilities."""
     registry = AnalyzerRegistry()
-    bindings = _builtin_test_bindings()
+    bindings = builtin_test_bindings(builtin_languages())
     for analyzer in builtin_analyzers():
         registry.register(analyzer, bindings[analyzer.definition.language])
     return registry
