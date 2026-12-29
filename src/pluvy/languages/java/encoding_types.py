@@ -16,9 +16,15 @@ class JavaEncodingTypes:
     names: QualifiedNames
 
     def receiver(self, node: Node) -> str:
-        if node.type == "object_creation_expression":
-            return self.annotation(field(node, "type"))
-        symbol = self.names.index.resolve(node)
+        current = node
+        while True:
+            transparent = self.names.syntax.transparent(current)
+            if transparent is None:
+                break
+            current = transparent
+        if current.type == "object_creation_expression":
+            return self.annotation(field(current, "type"))
+        symbol = self.names.index.resolve(current)
         return self.annotation(symbol.annotation) if symbol is not None else ""
 
     def annotation(self, node: Node | None) -> str:

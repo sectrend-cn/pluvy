@@ -1,6 +1,7 @@
 """Python annotation syntax traversal and broad annotation evidence."""
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
 from functools import lru_cache
 
 import tree_sitter_python
@@ -14,6 +15,7 @@ from pluvy.languages.python.import_aliases import (
 )
 from pluvy.languages.python.type_syntax import (
     _LOCAL,
+    _NON_EXPRESSION,
     PythonExternalTypes,
     _expression,
     _name,
@@ -21,7 +23,6 @@ from pluvy.languages.python.type_syntax import (
 )
 from pluvy.parsing.treesitter import field
 
-_NON_EXPRESSION = frozenset({"comment", "line_continuation"})
 _BROAD = frozenset({"Any", "object"})
 _BARE = frozenset(
     {
@@ -44,6 +45,24 @@ _BARE = frozenset(
 )
 
 type _AnnotationIssue = tuple[Node, str]
+
+
+@dataclass(frozen=True)
+class _AnnotationScan:
+    """Annotation issues and erased-type evidence collected in one traversal."""
+
+    issues: tuple[_AnnotationIssue, ...] = ()
+    erased: bool = False
+
+
+def _merge_scans(scans: Iterable[_AnnotationScan]) -> _AnnotationScan:
+    """Combine annotation scans while keeping issue order and any erased match."""
+    issues: list[_AnnotationIssue] = []
+    erased = False
+    for scan in scans:
+        issues.extend(scan.issues)
+        erased = erased or scan.erased
+    return _AnnotationScan(tuple(issues), erased)
 
 
 def _annotations(nodes: tuple[Node, ...]) -> tuple[Node, ...]:
@@ -99,22 +118,25 @@ def _invalid_forward_root(root: Node, statements: tuple[Node, ...]) -> bool:
     )
 
 
-def _forward_issues(
+def _forward_scan(
     annotation: str, aliases: Mapping[str, str], anchor: Node, external: PythonExternalTypes
-) -> tuple[_AnnotationIssue, ...]:
+) -> _AnnotationScan:
     tree = _forward_parser().parse(annotation.encode("utf-8"))
     root = tree.root_node
     statements = tuple(child for child in root.named_children if child.type != "comment")
     if _invalid_forward_root(root, statements):
-        return ((anchor, "Invalid forward type annotation"),)
+        return _AnnotationScan(((anchor, "Invalid forward type annotation"),))
     statement = statements[0]
     if statement.type != "expression_statement" or statement.named_child_count != 1:
-        return ((anchor, "Invalid forward type annotation"),)
+        return _AnnotationScan(((anchor, "Invalid forward type annotation"),))
     expression = statement.named_children[0]
     if expression.type in {"assignment", "augmented_assignment", "yield"}:
-        return ((anchor, "Invalid forward type annotation"),)
-    issues = _annotation_issues(expression, aliases, external)
-    return tuple((anchor, message) for _, message in issues)
+        return _AnnotationScan(((anchor, "Invalid forward type annotation"),))
+    scan = _annotation_scan(expression, aliases, external)
+    return _AnnotationScan(
+        tuple((anchor, message) for _, message in scan.issues),
+        scan.erased,
+    )
 
 
 @lru_cache(maxsize=1)
@@ -151,105 +173,181 @@ def _is_ast_reference(qualified: str) -> bool:
     return qualified.startswith("ast.")
 
 
-def _generic_base_issues(
-    base: Node, qualified: str, arguments: list[Node], external: PythonExternalTypes
-) -> list[_AnnotationIssue]:
+def _written_terminal(node: Node) -> str:
+    """Return the last type name segment exactly as written in source."""
+    node = _expression(node)
+    if node.type in {"identifier", "dotted_name"}:
+        return _text(node).rsplit(".", 1)[-1]
+    if node.type == "attribute":
+        member = field(node, "attribute")
+    elif node.type == "member_type":
+        _, member = _member_type_parts(node)
+    else:
+        return ""
+    return _text(member) if member is not None else ""
+
+
+def _member_type_parts(node: Node) -> tuple[Node | None, Node | None]:
+    children = tuple(child for child in node.named_children if child.type not in _NON_EXPRESSION)
+    if len(children) < 2:
+        return None, None
+    return children[0], children[-1]
+
+
+def _generic_base_scan(
+    base: Node,
+    qualified: str,
+    arguments: list[Node],
+    external: PythonExternalTypes,
+    terminal_evidence: bool,
+) -> _AnnotationScan:
     name = qualified.rsplit(".", 1)[-1]
     issues: list[_AnnotationIssue] = []
     broad = name in _BROAD
-    external_match = external.annotation(qualified, name)
+    external_match = external.annotation(
+        qualified, _written_terminal(base) if terminal_evidence else None
+    )
     if broad or external_match:
         issues.append((base, f"Preserve a concrete contract instead of {name}"))
     if name == "Callable" and _has_ellipsis(arguments):
         issues.append((base, "Preserve Callable parameter types instead of ellipsis"))
-    return issues
+    return _AnnotationScan(tuple(issues), external_match)
 
 
-def _generic_issues(
-    expression: Node, aliases: Mapping[str, str], external: PythonExternalTypes
-) -> tuple[_AnnotationIssue, ...]:
+def _generic_scan(
+    expression: Node,
+    aliases: Mapping[str, str],
+    external: PythonExternalTypes,
+    terminal_evidence: bool,
+) -> _AnnotationScan:
     base, arguments = _generic_parts(expression)
     base = _expression(base) if base is not None else None
     qualified = _name(base, aliases) if base is not None else ""
     name = qualified.rsplit(".", 1)[-1]
     if name == "Literal":
-        return ()
+        return _AnnotationScan()
     if name == "Annotated" and arguments:
-        return _annotation_issues(arguments[0], aliases, external)
-    issues = [issue for arg in arguments for issue in _annotation_issues(arg, aliases, external)]
-    if base is not None:
-        issues.extend(_generic_base_issues(base, qualified, arguments, external))
-    return tuple(issues)
+        return _annotation_scan(arguments[0], aliases, external)
+    scans = [_annotation_scan(arg, aliases, external) for arg in arguments]
+    if base is not None and qualified != _LOCAL:
+        scans.append(_generic_base_scan(base, qualified, arguments, external, terminal_evidence))
+    return _merge_scans(scans)
 
 
-def _string_issues(
+def _string_scan(
     expression: Node, aliases: Mapping[str, str], external: PythonExternalTypes
-) -> tuple[_AnnotationIssue, ...]:
+) -> _AnnotationScan:
     value = _string_value(expression)
     if value is not None:
-        return _forward_issues(value, aliases, expression, external)
-    return tuple(
-        issue
-        for child in expression.named_children
-        if child.type == "interpolation"
-        for issue in _annotation_issues(child, aliases, external)
+        return _forward_scan(value, aliases, expression, external)
+    return _merge_scans(
+        [
+            _annotation_scan(child, aliases, external)
+            for child in expression.named_children
+            if child.type == "interpolation"
+        ]
     )
 
 
-def _lambda_issues(
+def _lambda_scan(
     expression: Node, aliases: Mapping[str, str], external: PythonExternalTypes
-) -> tuple[_AnnotationIssue, ...]:
+) -> _AnnotationScan:
     parameters = field(expression, "parameters")
     shadowed: Mapping[str, str] = _LayeredAliases(
         (_LocalNames(_function_bindings(expression).parameters), aliases)
     )
-    issues: list[_AnnotationIssue] = []
+    scans: list[_AnnotationScan] = []
     if parameters is not None:
         for parameter in parameters.named_children:
             value = field(parameter, "value")
             if value is not None:
-                issues.extend(_annotation_issues(value, aliases, external))
+                scans.append(_annotation_scan(value, aliases, external))
     body = field(expression, "body")
     if body is not None:
-        issues.extend(_annotation_issues(body, shadowed, external))
-    return tuple(issues)
+        scans.append(_annotation_scan(body, shadowed, external))
+    return _merge_scans(scans)
+
+
+def _annotation_scan(
+    expression: Node,
+    aliases: Mapping[str, str],
+    external: PythonExternalTypes,
+    terminal_evidence: bool = True,
+) -> _AnnotationScan:
+    expression = _expression(expression)
+    if expression.type in {"string", "concatenated_string"}:
+        return _string_scan(expression, aliases, external)
+    if expression.type in {"generic_type", "subscript"}:
+        return _generic_scan(expression, aliases, external, terminal_evidence)
+    if expression.type == "lambda":
+        return _lambda_scan(expression, aliases, external)
+    qualified = _name(expression, aliases)
+    if qualified == _LOCAL:
+        return _AnnotationScan()
+    if expression.type in {"attribute", "dotted_name", "member_type"}:
+        return _qualified_scan(expression, qualified, aliases, external, terminal_evidence)
+    named = _named_annotation_scan(expression, qualified, external, terminal_evidence)
+    if named is not None:
+        return named
+    return _merge_scans(
+        [_annotation_scan(child, aliases, external) for child in expression.named_children]
+    )
+
+
+def _qualified_scan(
+    expression: Node,
+    qualified: str,
+    aliases: Mapping[str, str],
+    external: PythonExternalTypes,
+    terminal_evidence: bool,
+) -> _AnnotationScan:
+    receiver = field(expression, "object")
+    anchor = expression
+    if expression.type == "member_type":
+        receiver, member = _member_type_parts(expression)
+        if member is not None:
+            anchor = member
+    scans: list[_AnnotationScan] = []
+    if receiver is not None:
+        scans.append(_annotation_scan(receiver, aliases, external, False))
+    named = _named_annotation_scan(anchor, qualified, external, terminal_evidence)
+    if named is not None:
+        scans.append(named)
+    return _merge_scans(scans)
+
+
+def _named_annotation_scan(
+    expression: Node,
+    qualified: str,
+    external: PythonExternalTypes,
+    terminal_evidence: bool,
+) -> _AnnotationScan | None:
+    written = _written_terminal(expression)
+    name = qualified.rsplit(".", 1)[-1] or written
+    broad = name in _BROAD
+    external_match = external.annotation(qualified, written if terminal_evidence else None)
+    if broad or external_match:
+        return _AnnotationScan(
+            ((expression, f"Preserve a concrete contract instead of {name}"),),
+            external_match,
+        )
+    if name in _BARE:
+        if _is_ast_reference(qualified):
+            return _AnnotationScan()
+        return _AnnotationScan(((expression, f"Supply concrete element types for {name}"),))
+    return None
 
 
 def _annotation_issues(
     expression: Node, aliases: Mapping[str, str], external: PythonExternalTypes
 ) -> tuple[_AnnotationIssue, ...]:
-    expression = _expression(expression)
-    if expression.type in {"string", "concatenated_string"}:
-        return _string_issues(expression, aliases, external)
-    if expression.type in {"generic_type", "subscript"}:
-        return _generic_issues(expression, aliases, external)
-    if expression.type == "lambda":
-        return _lambda_issues(expression, aliases, external)
-    qualified = _name(expression, aliases)
-    if qualified == _LOCAL:
-        return ()
-    named = _named_annotation_issues(expression, qualified, external)
-    if named is not None:
-        return named
-    if expression.type in {"attribute", "dotted_name"}:
-        receiver = field(expression, "object")
-        return _annotation_issues(receiver, aliases, external) if receiver is not None else ()
-    issues: list[_AnnotationIssue] = []
-    for child in expression.named_children:
-        issues.extend(_annotation_issues(child, aliases, external))
-    return tuple(issues)
+    return _annotation_scan(expression, aliases, external).issues
 
 
-def _named_annotation_issues(
-    expression: Node, qualified: str, external: PythonExternalTypes
-) -> tuple[_AnnotationIssue, ...] | None:
-    name = qualified.rsplit(".", 1)[-1]
-    broad = name in _BROAD
-    external_match = external.annotation(qualified, name)
-    if broad or external_match:
-        return ((expression, f"Preserve a concrete contract instead of {name}"),)
-    if name in _BARE:
-        if _is_ast_reference(qualified):
-            return ()
-        return ((expression, f"Supply concrete element types for {name}"),)
-    return None
+def _erased_annotation(
+    expression: Node, aliases: Mapping[str, str], external: PythonExternalTypes
+) -> bool:
+    """Report whether any annotation name matches an enabled erased type."""
+    if expression.has_error:
+        return False
+    return _annotation_scan(expression, aliases, external).erased
