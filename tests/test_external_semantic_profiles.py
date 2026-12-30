@@ -170,6 +170,19 @@ def _profile_json(
         _profile_json('{"kind":"sibling_method_reference","annotation":"a..A","argument":"value"}'),
         _profile_json('{"kind":"sibling_method_reference","annotation":".a.A","argument":"value"}'),
         _profile_json('{"kind":"sibling_method_reference","annotation":"a.A.","argument":"value"}'),
+        _profile_json(
+            '{"kind":"sibling_method_reference","annotation":"org.junit::MethodSource",'
+            '"argument":"value"}'
+        ),
+        _profile_json(
+            '{"kind":"sibling_method_reference","annotation":"vendor.(Test)","argument":"value"}'
+        ),
+        _profile_json(
+            '{"kind":"sibling_method_reference",'
+            '"annotation":"org.junit.jupiter.params.provider.MethodSource()",'
+            '"argument":"value"}'
+        ),
+        _profile_json('{"kind":"sibling_method_reference","annotation":"a.b ","argument":"value"}'),
         _profile_json('{"kind":"sibling_method_reference","annotation":"a.A","argument":""}'),
         _profile_json('{"kind":"other","annotation":"a.A","argument":"value"}'),
         _profile_json(
@@ -202,6 +215,24 @@ def _profile_json(
 def test_invalid_profile_documents_are_rejected(payload: str) -> None:
     with pytest.raises(ValidationError):
         ExternalProfile.model_validate_json(payload)
+
+
+@pytest.mark.parametrize(
+    "annotation",
+    (
+        "org.junit.jupiter.params.provider.MethodSource",
+        "com.example.Outer$Inner",
+    ),
+)
+def test_sibling_method_reference_accepts_qualified_annotation_names(annotation: str) -> None:
+    profile = ExternalProfile.model_validate_json(
+        _profile_json(
+            f'{{"kind":"sibling_method_reference","annotation":"{annotation}","argument":"value"}}'
+        )
+    )
+    declaration = profile.declarations[0]
+    assert isinstance(declaration, SiblingMethodReference)
+    assert declaration.annotation == annotation
 
 
 def test_document_rejects_inline_profiles_while_policy_runtime_accepts_them() -> None:

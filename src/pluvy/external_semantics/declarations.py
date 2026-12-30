@@ -57,7 +57,7 @@ class SiblingMethodReference(Contract):
     """Declare an annotation argument whose literals reference a sibling method."""
 
     kind: Literal["sibling_method_reference"] = "sibling_method_reference"
-    annotation: str
+    annotation: AnnotationName
     argument: str = Field(min_length=1)
     default_to_annotated_name: bool = False
     target: Literal["sibling_method"] = "sibling_method"
@@ -65,18 +65,9 @@ class SiblingMethodReference(Contract):
     @field_validator("annotation")
     @classmethod
     def validate_annotation(cls, value: str) -> str:
-        """Require a fully qualified annotation name without empty segments or wildcards."""
-        segments = value.split(".")
-        invalid = (
-            len(segments) < 2
-            or any(not segment for segment in segments)
-            or any(character.isspace() or character in "*?" for character in value)
-        )
-        if invalid:
-            raise ValueError(
-                "Annotation names must be qualified names without empty segments, "
-                "whitespace or wildcards"
-            )
+        """Require a qualified annotation name with at least two identifier segments."""
+        if len(value.split(".")) < 2:
+            raise ValueError("Annotation names must be qualified names")
         return value
 
 
@@ -196,6 +187,14 @@ class AssertionApi(Contract):
     evidence: Literal["resolved"] = "resolved"
     argument_count: Literal[3] = 3
     message_position: Literal["first", "last"]
+
+    @field_validator("argument_count", mode="before")
+    @classmethod
+    def validate_argument_count(cls, value: int) -> Literal[3]:
+        """Require the literal JSON integer argument count 3."""
+        if type(value) is int and value == 3:
+            return 3
+        raise ValueError("Assertion API argument_count must be the integer 3")
 
 
 class RaisesApi(Contract):

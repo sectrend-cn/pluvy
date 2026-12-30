@@ -230,6 +230,10 @@ def test_test_declarations_construct_with_typed_defaults() -> None:
     (
         '{"kind":"assertion_api","owner":"a.Assert","message_position":"middle"}',
         '{"kind":"assertion_api","owner":"a.Assert","message_position":"last","argument_count":2}',
+        '{"kind":"assertion_api","owner":"a.Assert","message_position":"last","argument_count":3.0}',
+        '{"kind":"assertion_api","owner":"a.Assert","message_position":"last","argument_count":true}',
+        '{"kind":"assertion_api","owner":"a.Assert","message_position":"last","argument_count":"3"}',
+        '{"kind":"assertion_api","owner":"a.Assert","message_position":"last","argument_count":4}',
         '{"kind":"test_attribute","path":"a::test","evidence":"path_and_suffix"}',
         '{"kind":"raises_api","call":"a.raises","evidence":"resolved"}',
         '{"kind":"test_call_declaration","call":"it","evidence":"member"}',
@@ -242,6 +246,24 @@ def test_test_declarations_reject_fixed_literal_variants(payload: str) -> None:
             + payload
             + "]}"
         )
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    (
+        "",
+        ',"argument_count":3',
+    ),
+)
+def test_assertion_api_accepts_required_integer_argument_count(arguments: str) -> None:
+    profile = ExternalProfile.model_validate_json(
+        '{"schema_version":1,"id":"assertion","languages":["java"],"declarations":['
+        '{"kind":"assertion_api","owner":"pkg.Assert","message_position":"last"'
+        f"{arguments}}}]}}"
+    )
+    declaration = profile.declarations[0]
+    assert isinstance(declaration, AssertionApi)
+    assert declaration.argument_count == 3
 
 
 def test_profile_parses_mixed_test_declaration_kinds() -> None:
