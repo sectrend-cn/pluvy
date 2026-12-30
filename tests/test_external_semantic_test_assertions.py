@@ -461,6 +461,210 @@ def test_java_custom_field_access_assertion_receivers_record_only_exact_owner_li
     )
 
 
+_JUNIT4_SUBCLASS = (
+    "import org.junit.jupiter.api.Test;\n"
+    "import static org.junit.Assert.assertEquals;\n"
+    "class SampleTest extends org.junit.Assert {\n"
+    "{declaration}"
+    "  @Test\n"
+    "  void checkValue() {\n"
+    '    Object status = "FAIL";\n'
+    "{calls}"
+    "  }\n"
+    "}\n"
+)
+
+
+def _subclass(declaration: str, calls: str) -> str:
+    """Build a JUnit 4 subclass whose test method places ``calls`` from line 8 onward."""
+    return _JUNIT4_SUBCLASS.replace("{declaration}", declaration).replace("{calls}", calls)
+
+
+_BARE_CALL = '    assertEquals("OK", status, status);\n'
+_THIS_CALL = '    this.assertEquals("OK", status, status);\n'
+
+
+def _declaration(parameters: str) -> str:
+    return f"  public static void assertEquals({parameters}) {{}}\n"
+
+
+@pytest.mark.parametrize(
+    ("declaration", "expected_lines"),
+    [
+        pytest.param(
+            _declaration("String expected, Object actual, Object detail"),
+            [],
+            id="hiding-declaration-displaces-inherited-and-static-import",
+        ),
+        pytest.param(
+            _declaration("int expected, int actual, int delta"),
+            [8, 9],
+            id="int-overload-cannot-bind-string-message",
+        ),
+        pytest.param(
+            _declaration("double expected, double actual, double tolerance"),
+            [8, 9],
+            id="double-overload-cannot-bind-string-message",
+        ),
+        pytest.param(
+            _declaration("Boolean flag, Object actual, Object detail"),
+            [8, 9],
+            id="boolean-wrapper-overload-cannot-bind-string-message",
+        ),
+        pytest.param(
+            _declaration("String message, Integer actual, Integer detail"),
+            [],
+            id="unknown-identifier-arguments-never-exclude-declaration",
+        ),
+        pytest.param(
+            _declaration("String message, Object actual, Object... details"),
+            [],
+            id="variable-arity-declaration-may-bind",
+        ),
+        pytest.param(
+            _declaration("boolean... flags, Object actual, Object detail"),
+            [8, 9],
+            id="variable-arity-element-rejects-string-message",
+        ),
+        pytest.param(
+            _declaration("String expected, Object actual, Object detail")
+            + _declaration("int expected, int actual, int delta"),
+            [],
+            id="any-may-bind-declaration-displaces",
+        ),
+        pytest.param(
+            _declaration("String expected, Object actual, Object detail, String note"),
+            [8, 9],
+            id="other-arity-declaration-is-ignored",
+        ),
+        pytest.param(
+            "  public static void assertSame(String expected, Object actual, Object detail) {}\n",
+            [8, 9],
+            id="other-name-declaration-is-ignored",
+        ),
+    ],
+)
+def test_java_enclosing_declaration_displaces_inherited_assertion_only_when_it_may_bind(
+    declaration: str, expected_lines: list[int]
+) -> None:
+    for calls, lines in (
+        (_BARE_CALL + _THIS_CALL, expected_lines),
+        (_BARE_CALL, expected_lines[:1]),
+        (_THIS_CALL, expected_lines[:1]),
+    ):
+        code = _subclass(declaration, calls)
+        findings = _findings("SampleTest.java", Language.JAVA, code, Policy())
+        assert _test_findings(findings) == tuple(
+            ("test.tautology", line, "error") for line in lines
+        )
+
+
+def test_java_instance_overload_displaces_inherited_assertion() -> None:
+    declaration = "  public void assertEquals(String label, int expected, int actual) {}\n"
+    calls = '    assertEquals("OK", 1, 1);\n    this.assertEquals("OK", 1, 1);\n'
+    control = _subclass(declaration.replace("assertEquals", "checkEqual"), calls)
+    hidden = _subclass(declaration, calls)
+    assert _test_findings(_findings("SampleTest.java", Language.JAVA, control, Policy())) == (
+        ("test.tautology", 8, "error"),
+        ("test.tautology", 9, "error"),
+    )
+    assert _test_findings(_findings("SampleTest.java", Language.JAVA, hidden, Policy())) == ()
+
+
+def test_java_outer_type_declaration_displaces_plain_inner_class_bare_calls_only() -> None:
+    def sample(inner: str, calls: str) -> str:
+        return (
+            "import org.junit.jupiter.api.Test;\n"
+            "import static org.junit.Assert.assertEquals;\n"
+            "class SampleTest extends org.junit.Assert {\n"
+            "  public static void assertEquals(String expected, Object actual, Object detail) {}\n"
+            f"  class Inner{inner} {{\n"
+            "    @Test\n"
+            "    void checkValue() {\n"
+            '      Object status = "FAIL";\n'
+            f"{calls}"
+            "    }\n"
+            "  }\n"
+            "}\n"
+        )
+
+    calls = (
+        '      assertEquals("OK", status, status);\n'
+        '      this.assertEquals("OK", status, status);\n'
+    )
+    plain = sample("", calls)
+    inheriting = sample(" extends org.junit.Assert", calls)
+    assert _test_findings(_findings("SampleTest.java", Language.JAVA, plain, Policy())) == ()
+    assert _test_findings(_findings("SampleTest.java", Language.JAVA, inheriting, Policy())) == (
+        ("test.tautology", 9, "error"),
+        ("test.tautology", 10, "error"),
+    )
+
+
+def test_java_sibling_type_declaration_does_not_displace_inherited_assertion() -> None:
+    code = (
+        "import org.junit.jupiter.api.Test;\n"
+        "import static org.junit.Assert.assertEquals;\n"
+        "class OtherTest extends org.junit.Assert {\n"
+        "  public static void assertEquals(String expected, Object actual, Object detail) {}\n"
+        "}\n"
+        "class SampleTest extends org.junit.Assert {\n"
+        "  @Test\n"
+        "  void checkValue() {\n"
+        '    Object status = "FAIL";\n'
+        '    assertEquals("OK", status, status);\n'
+        "  }\n"
+        "}\n"
+    )
+    assert _test_findings(_findings("SampleTest.java", Language.JAVA, code, Policy())) == (
+        ("test.tautology", 10, "error"),
+    )
+
+
+def test_java_jupiter_subclass_declaration_displaces_message_last_assertion() -> None:
+    code = (
+        "import org.junit.jupiter.api.Test;\n"
+        "import static org.junit.jupiter.api.Assertions.assertEquals;\n"
+        "class SampleTest extends org.junit.jupiter.api.Assertions {\n"
+        "  public static void assertEquals(Object expected, Object actual, String detail) {}\n"
+        "  @Test\n"
+        "  void checkValue() {\n"
+        '    Object status = "FAIL";\n'
+        '    assertEquals(status, status, "OK");\n'
+        "  }\n"
+        "}\n"
+    )
+    assert _test_findings(_findings("SampleTest.java", Language.JAVA, code, Policy())) == ()
+    overload = code.replace(
+        "(Object expected, Object actual, String detail)",
+        "(int expected, int actual, int delta)",
+    )
+    assert _test_findings(_findings("SampleTest.java", Language.JAVA, overload, Policy())) == (
+        ("test.tautology", 8, "error"),
+    )
+
+
+def test_java_displaced_call_records_no_assertion_api_liveness() -> None:
+    junit4 = _configured(
+        "custom-junit4",
+        "java",
+        (AssertionApi(owner="org.junit.Assert", message_position="first"),),
+        origin="external_semantics/junit4.json",
+    )
+    policy = _policy(junit4, disable=("junit4",))
+    hiding = _subclass(_declaration("String expected, Object actual, Object detail"), _BARE_CALL)
+    overload = _subclass(_declaration("int expected, int actual, int delta"), _BARE_CALL)
+    key = ("external_semantics/junit4.json", "custom-junit4", 0)
+    for code, expected in (
+        (hiding, ((), frozenset())),
+        (overload, ((("test.tautology", 8, "error"),), frozenset({key}))),
+    ):
+        session = AnalysisSession(policy)
+        source = Source("SampleTest.java", code.encode(), Language.JAVA)
+        findings = builtin_registry().analyze_sources((source,), policy, session=session)
+        assert (_test_findings(findings), session.external_semantic_usage.matched()) == expected
+
+
 def test_python_raises_api_generates_raises_assertion_and_keeps_assert_raises_core() -> None:
     pytest_code = "def test_failure():\n    with pytest.raises(ValueError):\n        fail()\n"
     unittest_code = (
