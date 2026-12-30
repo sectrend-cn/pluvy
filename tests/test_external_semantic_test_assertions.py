@@ -134,6 +134,194 @@ def test_java_three_argument_message_position_refines_mirrored_assertions(
     )
 
 
+@pytest.mark.parametrize(
+    ("code", "expected_assertions"),
+    [
+        pytest.param(
+            "import org.junit.jupiter.api.Assertions;\n"
+            "class SampleTest {\n"
+            "  static class Assertions {\n"
+            "    static void assertEquals(int left, int right, String message) {}\n"
+            "  }\n"
+            "  @Test\n"
+            "  void checked() {\n"
+            '    Assertions.assertEquals(week, week, "same");\n'
+            "  }\n"
+            "}\n",
+            [("assertion", False)],
+            id="member-type-shadow",
+        ),
+        pytest.param(
+            "import org.junit.jupiter.api.Assertions;\n"
+            "class Outer {\n"
+            "  static class Assertions {\n"
+            "    static void assertEquals(int left, int right, String message) {}\n"
+            "  }\n"
+            "  static class Inner {\n"
+            "    @Test\n"
+            "    void checked() {\n"
+            '      Assertions.assertEquals(week, week, "same");\n'
+            "    }\n"
+            "  }\n"
+            "}\n",
+            [("assertion", False)],
+            id="enclosing-member-type-shadow",
+        ),
+        pytest.param(
+            "import static org.junit.jupiter.api.Assertions.assertEquals;\n"
+            "class SampleTest {\n"
+            "  static void assertEquals(int left, int right, String message) {}\n"
+            "  @Test\n"
+            "  void checked() {\n"
+            '    assertEquals(week, week, "same");\n'
+            "  }\n"
+            "}\n",
+            [("assertion", False)],
+            id="member-method-shadow",
+        ),
+        pytest.param(
+            "import static org.junit.jupiter.api.Assertions.*;\n"
+            "class Outer {\n"
+            "  static void assertEquals(int left, int right, String message) {}\n"
+            "  static class Inner {\n"
+            "    @Test\n"
+            "    void checked() {\n"
+            '      assertEquals(week, week, "same");\n'
+            "    }\n"
+            "  }\n"
+            "}\n",
+            [("assertion", False)],
+            id="enclosing-member-method-shadow-wildcard",
+        ),
+        pytest.param(
+            "import static org.junit.jupiter.api.Assertions.assertEquals;\n"
+            "class SampleTest {\n"
+            "  static void assertEquals(int left) {}\n"
+            "  @Test\n"
+            "  void checked() {\n"
+            '    assertEquals(week, week, "same");\n'
+            "  }\n"
+            "}\n",
+            [("assertion", False)],
+            id="member-method-overload-shadow",
+        ),
+    ],
+)
+def test_java_shadowed_assertion_names_stay_outside_declared_assertion_apis(
+    code: str, expected_assertions: list[tuple[str, bool]]
+) -> None:
+    policy = Policy()
+    findings = _findings("SampleTest.java", Language.JAVA, code, policy)
+    assert _test_findings(findings) == ()
+    assertions = _assertions("SampleTest.java", Language.JAVA, code, policy)
+    assert [(assertion.kind, assertion.mirrored) for assertion in assertions] == (
+        expected_assertions
+    )
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        pytest.param(
+            "import org.junit.jupiter.api.Assertions;\n"
+            "class SampleTest {\n"
+            "  @Test\n"
+            "  void checked() {\n"
+            '    Assertions.assertEquals(week, week, "same");\n'
+            "  }\n"
+            "}\n",
+            id="identifier-receiver",
+        ),
+        pytest.param(
+            "import static org.junit.jupiter.api.Assertions.assertEquals;\n"
+            "class SampleTest {\n"
+            "  @Test\n"
+            "  void checked() {\n"
+            '    assertEquals(week, week, "same");\n'
+            "  }\n"
+            "}\n",
+            id="static-import",
+        ),
+        pytest.param(
+            "import static org.junit.jupiter.api.Assertions.assertSame;\n"
+            "class SampleTest {\n"
+            "  @Test\n"
+            "  void checked() {\n"
+            '    assertSame(week, week, "same");\n'
+            "  }\n"
+            "}\n",
+            id="static-import-assert-same",
+        ),
+    ],
+)
+def test_java_unshadowed_declared_assertion_calls_report_tautologies(code: str) -> None:
+    policy = Policy()
+    findings = _findings("SampleTest.java", Language.JAVA, code, policy)
+    assert _test_findings(findings) == (("test.tautology", 5, "error"),)
+    assertions = _assertions("SampleTest.java", Language.JAVA, code, policy)
+    assert [(assertion.kind, assertion.mirrored) for assertion in assertions] == [
+        ("assertion", True)
+    ]
+
+
+@pytest.mark.parametrize("superclass", ("org.junit.Assert", "junit.framework.TestCase"))
+@pytest.mark.parametrize("method", ("assertEquals", "assertSame"))
+def test_java_different_arity_member_overload_keeps_inherited_assertion(
+    superclass: str, method: str
+) -> None:
+    code = (
+        f"public class SampleTest extends {superclass} {{\n"
+        f"  void {method}(int n) {{}}\n"
+        "  @org.junit.Test\n"
+        "  public void testValue() {\n"
+        "    Object x = this;\n"
+        f'    {method}("same", x, x);\n'
+        f'    this.{method}("same", x, x);\n'
+        "  }\n"
+        "}\n"
+    )
+    policy = Policy()
+    findings = _findings("SampleTest.java", Language.JAVA, code, policy)
+    assert _test_findings(findings) == (
+        ("test.tautology", 6, "error"),
+        ("test.tautology", 7, "error"),
+    )
+    assert [
+        (assertion.kind, assertion.mirrored)
+        for assertion in _assertions("SampleTest.java", Language.JAVA, code, policy)
+    ] == [("assertion", True), ("assertion", True)]
+
+
+@pytest.mark.parametrize("superclass", ("org.junit.Assert", "junit.framework.TestCase"))
+@pytest.mark.parametrize("method", ("assertEquals", "assertSame"))
+def test_java_outer_type_member_method_does_not_shadow_inner_inherited_assertion(
+    superclass: str, method: str
+) -> None:
+    code = (
+        "class Outer {\n"
+        f"  static void {method}(String why, Object a, Object b) {{}}\n"
+        f"  static class Inner extends {superclass} {{\n"
+        "    @org.junit.Test\n"
+        "    public void testValue() {\n"
+        "      Object x = this;\n"
+        f'      {method}("same", x, x);\n'
+        f'      this.{method}("same", x, x);\n'
+        "    }\n"
+        "  }\n"
+        "}\n"
+    )
+    policy = Policy()
+    findings = _findings("SampleTest.java", Language.JAVA, code, policy)
+    assert _test_findings(findings) == (
+        ("test.tautology", 7, "error"),
+        ("test.tautology", 8, "error"),
+    )
+    assert [
+        (assertion.kind, assertion.mirrored)
+        for assertion in _assertions("SampleTest.java", Language.JAVA, code, policy)
+    ] == [("assertion", True), ("assertion", True)]
+
+
 def test_java_multi_owner_three_argument_call_records_liveness_without_tautology() -> None:
     junit4 = _configured(
         "custom-junit4",

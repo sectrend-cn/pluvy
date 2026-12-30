@@ -143,11 +143,20 @@ class JavaAnnotationResolution:
         """Report a top-level type declaration in the file matching the simple name."""
         return self._declares_type(self.context.root, simple)
 
-    def shadowed_by_member_type(self, annotation: Node, simple: str) -> bool:
+    def shadowed_by_member_type(self, node: Node, simple: str) -> bool:
         """Report an enclosing member type declaration shadowing the simple name."""
-        current = annotation.parent
+        current = node.parent
         while current is not None:
             if current.type in _TYPE_BODIES and self._declares_type(current, simple):
+                return True
+            current = current.parent
+        return False
+
+    def shadowed_by_member_method(self, node: Node, name: str) -> bool:
+        """Report an enclosing member method declaration shadowing a bare call name."""
+        current = node.parent
+        while current is not None:
+            if current.type in _TYPE_BODIES and self._declares_method(current, name):
                 return True
             current = current.parent
         return False
@@ -176,5 +185,16 @@ class JavaAnnotationResolution:
             elif child.type in _TYPE_DECLARATIONS:
                 name = field(child, "name")
                 if name is not None and spelling(name, self.context.source) == simple:
+                    return True
+        return False
+
+    def _declares_method(self, container: Node, name: str) -> bool:
+        for child in container.named_children:
+            if child.type == "enum_body_declarations":
+                if self._declares_method(child, name):
+                    return True
+            elif child.type == "method_declaration":
+                declared = field(child, "name")
+                if declared is not None and spelling(declared, self.context.source) == name:
                     return True
         return False

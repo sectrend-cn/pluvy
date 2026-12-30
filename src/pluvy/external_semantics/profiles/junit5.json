@@ -15,6 +15,26 @@
       "owner": "org.junit.jupiter.api.Assertions",
       "argument_count": 3,
       "message_position": "last"
+    },
+    {
+      "kind": "test_annotation",
+      "annotation": "org.junit.jupiter.params.ParameterizedTest",
+      "evidence": "resolved"
+    },
+    {
+      "kind": "test_annotation",
+      "annotation": "org.junit.jupiter.api.RepeatedTest",
+      "evidence": "resolved"
+    },
+    {
+      "kind": "test_annotation",
+      "annotation": "org.junit.jupiter.api.TestFactory",
+      "evidence": "resolved"
+    },
+    {
+      "kind": "test_annotation",
+      "annotation": "org.junit.jupiter.api.TestTemplate",
+      "evidence": "resolved"
     }
   ]
 }

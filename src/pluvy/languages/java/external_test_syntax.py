@@ -13,7 +13,7 @@ from pluvy.external_semantics.views import (
     IndexedTestAnnotation,
     LanguageExternalSemantics,
 )
-from pluvy.languages.java.annotation_resolution import JavaAnnotationResolution, JavaImports
+from pluvy.languages.java.annotation_resolution import JavaAnnotationResolution
 from pluvy.languages.java.test_syntax import (
     _ASSERTION_PREFIX,
     _EQUALITY_ASSERTIONS,
@@ -29,7 +29,7 @@ from pluvy.source import Language
 _ANONYMOUS_SUPERCLASS = "<anonymous>"
 
 
-def _superclass_fqn(enclosing: Node, imports: JavaImports) -> str | None:
+def _superclass_fqn(enclosing: Node, resolution: JavaAnnotationResolution) -> str | None:
     superclass = field(enclosing, "superclass")
     if superclass is None:
         return None
@@ -39,7 +39,11 @@ def _superclass_fqn(enclosing: Node, imports: JavaImports) -> str | None:
     parent = children[0]
     text = node_text(parent)
     if parent.type == "type_identifier":
-        return imports.type_imports.get(text, text)
+        if resolution.shadowed_by_member_type(parent, text) or resolution.declares_top_level_type(
+            text
+        ):
+            return text
+        return resolution.imports.type_imports.get(text, text)
     return text
 
 
@@ -102,6 +106,8 @@ class _AssertionResolution:
         inherited = self._inherited_superclasses(call)
         if inherited:
             return (*imports.static_members.get(name, ()), *inherited)
+        if self.resolution.shadowed_by_member_method(call, name):
+            return ()
         members = imports.static_members.get(name, ())
         if members:
             return members
@@ -109,7 +115,10 @@ class _AssertionResolution:
 
     def _receiver_candidates(self, receiver: Node, call: Node) -> tuple[str, ...]:
         if receiver.type == "identifier":
-            imported = self.resolution.imports.type_imports.get(node_text(receiver))
+            simple = node_text(receiver)
+            if self.resolution.shadowed_by_member_type(receiver, simple):
+                return ()
+            imported = self.resolution.imports.type_imports.get(simple)
             return () if imported is None else (imported,)
         if receiver.type == "field_access":
             return (node_text(receiver),)
@@ -117,7 +126,7 @@ class _AssertionResolution:
             frame = next(iter(_class_chain(call)), None)
             if frame is None:
                 return ()
-            superclass = _superclass_fqn(frame, self.resolution.imports)
+            superclass = _superclass_fqn(frame, self.resolution)
             return () if superclass is None else (superclass,)
         return ()
 
@@ -127,7 +136,7 @@ class _AssertionResolution:
             if frame is None:
                 superclasses.append(_ANONYMOUS_SUPERCLASS)
                 continue
-            superclass = _superclass_fqn(frame, self.resolution.imports)
+            superclass = _superclass_fqn(frame, self.resolution)
             if superclass is not None:
                 superclasses.append(superclass)
         return tuple(superclasses)
