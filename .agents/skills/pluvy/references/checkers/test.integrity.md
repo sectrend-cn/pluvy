@@ -101,6 +101,21 @@ no explicit receiver, any superclass in that chain that is not a known JUnit API
 leaves the source unresolved (explicit API receivers still resolve from the
 receiver itself, and `this.` inspects only the nearest enclosing class), so when
 a Java call's source cannot be resolved, its three-argument form is not judged.
+A same-name three-parameter method declared by the innermost enclosing type that
+owns the name (static or instance; a bare call climbs outward only through plain
+classes that neither declare nor inherit the name, while `this.` inspects only the
+nearest type) displaces the inherited API and the static import before that
+resolution, because Java binds the simple name within that type first: an
+identical signature hides the inherited assertion, any other applicable signature
+overloads it, and the declaration shadows a static import. A declaration stops displacing only when a
+literal argument provably cannot reach its declared parameter through invocation
+conversion — a string message against `assertEquals(int, int, int)`, `1` against
+`Long`, `'c'` against `String`, `1.0f` against `Double`, or a string against the
+element type of a variable-arity parameter — so such calls keep the inherited
+interpretation and stay judged. Identifiers, calls, casts and other non-literal
+arguments never exclude a declaration, a less specific declaration still displaces
+a more specific inherited assertion, and declared variable types are not
+resolved; those calls are not judged.
 Comments and explicit backslash line continuations inside Python `assert`
 statements and `assert*` calls do not affect operand recognition. Assertions and
 calls anywhere inside the body, including uncalled nested functions and closures,

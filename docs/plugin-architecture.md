@@ -171,7 +171,15 @@ package. `JavaAnnotationResolution` (`languages/java/annotation_resolution.py`,
 backed by `JavaImports`) is the single canonical resolver for Java annotation
 names against compilation-unit imports and enclosing member-type shadowing,
 shared by `languages/java/annotation_references.py`, `languages/java/rules.py`
-and `languages/java/external_test_syntax.py`. `JavaSemanticSyntax.for_session()`
+and `languages/java/external_test_syntax.py`. `JavaOverloadEvidence`
+(`languages/java/overload_evidence.py`) proves from literal argument syntax alone
+whether a same-name method declared by an enclosing type can no longer bind a
+call's arguments through invocation conversion, so `JavaExternalTestSyntax` lets
+such a declaration displace inherited assertion APIs and static imports for bare
+and `this.` three-argument calls—climbing outward only through plain enclosing
+classes that neither declare nor inherit the name—while keeping valid overloads
+such as `assertEquals(int, int, int)` under the inherited interpretation.
+`JavaSemanticSyntax.for_session()`
 shallow-copies (`copy.copy`) the composed adapter—preserving subclasses and
 instance configuration—and resets both an independent session-scoped
 `_overload_tables` cache (grouped by snapshot root `context.root.id` and
