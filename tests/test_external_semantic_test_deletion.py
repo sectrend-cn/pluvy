@@ -28,6 +28,7 @@ from pluvy.languages.rust.external_test_syntax import RustExternalTestSyntax
 from pluvy.languages.rust.plugin import RustLanguage
 from pluvy.languages.rust.test_syntax import RustTestSyntax
 from pluvy.parsing.treesitter import TreeParser
+from pluvy.plugins.builtins import builtin_registry
 from pluvy.policy.models import Policy
 from pluvy.semantics.testing.contracts import TestBinding as _TestBinding
 from pluvy.semantics.testing.gate import TestDeletionGate as _TestDeletionGate
@@ -60,6 +61,24 @@ class _Bindings:
 
     def binding_for(self, language: Language) -> _TestBinding | None:
         return self.bindings.get(language)
+
+    def validate_external_semantics(self, policy: Policy) -> None: ...
+
+
+class _GuardedBindings:
+    """Record semantic validation calls and optionally reject with AnalysisError."""
+
+    def __init__(self, failure: AnalysisError | None = None) -> None:
+        self.failure = failure
+        self.validated: list[Policy] = []
+
+    def binding_for(self, language: Language) -> _TestBinding | None:
+        return _bindings().binding_for(language)
+
+    def validate_external_semantics(self, policy: Policy) -> None:
+        self.validated.append(policy)
+        if self.failure is not None:
+            raise self.failure
 
 
 def _configured(
@@ -301,6 +320,68 @@ def test_rejecting_baseline_parser_does_not_emit_syntax_warning(
     assert "unavailable" in deleted_findings[0].message
     assert paired_findings == ()
     assert not any("rejected under policy" in record.getMessage() for record in caplog.records)
+
+
+@pytest.mark.parametrize("paired", [False, True], ids=["deleted", "paired"])
+def test_external_semantic_failure_precedes_snapshot_parsing(
+    monkeypatch: pytest.MonkeyPatch, paired: bool
+) -> None:
+    calls: Counter[tuple[str, bytes]] = Counter()
+    _counted_parsers(monkeypatch, calls)
+    failure = AnalysisError("external semantics rejected")
+    gate = _TestDeletionGate(_GuardedBindings(failure=failure))
+    deleted = Source("SampleTest.java", b"class SampleTest {}\n", Language.JAVA)
+    baseline = Source("SampleTest.java", b"class SampleTest {}\n", Language.JAVA)
+    current = Source("SampleTest.java", b"class SampleTest { int x; }\n", Language.JAVA)
+    with pytest.raises(AnalysisError) as raised:
+        if paired:
+            findings = gate.evaluate((), (baseline,), (current,), ("SampleTest.java",), Policy())
+        else:
+            findings = gate.evaluate((deleted,), (), (), (), Policy())
+        pytest.fail(f"expected AnalysisError, got {findings!r}")
+    assert raised.value is failure
+    assert calls == Counter()
+
+
+def test_disabled_deletion_checker_still_validates_external_semantics(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: Counter[tuple[str, bytes]] = Counter()
+    _counted_parsers(monkeypatch, calls)
+    failure = AnalysisError("external semantics rejected")
+    bindings = _GuardedBindings(failure=failure)
+    policy = Policy.model_validate_json('{"checkers":{"test.deletion":{"enabled":false}}}')
+    gate = _TestDeletionGate(bindings)
+    deleted = Source("test_sample.py", b"def test_alpha():\n    assert True\n", Language.PYTHON)
+    with pytest.raises(AnalysisError) as raised:
+        findings = gate.evaluate((deleted,), (), (), (), policy)
+        pytest.fail(f"expected AnalysisError, got {findings!r}")
+    assert raised.value is failure
+    assert bindings.validated == [policy]
+    assert calls == Counter()
+
+
+def test_builtin_gate_rejects_unsupported_project_declaration(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: Counter[tuple[str, bytes]] = Counter()
+    _counted_parsers(monkeypatch, calls)
+    profile = _configured("custom", "python", (_TestAnnotation(annotation="example.SpecTest"),))
+    gate = _TestDeletionGate(builtin_registry())
+    deleted = Source(
+        "test_sample.py",
+        b"def test_alpha():\n    assert True\n",
+        Language.PYTHON,
+    )
+    with pytest.raises(AnalysisError) as raised:
+        findings = gate.evaluate((deleted,), (), (), (), _policy(profile))
+        pytest.fail(f"expected AnalysisError, got {findings!r}")
+    assert str(raised.value) == (
+        "External semantic capability failure (origin='external_semantics/custom.json', "
+        "profile='custom', index=0, language='python', kind='test_annotation', "
+        "variant='resolved'): unsupported declaration"
+    )
+    assert calls == Counter()
 
 
 def _git(root: Path, *arguments: str) -> None:

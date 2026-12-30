@@ -12,6 +12,7 @@ from pluvy.source import Language
 
 if TYPE_CHECKING:
     from pluvy.analysis.context import TreeContext
+    from pluvy.policy.models import Policy
     from pluvy.semantics.testing.evidence import TestEvidence
 
 
@@ -77,3 +78,5 @@ class BaselineParsing(Protocol):
     """Resolve the test capability that parses baseline and current snapshots."""
 
     def binding_for(self, language: Language) -> TestBinding | None: ...
+
+    def validate_external_semantics(self, policy: Policy) -> None: ...

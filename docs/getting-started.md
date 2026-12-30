@@ -373,6 +373,13 @@ own) and unmatched path patterns in `architecture.owner`, `architecture.import`,
 `architecture.structure` and `architecture.object_model`, plus one `type.boundary` warning per
 unmatched `third_party_modules` declaration (see the
 [`type.boundary` checker](../.agents/skills/pluvy/references/checkers/type.boundary.md)).
+Project-custom external semantic declarations that match no selected source syntax emit
+`policy.external_semantics` warnings anchored at line 1 of the custom profile file
+(`<policy_dir>/external_semantics/<profile-id>.json:1:1`), filtered to declarations with at least
+one enabled non-`test.deletion` consumer rule. Unsupported `(language, kind, variant)`
+combinations in external semantic profiles are configuration errors rather than warnings and fail
+closed with exit code `2` before parsing (see
+[External semantic profiles](checker-configuration.md#external-semantic-profiles)).
 Architecture violations remain errors; only patterns or declarations that match nothing warn,
 and warnings never change the exit code. Fix or remove stale patterns or declarations instead
 of suppressing them.

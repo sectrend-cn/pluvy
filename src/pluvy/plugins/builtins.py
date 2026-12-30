@@ -50,7 +50,11 @@ from pluvy.languages.python.encoding import PythonEncodingSyntax
 from pluvy.languages.python.external_test_syntax import PythonExternalTestSyntax
 from pluvy.languages.python.failure import PythonFailureSyntax
 from pluvy.languages.python.projection import PythonProjection
-from pluvy.languages.python.rules import PythonImportRule, PythonTypeRule
+from pluvy.languages.python.rules import (
+    PythonImportRule,
+    PythonSignatureRule,
+    PythonTypeRule,
+)
 from pluvy.languages.python.syntax import PythonImports, PythonMetrics, PythonSuppressions
 from pluvy.languages.python.test_syntax import PythonTestSyntax
 from pluvy.languages.rust import RustLanguage
@@ -77,6 +81,7 @@ from pluvy.metrics.options import FUNCTION_SIZE
 from pluvy.metrics.rules import MetricRule
 from pluvy.parsing.treesitter import TreeParser
 from pluvy.plugins.bundles import BundleRegistry
+from pluvy.plugins.capabilities import builtin_external_semantic_capabilities
 from pluvy.plugins.languages import LanguagePlugin
 from pluvy.plugins.profiles import AnalysisProfile
 from pluvy.plugins.registry import AnalyzerRegistry
@@ -177,6 +182,7 @@ def _compose(
     )
     for shared in shared_rules:
         bundles.register(shared)
+    capabilities = builtin_external_semantic_capabilities()[plugin.definition.language]
     return TypedAnalyzer(
         f"builtin.{plugin.definition.language.value}",
         plugin.definition,
@@ -186,6 +192,7 @@ def _compose(
         syntax.semantics,
         scopes=syntax.scopes if syntax.scopes is not None else GrammarScopes(syntax.semantics),
         directives=directives,
+        external_semantic_capabilities=capabilities,
     )
 
 
@@ -211,6 +218,7 @@ def _python_analyzer(plugin: LanguagePlugin) -> TypedAnalyzer:
     directives = comments.DirectiveSyntax(frozenset({"comment"}), "#")
     rules = (
         PythonTypeRule(EncodingRule(PythonEncodingSyntax())),
+        PythonSignatureRule(),
         PythonImportRule(),
         SuppressionRule(PythonSuppressions(), directives=directives),
         FailureFlowRule(PythonFailureSyntax(), rule_ids=(SWALLOW,)),

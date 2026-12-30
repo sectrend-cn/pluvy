@@ -31,6 +31,10 @@ class GrammarEncoding:
         """Single-result encoders use the ordinary value-flow entry point."""
         return None
 
+    def payload_result(self, node: Node, names: QualifiedNames) -> Node | None:
+        """Payload-and-error encoders are unsupported unless a grammar proves the target."""
+        return None
+
     def single_result(self, name: str) -> bool:
         return True
 

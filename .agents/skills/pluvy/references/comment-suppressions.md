@@ -75,7 +75,12 @@ Existing per-checker enable flags still apply: a disabled rule emits no findings
 so a directive selecting it is unused when suppression validation is enabled.
 The report schema, checker execution and native exit semantics are unchanged.
 
-External `comment_suppression` declarations use fixed literal matching in
+External `comment_suppression` declarations are supported across all seven
+built-in languages (`token` × `exact`/`around_colon` ×
+`comments`/`disabled_types`), whereas `annotation_suppression` (`resolved` or
+`simple_name`) is supported in Java only; unsupported `(language, kind, variant)`
+combinations fail closed with exit code 2 before parsing (even when
+`type.suppression` is disabled). External `comment_suppression` declarations use fixed literal matching in
 `suppressions.py`—no user-controlled regular expressions are compiled or run
 from JSON profiles. Each declaration precomputes literal segments (with
 `whitespace: "around_colon"` skipping whitespace around `:`), longest-first
@@ -88,7 +93,7 @@ two channels independently:
   `type: ignore` / `@ts-*` markers and external `comment_suppressions`
   (`channel: "comments"`, including `foreign-suppressions`). One comment emits
   at most one finding while recording liveness for every matched project
-  declaration.
+  declaration before any boundary exemption.
 - **`disabled_types` channel**: merges `self.syntax.disabled_types(context)`
   with comment nodes matching `disabled_type_comment_suppressions`
   (`channel: "disabled_types"`, including `java-static-analysis`) **without**

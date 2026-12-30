@@ -9,6 +9,7 @@ from pluvy.analysis.requirements import RuleRequirements
 from pluvy.analysis.scopes import AffectedScopes, ScopeSyntax
 from pluvy.analysis.session import AnalysisSession, SemanticBinding
 from pluvy.diagnostics import AnalysisError, Finding, SyntaxFailure
+from pluvy.external_semantics.capabilities import ExternalSemanticCapabilities
 from pluvy.plugins.bundles import BundleRegistry
 from pluvy.plugins.profiles import AnalysisProfile
 from pluvy.policy.models import Policy
@@ -35,6 +36,7 @@ class TypedAnalyzer(Analyzer):
     api_version: int = 2
     scopes: ScopeSyntax | None = None
     directives: DirectiveSyntax | None = None
+    external_semantic_capabilities: ExternalSemanticCapabilities | None = None
 
     def __post_init__(self) -> None:
         self.validate()

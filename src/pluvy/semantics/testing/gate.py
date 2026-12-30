@@ -60,6 +60,7 @@ class TestDeletionGate:
         policy: Policy,
     ) -> tuple[Finding, ...]:
         """Evaluate every deletion signal unless the whole checker is disabled."""
+        self.bindings.validate_external_semantics(policy)
         disabled = policy.checkers.disabled_rules()
         if all(rule in disabled for rule in self.rule_ids):
             return ()

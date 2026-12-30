@@ -4,6 +4,10 @@ from dataclasses import dataclass
 
 from pluvy.architecture.options import IMPORTS, OBJECT_MODEL, OWNERSHIP, STRUCTURE
 from pluvy.diagnostics import Finding
+from pluvy.external_semantics.capabilities import (
+    ConsumerCapability,
+    ExternalSemanticCapabilityMap,
+)
 from pluvy.external_semantics.declarations import (
     AnnotationSuppression,
     AssertionApi,
@@ -28,9 +32,11 @@ from pluvy.external_semantics.selection import DeclarationKey
 from pluvy.policy.models import Policy
 from pluvy.policy.paths import matches
 from pluvy.semantics.options import BOUNDARY
+from pluvy.source import Language
 
 _INCLUDE_RULE = "policy.include"
 _EXTERNAL_SEMANTICS_RULE = "policy.external_semantics"
+_TEST_DELETION: frozenset[ConsumerCapability] = frozenset({"test.deletion"})
 
 POLICY_WARNING_RULES: frozenset[str] = frozenset(
     {
@@ -93,9 +99,11 @@ def configured_module_warnings(
 def external_semantics_warnings(
     policy: Policy,
     matched: frozenset[DeclarationKey],
+    capabilities: ExternalSemanticCapabilityMap | None = None,
 ) -> tuple[Finding, ...]:
     """Report project-owned external semantic declarations no source syntax matches."""
     findings: list[Finding] = []
+    disabled = policy.checkers.disabled_rules()
     for configured in policy.external_semantics.profiles:
         origin = configured.origin
         if origin is None:
@@ -103,6 +111,10 @@ def external_semantics_warnings(
         for index, declaration in enumerate(configured.profile.declarations):
             key: DeclarationKey = (origin, configured.profile.id, index)
             if key in matched:
+                continue
+            if capabilities is not None and not _live_consumers(
+                configured.profile.languages, declaration, capabilities, disabled
+            ):
                 continue
             identity = _declaration_identity(declaration)
             findings.append(
@@ -119,8 +131,33 @@ def external_semantics_warnings(
                     scope="file",
                 )
             )
-    disabled = policy.checkers.disabled_rules()
     return tuple(finding for finding in findings if finding.rule not in disabled)
+
+
+def _live_consumers(
+    languages: tuple[str, ...],
+    declaration: ExternalDeclaration,
+    capabilities: ExternalSemanticCapabilityMap,
+    disabled: frozenset[str],
+) -> frozenset[ConsumerCapability]:
+    active = frozenset(
+        consumer
+        for language_id in languages
+        for consumer in _language_consumers(language_id, declaration, capabilities)
+    )
+    enabled = frozenset(consumer for consumer in active if consumer not in disabled)
+    return enabled - _TEST_DELETION
+
+
+def _language_consumers(
+    language_id: str,
+    declaration: ExternalDeclaration,
+    capabilities: ExternalSemanticCapabilityMap,
+) -> frozenset[ConsumerCapability]:
+    language_capabilities = capabilities.get(Language(language_id))
+    if language_capabilities is None:
+        return frozenset()
+    return language_capabilities.consumers_for(declaration)
 
 
 def _declaration_identity(declaration: ExternalDeclaration) -> str:

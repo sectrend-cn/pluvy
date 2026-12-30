@@ -26,7 +26,19 @@ Disabling a built-in test profile via `external_semantics.disable_builtin_profil
 turns off only that profile's framework-specific recognition while leaving core
 language semantics active. Weak-evidence declarations (`simple_name`,
 `member_name`, `global`, `suffix`) match by local syntax spelling without
-cross-file import or type resolution.
+cross-file import or type resolution. External test declaration capabilities are
+validated per language and variant before parsing (failing closed with exit code
+2 on unsupported combinations, even when `test.integrity` is disabled):
+`test_annotation` (`resolved` / `simple_name`) and `assertion_api`
+(`resolved` + `first` / `last`) in Java; `test_decorator_exclusion`
+(`simple_name`) and `raises_api` (`member_name`) in Python;
+`test_call_declaration` (`global`) and `expectation_api`
+(`global` + `member_name`) in JavaScript, TypeScript and TSX; and
+`test_attribute` (`path` / `suffix`) in Rust (Go has no external test
+declaration capabilities). Because `--all` does not run `test.deletion`,
+disabling `test.integrity` leaves no active test consumer during `--all`, so
+unmatched project-custom external test declarations emit no
+`policy.external_semantics` warning.
 
 A test is reported by default only when its path matches one of the default test
 globs. The checker classifies recognized assertions one site at a time. A

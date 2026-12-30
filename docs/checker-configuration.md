@@ -233,9 +233,12 @@ list and `--base`/`--staged` runs stay silent. Matching uses each language
 adapter's import classification, including Rust crate roots, and disabling
 `type.boundary` also disables this warning. Unmatched project-custom external
 semantic declarations emit one non-blocking `policy.external_semantics` warning
-during `--all`, anchored at line 1 of the specific custom profile file (see
-[External semantic profiles](#external-semantic-profiles)); built-in profiles
-and `--base`/`--staged` runs stay silent. Language syntax,
+during `--all`, anchored at line 1 of the specific custom profile file, whenever
+at least one supported non-`test.deletion` consumer rule for the declaration's
+configured languages remains enabled (see
+[External semantic profiles](#external-semantic-profiles)); declarations whose
+only supported consumers are disabled or limited to `test.deletion`, built-in
+profiles and `--base`/`--staged` runs stay silent. Language syntax,
 region boundaries and a configuration example are documented in
 [the guarded projection checker reference](../.agents/skills/pluvy/references/checkers/structure.guarded_projection.md).
 Custom plugin settings continue
@@ -457,7 +460,7 @@ Every entry in `declarations` must specify the required discriminator field
 | --- | --- | --- |
 | `sibling_method_reference` | `annotation` (qualified `.`-separated name), `argument` (non-empty string), `default_to_annotated_name` (boolean, default `false`), `target` (`"sibling_method"`) | `(kind, annotation)` |
 | `field_consumer` | `call` (qualified `.` or `::` API name), `consumption` (`"json"`) | `(kind, call)` |
-| `encoder_api` | `call` (qualified API name), `argument_count` (optional non-negative integer or `null`, default `null`) | `(kind, call)` |
+| `encoder_api` | `call` (qualified API name), `argument_count` (optional non-negative integer or `null`, default `null`), `result_shape` (`"single"` default across all 7 languages, or `"payload_error"` for Go `(payload, error)` encoders only) | `(kind, call)` |
 | `member_encoder` | `member_name` (identifier matching `^[A-Za-z_$][A-Za-z0-9_$]*$`; weak-evidence mode matching only the explicit terminal member name at the call site) | `(kind, member_name)` |
 | `decoder_api` | `call` (qualified API name) | `(kind, call)` |
 | `erased_type` | `name`, `evidence` (`"qualified_name"` default or `"terminal_name"`), `aliases` (tuple of qualified API names, default `[]`; `"qualified_name"` requires a qualified `name` and unique `aliases` not repeating `name`, whereas `"terminal_name"` requires a valid identifier `name` and empty `aliases`) | `(kind, evidence, spelling)` for `name` and each entry in `aliases` (canonical `name` and `aliases` share one compiled declaration and liveness key) |
@@ -503,6 +506,38 @@ Validation is strict and fail-closed (exit code 2):
   profile (disable the built-in in `disable_builtin_profiles` first to replace
   it) and conflicting declarations sharing the same per-language conflict
   semantic key across active profiles are rejected.
+- Every active declaration is validated against each target language's declared
+  capability matrix before source discovery or parsing across every execution
+  entry point (`cli.main()`, `AnalyzerRegistry.analyze()`,
+  `AnalyzerRegistry.analyze_sources()` and `TestDeletionGate.evaluate()`),
+  including when no files are selected or the consuming checker is disabled.
+  Unsupported `(language, kind, variant)` combinations fail closed with exit
+  code 2 and report `origin`, `profile`, `index`, `language`, `kind`, `variant`
+  and the rejection reason in `Architecture gate error: External semantic capability failure (...)`.
+
+Supported `(kind, variant)` capabilities by built-in language and consumer rule:
+
+| `kind` | Supported variants | Built-in languages | Consumer rules |
+| --- | --- | --- | --- |
+| `sibling_method_reference` | `sibling_method` | Java | `unused.function` |
+| `field_consumer` | `json` | Go | `unused.field` |
+| `encoder_api` | `single` | All 7 (`python`, `go`, `java`, `javascript`, `typescript`, `tsx`, `rust`) | `type.broad` |
+| `encoder_api` | `payload_error` | Go | `type.broad` |
+| `member_encoder` | `default` | All 7 | `type.broad` |
+| `decoder_api` | `default` | All 7 | `type.broad` |
+| `erased_type` | `qualified_name` | Python (`type.annotation`, `type.broad`, `type.boundary`), Rust (`type.broad`, `type.boundary`) | Listed per language |
+| `erased_type` | `terminal_name` | Python | `type.annotation`, `type.boundary` |
+| `type_parameter_factory` | `default` | Python | `unused.return` |
+| `type_assertion_api` | `default` | Python | `type.assertion` |
+| `test_annotation` | `resolved`, `simple_name` | Java | `test.tautology`, `test.vacuous`, `test.deletion` |
+| `test_decorator_exclusion` | `simple_name` | Python | `test.tautology`, `test.vacuous`, `test.deletion` |
+| `test_call_declaration` | `global` | JavaScript, TypeScript, TSX | `test.tautology`, `test.vacuous`, `test.deletion` |
+| `test_attribute` | `path`, `suffix` | Rust | `test.tautology`, `test.vacuous`, `test.deletion` |
+| `assertion_api` | `resolved+first`, `resolved+last` | Java | `test.tautology`, `test.vacuous`, `test.deletion` |
+| `raises_api` | `member_name` | Python | `test.tautology`, `test.vacuous`, `test.deletion` |
+| `expectation_api` | `global+member_name` | JavaScript, TypeScript, TSX | `test.tautology`, `test.vacuous`, `test.deletion` |
+| `comment_suppression` | `token` × (`exact` \| `around_colon`) × (`comments` \| `disabled_types`) | All 7 | `type.suppression` |
+| `annotation_suppression` | `resolved`, `simple_name` | Java | `type.suppression` |
 
 In `--staged` mode, pluvy reads both `pluvy.json` and `external_semantics/*.json`
 exclusively from the Git index (unstaged working-tree edits or new files do not
@@ -521,9 +556,12 @@ anchored at line 1, column 1 of that custom profile file, in the form
 `assertion_api`; `factory` for `expectation_api`; `marker` for
 `comment_suppression`; and `call` for the remaining seven primitives). Built-in
 profiles never emit `policy.external_semantics` warnings, and `--base`/`--staged`
-runs stay silent. Because `--all` does not run `test.deletion`, liveness reflects
-active analyzer checks only. Liveness recording follows each primitive's
-semantic evidence:
+runs stay silent. Because `--all` does not run `test.deletion`, liveness
+computes each project declaration's union of supported consumers across its
+declared languages, removes `test.deletion`, and removes all rules disabled by
+`policy.checkers`; if no active consumer rule remains, the declaration is
+skipped without emitting a dead-declaration warning. Liveness recording follows
+each primitive's semantic evidence:
 
 - Imports, profile loading and same-named syntax lacking the language's required
   evidence never record a match.
@@ -580,7 +618,8 @@ modules and each language's `rules.py` — to live with the language plugins:
 `src/pluvy/python_rules.py` fails this constraint even if another policy
 assigns it a valid owner. `src/pluvy/languages/python/rules.py` passes:
 the `src/pluvy/languages/*/rules.py` pattern covers that path. Application
-composition in `plugins/builtins.py` imports `PythonTypeRule` from this module:
+composition in `plugins/builtins.py` imports `PythonTypeRule`,
+`PythonSignatureRule` and `PythonImportRule` from this module:
 the language owner covers that path, and existing dependency restrictions and
 object-model checks apply to it.
 

@@ -118,7 +118,9 @@ substitute explicit type arguments or infer the result from resolved callbacks.
 Python supports the corresponding imported `Callable[..., R]` contract with a
 PEP 695 parameter, an imported `typing.TypeVar` declaration, or an active
 `type_parameter_factory` external semantic declaration (such as
-`typing_extensions.TypeVar` from the built-in `typing-extensions` profile). JavaScript supports
+`typing_extensions.TypeVar` from the built-in `typing-extensions` profile). Inline
+comments inside the call's argument list or inside `Callable[[...], R]`
+annotations are ignored when matching the callback parameter and return type. JavaScript supports
 direct forwarding of an unchanged callback parameter. A callback's declared
 contract takes precedence over its body; an unannotated callback with no value
 returns supplies no-result evidence. Expression bodies can call resolved local
@@ -135,8 +137,10 @@ implement compiler overload selection, arbitrary type aliases, class-level
 generic substitution, generic callback contextual typing or general dataflow.
 Overloaded TypeScript callbacks, reassigned callbacks, destructured/rest
 parameters, unsupported wrappers and unresolved external callbacks do not prove
-`void`. Python keyword argument binding and generic relationships outside direct
-callback results retain the fallback. Nested generic calls inside a resolved
+`void`. Python keyword argument binding (including calls with inline comments before a
+keyword argument such as `transact(# comment\n work=lambda: None)`) and generic
+relationships outside direct callback results retain the unresolved fallback
+(and do not record `type_parameter_factory` liveness). Nested generic calls inside a resolved
 callback expression are supported; forwarding through generic parameter
 environments is not. There is no compiler runtime dependency.
 
@@ -287,9 +291,13 @@ consume(body); // reported by type.broad
   `encoding/json.MarshalIndent` (encoders) and `encoding/json.Unmarshal`
   (decoder), preserving import and stable callable aliases. In
   `data, err := json.Marshal(value)`, only `data` is tracked as the serialized
-  carrier; checking `err` stays independent. Predeclared or reassigned carriers,
-  aggregate tuple forwarding, byte/string conversions and streaming encoders
-  remain outside this proof.
+  carrier; checking `err` stays independent. The same `(payload, error)`
+  tracking applies to Go external semantic `encoder_api` declarations that set
+  `"result_shape": "payload_error"` (see
+  [Configuring encoding APIs](#configuring-encoding-apis)). Predeclared or
+  reassigned carriers, single-variable or non-pair bindings, aggregate tuple
+  forwarding, byte/string conversions and streaming encoders remain outside
+  this proof.
 - **Recognized outputs**: imported `fmt.Print` / `fmt.Println`,
   `os.Stdout.Write` / `os.Stderr.Write` (argument `0`), and `os.WriteFile`
   (payload argument `1`). Arbitrary `io.Writer` methods and memory buffers do
@@ -436,13 +444,45 @@ of this configuration. Choose API names from the target project:
 - `encoders`: exact qualified functions returning serialized data, or the
   restricted receiver-agnostic member form `*.member` (a `*.` prefix followed by
   one ASCII identifier; a bare method name remains an exact qualified identity).
-  Their results must still flow exclusively to permitted outputs; registration
-  is not an exemption.
+  Legacy `checkers["type.broad"].encoding.encoders` entries always use the
+  default `"single"` result shape. Their results must still flow exclusively to
+  permitted outputs; registration is not an exemption.
 - `decoders`: exact qualified reconstruction functions. Passing an encoding into
   these (directly, via aliases or through forwarded locals) reports `type.broad`.
 - `outputs`: exact `call` identities with payload selectors. `arguments` lists
   zero-based positional indexes; `keywords` lists Python keyword names. At least
   one selector is required; an empty list never matches all arguments.
+
+For Go third-party serializers that return `(payload, error)` like
+`encoding/json.Marshal`, declare an `encoder_api` in a project external semantic
+profile (`.pluvy/external_semantics/<id>.json`) with
+`"result_shape": "payload_error"` (default is `"single"`, and `"payload_error"`
+is supported only for Go; specifying it for any other language fails closed with
+exit code 2):
+
+```json
+{
+  "schema_version": 1,
+  "id": "go-wire",
+  "languages": ["go"],
+  "declarations": [
+    {
+      "kind": "encoder_api",
+      "call": "example.com/wire.Marshal",
+      "result_shape": "payload_error"
+    }
+  ]
+}
+```
+
+With `"result_shape": "payload_error"`, `data, err := wire.Marshal(v)` tracks
+only the `data` payload binding toward proven outputs or permitted third-party
+inputs while leaving `err` checks independent. Invalid binding shapes—such as
+calling `wire.Marshal(v)` directly as an expression argument without a two-value
+binding, binding to a single variable, or discarding the payload into `_`—do not
+establish output proof and still report `type.broad`. Legacy
+`checkers["type.broad"].encoding.encoders` entries remain `"single"` and do not
+interpret `(payload, error)` bindings.
 
 With the configuration above, `publish("topic", encoded)` and
 `publish(body=encoded)` pass, whereas `publish(encoded, "payload")` reports

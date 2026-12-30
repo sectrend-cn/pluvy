@@ -16,7 +16,10 @@ from pluvy.diagnostics import AnalysisError, Finding
 from pluvy.languages.go.semantic_syntax import GoSemanticSyntax
 from pluvy.languages.javascript.semantic_syntax import JavaScriptSemanticSyntax
 from pluvy.languages.python.encoding import PythonEncodingSyntax
-from pluvy.languages.python.rules import PythonTypeRule
+from pluvy.languages.python.rules import (
+    PythonSignatureRule,
+    PythonTypeRule,
+)
 from pluvy.languages.python.semantic_syntax import PythonSemanticSyntax
 from pluvy.parsing.treesitter import TreeParser
 from pluvy.policy.models import Policy
@@ -261,6 +264,7 @@ def test_semantic_and_type_rule_order_reuses_prepared_boundary_evidence() -> Non
         UsageRule(),
         BoundaryRule(),
         PythonTypeRule(EncodingRule(PythonEncodingSyntax())),
+        PythonSignatureRule(),
     )
     forward = tuple(finding for rule in rules for finding in rule.check(context))
     backward = tuple(finding for rule in reversed(rules) for finding in rule.check(context))

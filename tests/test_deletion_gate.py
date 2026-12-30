@@ -69,6 +69,8 @@ class _Bindings:
     def binding_for(self, language: Language) -> _TestBinding | None:
         return self.bindings.get(language)
 
+    def validate_external_semantics(self, policy: Policy) -> None: ...
+
 
 def _git(root: Path, *arguments: str) -> None:
     subprocess.run(("git", "-C", str(root), *arguments), check=True, capture_output=True, text=True)

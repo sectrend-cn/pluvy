@@ -1,13 +1,20 @@
 """Validated analyzer registration and source-discovery ownership."""
 
 from collections.abc import Callable
-from types import FunctionType, MethodType
+from types import FunctionType, MappingProxyType, MethodType
 from typing import Protocol, runtime_checkable
 
 from pluvy.analysis.contracts import Analyzer, ContextParser
 from pluvy.analysis.requirements import RuleRequirements
 from pluvy.analysis.session import AnalysisSession, SemanticBinding
 from pluvy.diagnostics import AnalysisError, Finding
+from pluvy.external_semantics.capabilities import (
+    ExternalSemanticCapabilities,
+    ExternalSemanticCapabilityMap,
+)
+from pluvy.external_semantics.catalog import ExternalSemanticCatalog
+from pluvy.external_semantics.declarations import ExternalDeclaration, ExternalProfile
+from pluvy.external_semantics.selection import ExternalSemantics
 from pluvy.plugins.languages import LanguageRegistry
 from pluvy.policy.models import Policy
 from pluvy.semantics.model import SemanticSyntax
@@ -23,6 +30,14 @@ class _ParserAnalyzer(Protocol):
     def parser(self) -> ContextParser: ...
 
 
+@runtime_checkable
+class _ExternalSemanticsAnalyzer(Protocol):
+    """Expose optional analyzer-owned external semantic capabilities."""
+
+    @property
+    def external_semantic_capabilities(self) -> ExternalSemanticCapabilities | None: ...
+
+
 class AnalyzerRegistry:
     """Own unique language identities, suffixes, and mandatory rule coverage."""
 
@@ -32,6 +47,7 @@ class AnalyzerRegistry:
         self._languages = LanguageRegistry()
         self._semantics: dict[Language, SemanticBinding] = {}
         self._test_bindings: dict[Language, TestBinding] = {}
+        self._external_capabilities: dict[Language, ExternalSemanticCapabilities] = {}
 
     def register(self, analyzer: Analyzer, test_binding: TestBinding | None = None) -> None:
         """Validate a whole registration before publishing any of its state."""
@@ -42,6 +58,7 @@ class AnalyzerRegistry:
             raise AnalysisError(
                 f"Test binding parser does not match analyzer parser for {analyzer.name}"
             )
+        capabilities = self._validate_external_capabilities(analyzer, test_binding)
         definition = analyzer.definition
         self._languages.register(definition)
         self._names.add(analyzer.name)
@@ -50,6 +67,38 @@ class AnalyzerRegistry:
             self._semantics[definition.language] = analyzer.semantic_binding
         if test_binding is not None:
             self._test_bindings[definition.language] = test_binding
+        if capabilities is not None:
+            self._external_capabilities[definition.language] = capabilities
+
+    def _validate_external_capabilities(
+        self, analyzer: Analyzer, test_binding: TestBinding | None
+    ) -> ExternalSemanticCapabilities | None:
+        declared = self._declared_external_capabilities(analyzer)
+        if declared is None:
+            return None
+        allowed = set(analyzer.rule_ids)
+        unsupported = {
+            consumer
+            for capability in declared.declarations
+            for consumer in capability.consumers
+            if consumer != "test.deletion" and consumer not in allowed
+        }
+        if unsupported:
+            raise AnalysisError(
+                f"Analyzer {analyzer.name} declares unsupported external semantic consumers: "
+                f"{', '.join(sorted(unsupported))}"
+            )
+        if test_binding is None:
+            return declared.without_consumers(frozenset({"test.deletion"}))
+        return declared
+
+    @staticmethod
+    def _declared_external_capabilities(
+        analyzer: Analyzer,
+    ) -> ExternalSemanticCapabilities | None:
+        if not isinstance(analyzer, _ExternalSemanticsAnalyzer):
+            return None
+        return analyzer.external_semantic_capabilities
 
     def _validate(self, analyzer: Analyzer) -> None:
         if not analyzer.name or analyzer.name in self._names:
@@ -128,10 +177,65 @@ class AnalyzerRegistry:
         """Resolve the test binding registered with a language analyzer, if any."""
         return self._test_bindings.get(language)
 
+    def external_semantic_capabilities(self) -> ExternalSemanticCapabilityMap:
+        """Return the immutable registered language capability map."""
+        return MappingProxyType(self._external_capabilities)
+
+    def validate_external_semantics(self, policy: Policy) -> None:
+        """Fail closed when a requested declaration has no supporting capability."""
+        _compiled = ExternalSemantics.from_policy(policy)
+        for configured in policy.external_semantics.profiles:
+            self._validate_profile(configured.profile, configured.origin, require_analyzer=True)
+        disabled = frozenset(policy.external_semantics.disable_builtin_profiles)
+        for profile in ExternalSemanticCatalog.builtin().profiles:
+            if profile.id not in disabled:
+                self._validate_profile(profile, None, require_analyzer=False)
+
+    def _validate_profile(
+        self,
+        profile: ExternalProfile,
+        origin: str | None,
+        require_analyzer: bool,
+    ) -> None:
+        for language_id in profile.languages:
+            language = Language(language_id)
+            if not require_analyzer and self._external_capabilities.get(language) is None:
+                continue
+            for index, declaration in enumerate(profile.declarations):
+                reason = self._unsupported_reason(language, declaration)
+                if reason is not None:
+                    variant_text = "+".join(
+                        sorted(ExternalSemanticCapabilities.variants_of(declaration))
+                    )
+                    raise AnalysisError(
+                        f"External semantic capability failure (origin={origin!r}, "
+                        f"profile={profile.id!r}, index={index}, language={str(language)!r}, "
+                        f"kind={declaration.kind!r}, variant={variant_text!r}): {reason}"
+                    )
+
+    def _unsupported_reason(
+        self, language: Language, declaration: ExternalDeclaration
+    ) -> str | None:
+        analyzer = self._analyzers.get(language)
+        if analyzer is None:
+            return "no analyzer is registered"
+        capabilities = self._external_capabilities.get(language)
+        if capabilities is None:
+            return f"analyzer {analyzer.name!r} declares no external semantic capabilities"
+        if not capabilities.consumers_for(declaration):
+            return "unsupported declaration"
+        return None
+
     def analyze(
         self, source: Source, policy: Policy, session: AnalysisSession | None = None
     ) -> tuple[Finding, ...]:
         """Run the required analyzer and fail closed if it is absent or broken."""
+        self.validate_external_semantics(policy)
+        return self._analyze_source(source, policy, session)
+
+    def _analyze_source(
+        self, source: Source, policy: Policy, session: AnalysisSession | None = None
+    ) -> tuple[Finding, ...]:
         analyzer = self._analyzers.get(source.language)
         if analyzer is None:
             raise AnalysisError(f"No required analyzer registered for {source.language}")
@@ -157,6 +261,7 @@ class AnalyzerRegistry:
         session: AnalysisSession | None = None,
     ) -> tuple[Finding, ...]:
         """Prepare project evidence before local rules consume shared contexts."""
+        self.validate_external_semantics(policy)
         for analyzer in self._analyzers.values():
             self._validate_analyzer(analyzer)
         session = session if session is not None else AnalysisSession(policy)
@@ -168,7 +273,7 @@ class AnalyzerRegistry:
         )
         snapshots = self._snapshots(sources, references, bindings)
         session.prepare(snapshots, bindings, prepare_usage=prepare_usage)
-        return tuple(f for source in sources for f in self.analyze(source, policy, session))
+        return tuple(f for source in sources for f in self._analyze_source(source, policy, session))
 
     def needs_usage(self, sources: tuple[Source, ...], policy: Policy) -> bool:
         """Report whether any selected source language enables a usage evidence consumer."""

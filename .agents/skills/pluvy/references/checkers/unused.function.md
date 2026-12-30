@@ -33,7 +33,13 @@ method in that same body carries an active declarative
 `sibling_method_reference` annotation—such as `@MethodSource` from the built-in
 `junit5` profile (enabled by default) or a project-custom profile under
 `.pluvy/external_semantics/<id>.json`—that conservatively proves both the
-annotation's identity and the sibling method name:
+annotation's identity and the sibling method name. `sibling_method_reference`
+(`target: "sibling_method"`) is supported in Java only: project-custom profiles
+must pass pre-parse capability validation (declaring it for any other language
+fails closed with exit code 2, even when `unused.function` is disabled).
+Full-audit (`--all`) liveness warnings for project-custom
+`sibling_method_reference` declarations belong to the `unused.function`
+consumer (disabling `unused.function` skips those dead-declaration warnings):
 
 - **Annotation proof**: fully qualified `@pkg.Ann(...)`, non-static single-type
   `import pkg.Ann;`, or wildcard `import pkg.*;`.

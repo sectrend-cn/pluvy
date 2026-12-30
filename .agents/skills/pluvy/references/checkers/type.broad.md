@@ -25,7 +25,18 @@ and decorators, but not to method bodies or nested class bodies, and `global` /
 order are not tracked.
 
 An encoding is permitted when it flows exclusively to a proven output or to a
-configured library input. Unshadowed `print`, standard streams, `pathlib`
+configured library input. External semantic profiles support `encoder_api`
+(`result_shape: "single"` across all 7 languages; `result_shape: "payload_error"`
+in Go only), `member_encoder` (all 7 languages) and `decoder_api` (all 7
+languages) under `type.broad`, plus `erased_type` (`qualified_name`) in Python
+and Rust; unsupported `(language, kind, variant)` combinations fail closed with
+exit code 2 before parsing. In Go, `encoder_api` with
+`"result_shape": "payload_error"` tracks only the payload binding of a
+two-value `(payload, error)` binding such as `data, err := wire.Marshal(v)`
+toward proven outputs or permitted third-party inputs while leaving `err`
+independent; non-pair bindings, single-variable bindings, discarded `_`
+payloads or direct expression calls do not establish output proof and still
+report `type.broad`. Unshadowed `print`, standard streams, `pathlib`
 `write_text` and writes to an enclosing writable text `open` context count as
 outputs. Comments or line continuations between `open` arguments do not affect
 text-mode recognition, and a binary mode is never treated as a text output.
@@ -128,7 +139,10 @@ four lists empty):
 
 - `encoders`: exact qualified API identities whose result is serialized data, or
   the restricted receiver-agnostic member form `*.member`. A bare method name
-  remains an exact qualified identity.
+  remains an exact qualified identity. Legacy `encoding.encoders` entries always
+  retain `"single"` result shape and do not track Go `(payload, error)` pairs
+  (declare an external semantic `encoder_api` with
+  `"result_shape": "payload_error"` for Go multi-return serializers).
 - `decoders`: exact qualified reconstruction functions. Passing an encoding into
   one remains a finding, including through callable aliases or forwarded locals.
 - `outputs`: declared output calls, each `{"call": ..., "arguments": [...],
