@@ -8,7 +8,19 @@ from pluvy.parsing.treesitter import field, node_text, walk
 from pluvy.semantics.testing.contracts import TestAssertion, TestDeclaration
 
 _EQUALITY_OPERATORS = frozenset({"==", "is"})
+_IDENTITY_OPERATORS = frozenset({"is"})
 _EQUALITY_CALLS = frozenset({"assertEqual", "assertEquals", "assertIs"})
+_IDENTITY_CALLS = frozenset({"assertIs"})
+_FRESH_MUTABLE_DISPLAYS = frozenset(
+    {
+        "list",
+        "dictionary",
+        "set",
+        "list_comprehension",
+        "set_comprehension",
+        "dictionary_comprehension",
+    }
+)
 _NON_OPERANDS = frozenset({"comment", "line_continuation"})
 _ASSERTION_PREFIXES = ("assert", "_assert")
 _RAISES_NAMES = frozenset({"assertRaises"})
@@ -67,15 +79,26 @@ def _mirrored(left: Node, right: Node) -> bool:
     return left.type != "call" and right.type != "call" and node_text(left) == node_text(right)
 
 
+def _fresh_mutable_display(node: Node) -> bool:
+    return _unwrapped(node).type in _FRESH_MUTABLE_DISPLAYS
+
+
+def _identity_mirrored(left: Node, right: Node) -> bool:
+    return (
+        not _fresh_mutable_display(left)
+        and not _fresh_mutable_display(right)
+        and _mirrored(left, right)
+    )
+
+
 def _comparison_mirrored(comparison: Node) -> bool:
     operators = comparison.children_by_field_name("operators")
     operands = _operands(comparison)
-    return (
-        len(operators) == 1
-        and operators[0].type in _EQUALITY_OPERATORS
-        and len(operands) == 2
-        and _mirrored(operands[0], operands[1])
-    )
+    if len(operators) != 1 or operators[0].type not in _EQUALITY_OPERATORS or len(operands) != 2:
+        return False
+    if operators[0].type in _IDENTITY_OPERATORS:
+        return _identity_mirrored(operands[0], operands[1])
+    return _mirrored(operands[0], operands[1])
 
 
 def _assertion_kind(call: Node) -> Literal["assertion", "raises"] | None:
@@ -106,7 +129,11 @@ def _call_mirrored(call: Node) -> bool:
     if name not in _EQUALITY_CALLS:
         return False
     operands = _equality_operands(arguments)
-    return operands is not None and _mirrored(operands[0], operands[1])
+    if operands is None:
+        return False
+    if name in _IDENTITY_CALLS:
+        return _identity_mirrored(operands[0], operands[1])
+    return _mirrored(operands[0], operands[1])
 
 
 def _assert_statement_mirrored(statement: Node) -> bool:

@@ -1,5 +1,6 @@
 """Python grammar interpretation for shared semantic analysis."""
 
+import copy
 import posixpath
 
 from tree_sitter import Node
@@ -11,6 +12,7 @@ from pluvy.languages.python.result_syntax import PythonResultSyntax
 from pluvy.languages.python.type_syntax import PythonExternalTypes
 from pluvy.parsing.treesitter import field, node_text, spelling
 from pluvy.semantics.model import ImportedName, Symbol
+from pluvy.source import Source
 
 
 def _names(node: Node) -> tuple[Node, ...]:
@@ -70,6 +72,15 @@ class PythonSemanticSyntax(PythonResultSyntax):
     dictionary_prefixes = ("dict[", "Dict[", "Mapping[")
 
     block_scopes = frozenset[str]()
+
+    def __init__(self) -> None:
+        self._import_aliases: dict[Source, ImportAliases] = {}
+
+    def for_session(self) -> "PythonSemanticSyntax":
+        """Give each analysis session its own copy of per-snapshot import alias evidence."""
+        session = copy.copy(self)
+        object.__setattr__(session, "_import_aliases", {})
+        return session
 
     def value_type_node(self, node: Node) -> Node | None:
         """Use a list's element constructor name only when every element constructs it."""
@@ -148,9 +159,17 @@ class PythonSemanticSyntax(PythonResultSyntax):
         annotation = symbol.annotation
         if annotation is None or not super().concrete_result(symbol, context):
             return False
-        aliases = ImportAliases(context.nodes)
+        aliases = self.import_aliases(context)
         external = PythonExternalTypes.for_context(context)
         return not _erased_annotation(annotation, aliases.visible(annotation), external)
+
+    def import_aliases(self, context: TreeContext) -> ImportAliases:
+        """Reuse one snapshot's import aliases for every result in the session."""
+        aliases = self._import_aliases.get(context.source)
+        if aliases is None:
+            aliases = ImportAliases(context.nodes)
+            self._import_aliases[context.source] = aliases
+        return aliases
 
     def package(self, context: TreeContext) -> str:
         return context.source.path

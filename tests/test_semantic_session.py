@@ -10,6 +10,7 @@ from pluvy.diagnostics import AnalysisError
 from pluvy.languages.go.semantic_syntax import GoSemanticSyntax
 from pluvy.languages.java.semantic_syntax import JavaSemanticSyntax
 from pluvy.languages.javascript.semantic_syntax import JavaScriptSemanticSyntax
+from pluvy.languages.python.import_aliases import ImportAliases
 from pluvy.languages.python.plugin import PythonLanguage
 from pluvy.languages.python.semantic_syntax import PythonSemanticSyntax
 from pluvy.languages.typescript.semantic_syntax import TypeScriptSemanticSyntax
@@ -67,7 +68,6 @@ def test_session_derives_one_syntax_instance_for_all_snapshots() -> None:
 @pytest.mark.parametrize(
     "syntax",
     [
-        PythonSemanticSyntax(),
         JavaScriptSemanticSyntax(),
         TypeScriptSemanticSyntax(),
     ],
@@ -75,6 +75,25 @@ def test_session_derives_one_syntax_instance_for_all_snapshots() -> None:
 def test_stateless_adapters_share_the_composed_instance(syntax: SemanticSyntax) -> None:
     """Adapters without snapshot evidence keep using the composed instance."""
     assert syntax.for_session() is syntax
+
+
+def test_python_semantic_syntax_derives_a_session_instance() -> None:
+    """Python snapshot alias evidence lives on each session-derived syntax."""
+    composed = PythonSemanticSyntax()
+    first = composed.for_session()
+    second = composed.for_session()
+    assert first is not composed
+    assert isinstance(first, PythonSemanticSyntax)
+    assert second is not composed
+    assert second is not first
+    source = Source("module.py", b"import vendor\n", Language.PYTHON)
+    context = tree_parser(Language.PYTHON).parse(source, Policy())
+    first_aliases = first.import_aliases(context)
+    assert isinstance(first_aliases, ImportAliases)
+    assert first.import_aliases(context) is first_aliases
+    second_aliases = second.import_aliases(context)
+    assert isinstance(second_aliases, ImportAliases)
+    assert second_aliases is not first_aliases
 
 
 def test_go_semantic_syntax_derives_a_session_instance() -> None:

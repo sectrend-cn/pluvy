@@ -14,6 +14,10 @@ _TEST_PATHS = {
     Language.TSX: "sample.test.tsx",
     Language.RUST: "tests/sample.rs",
 }
+_JUNIT4_IMPORTS = (
+    "import org.junit.Test;",
+    "import static org.junit.Assert.*;",
+)
 
 
 def _tautologies(language: Language, code: str) -> list[tuple[str, int, str]]:
@@ -361,3 +365,294 @@ def test_rust_equality_assertion_non_call_mirrors_remain_tautologies(
     macro: str, operand: str
 ) -> None:
     assert _tautologies(Language.RUST, _rust(f"{macro}({operand} == {operand});")) == _lines(3)
+
+
+@pytest.mark.parametrize(
+    ("imports", "statement"),
+    [
+        pytest.param((), "assert new int[0] == new int[0];", id="assert-array"),
+        pytest.param(
+            ("import static org.junit.jupiter.api.Assertions.assertEquals;",),
+            "assertEquals(new int[0], new int[0]);",
+            id="equal-array",
+        ),
+        pytest.param(
+            ("import static org.junit.jupiter.api.Assertions.assertSame;",),
+            "assertSame(new int[0], new int[0]);",
+            id="same-array",
+        ),
+        pytest.param(
+            ("import static org.junit.jupiter.api.Assertions.assertSame;",),
+            'assertSame(new int[0], new int[0], "message");',
+            id="same-array-message",
+        ),
+        pytest.param(
+            ("import static org.junit.jupiter.api.Assertions.assertSame;",),
+            "assertSame((new int[0]), new int[0]);",
+            id="same-parenthesized-array",
+        ),
+    ],
+)
+def test_java_array_identity_operands_are_not_tautologies(
+    imports: tuple[str, ...], statement: str
+) -> None:
+    assert _tautologies(Language.JAVA, _java(imports, statement)) == []
+
+
+@pytest.mark.parametrize(
+    ("imports", "statement", "expected"),
+    [
+        pytest.param(
+            ("import static org.junit.jupiter.api.Assertions.assertEquals;",),
+            "assertEquals(1, 1);",
+            _lines(4),
+            id="equal-integers",
+        ),
+        pytest.param(
+            ("import static org.junit.jupiter.api.Assertions.assertEquals;",),
+            'assertEquals("a", "a");',
+            _lines(4),
+            id="equal-strings",
+        ),
+        pytest.param(
+            ("import static org.junit.jupiter.api.Assertions.assertTrue;",),
+            "assertTrue(true);",
+            _lines(4),
+            id="assert-true",
+        ),
+        pytest.param(
+            ("import static org.junit.jupiter.api.Assertions.assertEquals;",),
+            "assertEquals(x, x);",
+            _lines(4),
+            id="equal-variable",
+        ),
+        pytest.param(
+            ("import static org.junit.jupiter.api.Assertions.assertSame;",),
+            "assertSame(a.b, a.b);",
+            _lines(4),
+            id="same-attribute",
+        ),
+        pytest.param((), "assert x == x;", _lines(3), id="assert-variable"),
+    ],
+)
+def test_java_value_mirrors_remain_tautologies(
+    imports: tuple[str, ...], statement: str, expected: list[tuple[str, int, str]]
+) -> None:
+    assert _tautologies(Language.JAVA, _java(imports, statement)) == expected
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        pytest.param("assert {value} is {value}", id="is"),
+        pytest.param("assert ({value} is {value})", id="parenthesized-is"),
+        pytest.param("self.assertIs({value}, {value})", id="assert-is"),
+        pytest.param('self.assertIs({value}, {value}, "message")', id="assert-is-message"),
+        pytest.param("self.assertIs(({value}), ({value}))", id="assert-is-parenthesized"),
+    ],
+)
+@pytest.mark.parametrize(
+    "expression",
+    [
+        pytest.param("[]", id="list"),
+        pytest.param("{}", id="dictionary"),
+        pytest.param("{1}", id="set"),
+        pytest.param("[1]", id="nonempty-list"),
+        pytest.param("[x for x in y]", id="list-comprehension"),
+        pytest.param("{k: v for k, v in y}", id="dictionary-comprehension"),
+        pytest.param("{x for x in y}", id="set-comprehension"),
+    ],
+)
+def test_python_identity_mutable_displays_are_not_tautologies(
+    pattern: str, expression: str
+) -> None:
+    statement = pattern.format(value=expression)
+    assert _tautologies(Language.PYTHON, _python(statement)) == []
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        pytest.param("assert [] == []", id="list-equality"),
+        pytest.param("assert {} == {}", id="dictionary-equality"),
+        pytest.param("assert {1} == {1}", id="set-equality"),
+        pytest.param("assert [1] == [1]", id="nonempty-list-equality"),
+        pytest.param("self.assertEqual([], [])", id="assert-equal-list"),
+        pytest.param("self.assertEquals({}, {})", id="assertEquals-dictionary"),
+        pytest.param("assert x == x", id="variable"),
+        pytest.param("assert a.b == a.b", id="attribute"),
+        pytest.param("assert True", id="literal-true"),
+        pytest.param("self.assertTrue(True)", id="assert-true"),
+        pytest.param("self.assertIs(x, x)", id="assert-is-variable"),
+    ],
+)
+def test_python_value_mirrors_remain_tautologies(statement: str) -> None:
+    assert _tautologies(Language.PYTHON, _python(statement)) == _lines(2)
+
+
+@pytest.mark.parametrize(
+    "language",
+    [Language.JAVASCRIPT, Language.TYPESCRIPT, Language.TSX],
+    ids=["javascript", "typescript", "tsx"],
+)
+@pytest.mark.parametrize(
+    "statement",
+    [
+        pytest.param("assert.equal([], []);", id="equal-list"),
+        pytest.param("assert.strictEqual({}, {});", id="strict-equal-dictionary"),
+        pytest.param("assert.strictEqual([], []);", id="strict-equal-list"),
+        pytest.param("assert.equal({}, {});", id="equal-dictionary"),
+        pytest.param('assert.strictEqual([], [], "message");', id="strict-equal-message"),
+        pytest.param("assert.equal(([]), []);", id="parenthesized"),
+    ],
+)
+def test_javascript_identity_collection_literals_are_not_tautologies(
+    language: Language, statement: str
+) -> None:
+    assert _tautologies(language, _javascript(statement)) == []
+
+
+@pytest.mark.parametrize(
+    "language",
+    [Language.JAVASCRIPT, Language.TYPESCRIPT, Language.TSX],
+    ids=["javascript", "typescript", "tsx"],
+)
+@pytest.mark.parametrize(
+    "statement",
+    [
+        pytest.param("assert.deepEqual([], []);", id="deep-equal-list"),
+        pytest.param("assert.deepStrictEqual({}, {});", id="deep-strict-equal-dictionary"),
+        pytest.param("assert.equal(1, 1);", id="equal-integers"),
+        pytest.param("assert.equal(x, x);", id="equal-variable"),
+        pytest.param("assert.strictEqual(a.b, a.b);", id="strict-equal-attribute"),
+        pytest.param("assert.strictEqual(v[0], v[0]);", id="strict-equal-index"),
+        pytest.param("assertTrue(true);", id="assert-true"),
+    ],
+)
+def test_javascript_value_mirrors_remain_tautologies(language: Language, statement: str) -> None:
+    assert _tautologies(language, _javascript(statement)) == _lines(2)
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        pytest.param(
+            "assertEquals(new Object[0], new Object[0]);",
+            id="object-array",
+        ),
+        pytest.param(
+            'assertEquals("msg", new Object[0], new Object[0]);',
+            id="object-array-message",
+        ),
+        pytest.param(
+            'assertEquals(new String[]{"x"}, new String[]{"x"});',
+            id="string-array",
+        ),
+        pytest.param(
+            'assertEquals("msg", new int[0][0], new int[0][0]);',
+            id="nested-primitive-array-message",
+        ),
+        pytest.param(
+            "assertEquals(new int[][]{{1}}, new int[][]{{1}});",
+            id="nested-primitive-initializer-array",
+        ),
+        pytest.param(
+            "assertEquals(new int[][]{}, new int[][]{});",
+            id="nested-primitive-empty-array",
+        ),
+        pytest.param(
+            'assertEquals("msg", new int[][]{}, new int[][]{});',
+            id="nested-primitive-empty-array-message-first",
+        ),
+        pytest.param(
+            "assertEquals(new int[0][0], new int[0][0]);",
+            id="nested-primitive-sized-array",
+        ),
+    ],
+)
+def test_java_junit4_array_content_mirrors_are_tautologies(statement: str) -> None:
+    assert _tautologies(Language.JAVA, _java(_JUNIT4_IMPORTS, statement)) == _lines(5)
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        pytest.param(
+            'assertEquals(new Object[0], new Object[0], "msg");',
+            id="object-array-message-last",
+        ),
+        pytest.param(
+            'assertEquals(new int[0][0], new int[0][0], "msg");',
+            id="nested-primitive-array-message-last",
+        ),
+        pytest.param(
+            'assertEquals(new int[][]{{1}}, new int[][]{{1}}, "msg");',
+            id="nested-primitive-initializer-array-message-last",
+        ),
+    ],
+)
+def test_java_message_last_array_content_mirrors_are_tautologies(statement: str) -> None:
+    imports = ("import static org.junit.jupiter.api.Assertions.assertEquals;",)
+    assert _tautologies(Language.JAVA, _java(imports, statement)) == _lines(4)
+
+
+@pytest.mark.parametrize(
+    ("imports", "statement"),
+    [
+        pytest.param(
+            ("import static org.junit.jupiter.api.Assertions.assertSame;",),
+            "assertSame(new Object[0], new Object[0]);",
+            id="same-object-array",
+        ),
+        pytest.param(
+            ("import static org.junit.jupiter.api.Assertions.assertSame;",),
+            'assertSame(new Object[0], new Object[0], "msg");',
+            id="same-object-array-message-last",
+        ),
+        pytest.param(
+            _JUNIT4_IMPORTS,
+            'assertSame("msg", new Object[0], new Object[0]);',
+            id="same-object-array-message-first",
+        ),
+        pytest.param((), "assert new Object[0] == new Object[0];", id="assert-object-array"),
+        pytest.param(
+            ("import static org.junit.jupiter.api.Assertions.assertEquals;",),
+            "assertEquals(new int[0], new int[0]);",
+            id="equal-primitive-array",
+        ),
+        pytest.param(
+            _JUNIT4_IMPORTS,
+            'assertEquals("msg", new int[0], new int[0]);',
+            id="equal-primitive-array-message-first",
+        ),
+        pytest.param(
+            ("import static org.junit.jupiter.api.Assertions.assertEquals;",),
+            'assertEquals(new int[0], new int[0], "msg");',
+            id="equal-primitive-array-message-last",
+        ),
+        pytest.param(
+            ("import static org.junit.jupiter.api.Assertions.assertEquals;",),
+            "assertEquals(new int[]{1}, new int[]{1});",
+            id="equal-primitive-initializer",
+        ),
+        pytest.param(
+            ("import static org.junit.jupiter.api.Assertions.assertEquals;",),
+            "assertEquals(new int[]{a[0]}, new int[]{a[0]});",
+            id="equal-primitive-initializer-element",
+        ),
+        pytest.param(
+            ("import static org.junit.jupiter.api.Assertions.assertSame;",),
+            "assertSame(new int[][]{}, new int[][]{});",
+            id="same-nested-primitive-empty-array",
+        ),
+        pytest.param(
+            ("import static org.junit.jupiter.api.Assertions.assertSame;",),
+            "assertSame(new int[0][0], new int[0][0]);",
+            id="same-nested-primitive-sized-array",
+        ),
+    ],
+)
+def test_java_array_identity_and_primitive_array_equality_are_not_tautologies(
+    imports: tuple[str, ...], statement: str
+) -> None:
+    assert _tautologies(Language.JAVA, _java(imports, statement)) == []

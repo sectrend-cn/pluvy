@@ -23,6 +23,8 @@ from pluvy.external_semantics.selection import DeclarationKey
 from pluvy.languages.java.external_test_syntax import JavaExternalTestSyntax
 from pluvy.languages.java.plugin import JavaLanguage
 from pluvy.languages.java.test_syntax import JavaTestSyntax
+from pluvy.languages.python.external_test_syntax import PythonExternalTestSyntax
+from pluvy.languages.python.plugin import PythonLanguage
 from pluvy.languages.python.test_syntax import PythonTestSyntax
 from pluvy.languages.rust.external_test_syntax import RustExternalTestSyntax
 from pluvy.languages.rust.plugin import RustLanguage
@@ -121,6 +123,11 @@ def _bindings() -> _Bindings:
                 JavaTestSyntax(),
                 JavaExternalTestSyntax(),
             ),
+            Language.PYTHON: _TestBinding(
+                PythonLanguage().parser,
+                PythonTestSyntax(),
+                PythonExternalTestSyntax(),
+            ),
             Language.RUST: _TestBinding(
                 RustLanguage().parser,
                 RustTestSyntax(),
@@ -200,6 +207,24 @@ def test_rust_disabled_profile_does_not_count_cfg_attr_qualified_test_attribute(
         (finding.path, finding.rule, finding.severity, finding.scope) for finding in findings
     ] == [("tests/sample.rs", "test.deletion", "error", "file")]
     assert expected in findings[0].message
+
+
+def test_parenthesized_python_fixture_baseline_excludes_unchanged_declaration() -> None:
+    gate = _TestDeletionGate(_bindings())
+    body = (
+        b"import pytest\n"
+        b"\n"
+        b"%s\n"
+        b"def test_config():\n"
+        b"    return {}\n"
+        b"\n"
+        b"def test_ready():\n"
+        b"    assert value == 1\n"
+    )
+    baseline = Source("tests/test_sample.py", body % b"@(pytest.fixture)", Language.PYTHON)
+    current = Source("tests/test_sample.py", body % b"@pytest.fixture", Language.PYTHON)
+    findings = gate.evaluate((), (baseline,), (current,), ("tests/test_sample.py",), Policy())
+    assert findings == ()
 
 
 def _counted_parsers(

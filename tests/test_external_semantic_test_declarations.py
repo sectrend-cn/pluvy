@@ -556,3 +556,54 @@ def test_rust_keyword_root_attribute_paths_preserve_exact_external_liveness(
     assert _declarations("tests/sample.rs", Language.RUST, code, policy) == ("checks",)
     assert _test_findings(findings) == ()
     assert matched == frozenset({_key("exact-rust-keyword-path", 0)})
+
+
+def _python_fixture_code(decorator: str) -> str:
+    return (
+        "import pytest\n\n"
+        f"{decorator}\n"
+        "def test_config():\n"
+        "    return {}\n\n"
+        "def test_ready():\n"
+        "    assert value == 1\n"
+    )
+
+
+@pytest.mark.parametrize(
+    "decorator",
+    [
+        pytest.param("@(pytest.fixture)", id="parenthesized"),
+        pytest.param("@(pytest.fixture())", id="parenthesized-call"),
+        pytest.param("@(pytest.fixture)()", id="call-of-parenthesized"),
+        pytest.param("@((pytest.fixture)())", id="parenthesized-call-of-parenthesized"),
+        pytest.param("@( # note\n pytest.fixture)", id="parenthesized-leading-comment"),
+        pytest.param("@(pytest.fixture # note\n)", id="parenthesized-trailing-comment"),
+        pytest.param("@ # note\npytest.fixture", id="decorator-comment"),
+    ],
+)
+def test_python_parenthesized_fixture_decorators_are_excluded(decorator: str) -> None:
+    policy = Policy()
+    code = _python_fixture_code(decorator)
+    findings, matched = _run("tests/test_sample.py", Language.PYTHON, code, policy)
+    assert _declarations("tests/test_sample.py", Language.PYTHON, code, policy) == ("test_ready",)
+    assert _test_findings(findings) == ()
+    assert matched == frozenset()
+
+
+@pytest.mark.parametrize(
+    "decorator",
+    [
+        pytest.param("@(other.mark)", id="parenthesized-unmatched"),
+        pytest.param("@(pytest.fixture, other)", id="parenthesized-tuple"),
+    ],
+)
+def test_python_unmatched_parenthesized_decorators_remain_tests(decorator: str) -> None:
+    policy = Policy()
+    code = _python_fixture_code(decorator)
+    findings, matched = _run("tests/test_sample.py", Language.PYTHON, code, policy)
+    assert _declarations("tests/test_sample.py", Language.PYTHON, code, policy) == (
+        "test_config",
+        "test_ready",
+    )
+    assert _test_findings(findings) == (("test.vacuous", 4, "error"),)
+    assert matched == frozenset()

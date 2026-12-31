@@ -47,8 +47,24 @@ class GoEncodingSyntax(GrammarEncoding):
         return self._payload_target(node)
 
     def _payload_target(self, node: Node) -> Node | None:
-        values = node.parent
-        if values is None or _significant_children(values) != (node,):
+        value = self._unparenthesized(node)
+        if value is None:
+            return None
+        return self._payload_binding_target(value)
+
+    def _unparenthesized(self, node: Node) -> Node | None:
+        value = node
+        values = value.parent
+        while values is not None and values.type == "parenthesized_expression":
+            if self.names.transparent(values) != value:
+                return None
+            value = values
+            values = value.parent
+        return value
+
+    def _payload_binding_target(self, value: Node) -> Node | None:
+        values = value.parent
+        if values is None or _significant_children(values) != (value,):
             return None
         statement = values.parent
         if statement is None or statement.type not in {

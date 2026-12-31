@@ -183,6 +183,38 @@ def test_test_decorator_exclusion_liveness_requires_an_excluded_test() -> None:
         _assert_unmatched(policy, negative_matched)
 
 
+@pytest.mark.parametrize(
+    "decorator",
+    [
+        pytest.param("@(custom.fixture)", id="parenthesized"),
+        pytest.param("@(custom.fixture())", id="parenthesized-call"),
+        pytest.param("@(custom.fixture)()", id="call-of-parenthesized"),
+        pytest.param("@((custom.fixture)())", id="parenthesized-call-of-parenthesized"),
+        pytest.param("@( # note\n custom.fixture)", id="parenthesized-comment"),
+        pytest.param("@ # note\ncustom.fixture", id="decorator-comment"),
+    ],
+)
+def test_parenthesized_python_decorator_exclusion_records_liveness(decorator: str) -> None:
+    profile = _configured(
+        "custom-decorator",
+        "python",
+        (_TestDecoratorExclusion(decorator="custom.fixture"),),
+    )
+    policy = _policy(profile, disable=("pytest",))
+    hit = (
+        f"{decorator}\n"
+        "def test_config():\n"
+        "    return {}\n\n"
+        "def test_ready():\n"
+        "    assert value == 1\n"
+    )
+    findings, matched = _run("tests/test_sample.py", Language.PYTHON, hit, policy)
+    assert _test_rules(findings) == ()
+    assert _declarations("tests/test_sample.py", Language.PYTHON, hit, policy) == ("test_ready",)
+    assert matched == frozenset({_key("custom-decorator", 0)})
+    assert external_semantics_warnings(policy, matched) == ()
+
+
 def test_test_call_declaration_liveness_requires_a_callback_declaration() -> None:
     profile = _configured(
         "custom-call",

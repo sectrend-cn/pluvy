@@ -141,6 +141,31 @@ def test_builtin_json_marshal_behavior_is_unchanged() -> None:
 
 
 @pytest.mark.parametrize(
+    "call",
+    [
+        pytest.param("(json.Marshal(value))", id="parentheses"),
+        pytest.param("((json.Marshal(value)))", id="nested-parentheses"),
+        pytest.param("(/* c */ json.Marshal(value))", id="commented-parentheses"),
+        pytest.param(
+            "(/* a */ (/* b */ json.Marshal(value)))",
+            id="nested-commented-parentheses",
+        ),
+    ],
+)
+def test_builtin_json_marshal_parenthesized_payload_output(call: str) -> None:
+    code = _go(
+        "value := 1",
+        f"data, err := {call}",
+        "_ = err",
+        "os.Stdout.Write(data)",
+        imports=_JSON_IMPORTS,
+    )
+    findings, matched = _analyze(code, Policy())
+    assert _broad(findings) == ()
+    assert matched == frozenset()
+
+
+@pytest.mark.parametrize(
     "sink",
     [
         pytest.param("os.Stdout.Write(data)", id="stdout-write"),
@@ -173,6 +198,173 @@ def test_payload_error_encoder_still_reports_internal_consumer() -> None:
     assert len(broad) == 1
     assert "example.Encode" in broad[0].message
     assert matched == frozenset({_key(0)})
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        pytest.param("(example.Encode(v))", id="parentheses"),
+        pytest.param("((example.Encode(v)))", id="nested-parentheses"),
+        pytest.param("(/* c */ example.Encode(v))", id="commented-parentheses"),
+        pytest.param(
+            "(/* a */ (/* b */ example.Encode(v)))",
+            id="nested-commented-parentheses",
+        ),
+    ],
+)
+def test_payload_error_encoder_parenthesized_payload_output(call: str) -> None:
+    policy = _payload_profile(EncoderApi(call="example.Encode", result_shape="payload_error"))
+    code = _go(
+        "v := 1",
+        f"data, err := {call}",
+        "_ = err",
+        "os.Stdout.Write(data)",
+    )
+    findings, matched = _analyze(code, policy)
+    assert findings == ()
+    assert matched == frozenset({_key(0)})
+
+
+@pytest.mark.parametrize(
+    ("call", "payload_error_profile", "expected_encoder"),
+    [
+        pytest.param(
+            "(json.Marshal(value))", False, "encoding/json.Marshal", id="json-parentheses"
+        ),
+        pytest.param(
+            "((json.Marshal(value)))",
+            False,
+            "encoding/json.Marshal",
+            id="json-nested-parentheses",
+        ),
+        pytest.param(
+            "(/* c */ json.Marshal(value))",
+            False,
+            "encoding/json.Marshal",
+            id="json-commented",
+        ),
+        pytest.param("(example.Encode(v))", True, "example.Encode", id="custom-parentheses"),
+        pytest.param(
+            "((example.Encode(v)))",
+            True,
+            "example.Encode",
+            id="custom-nested-parentheses",
+        ),
+        pytest.param(
+            "(/* c */ example.Encode(v))",
+            True,
+            "example.Encode",
+            id="custom-commented",
+        ),
+    ],
+)
+def test_parenthesized_encoder_payload_internal_consumer_still_reports(
+    call: str,
+    payload_error_profile: bool,
+    expected_encoder: str,
+) -> None:
+    policy = (
+        _payload_profile(EncoderApi(call="example.Encode", result_shape="payload_error"))
+        if payload_error_profile
+        else Policy()
+    )
+    code = _go(
+        "value := 1",
+        f"data, err := {call}",
+        "_ = err",
+        "consume(data)",
+        imports=_DEFAULT_IMPORTS if payload_error_profile else _JSON_IMPORTS,
+    )
+    findings, matched = _analyze(code, policy)
+    broad = _broad(findings)
+    assert len(broad) == 1
+    assert expected_encoder in broad[0].message
+    assert matched == (frozenset({_key(0)}) if payload_error_profile else frozenset())
+
+
+@pytest.mark.parametrize(
+    ("call", "payload_error_profile", "expected_encoder"),
+    [
+        pytest.param(
+            "wrapper((json.Marshal(value)))",
+            False,
+            "encoding/json.Marshal",
+            id="json-nested-in-call",
+        ),
+        pytest.param(
+            "wrapper((example.Encode(v)))",
+            True,
+            "example.Encode",
+            id="custom-nested-in-call",
+        ),
+    ],
+)
+def test_parenthesized_encoder_inside_nested_call_still_reports(
+    call: str,
+    payload_error_profile: bool,
+    expected_encoder: str,
+) -> None:
+    policy = (
+        _payload_profile(EncoderApi(call="example.Encode", result_shape="payload_error"))
+        if payload_error_profile
+        else Policy()
+    )
+    code = _go(
+        "value := 1",
+        f"data, err := {call}",
+        "_ = err",
+        "os.Stdout.Write(data)",
+        imports=_DEFAULT_IMPORTS if payload_error_profile else _JSON_IMPORTS,
+    )
+    findings, matched = _analyze(code, policy)
+    broad = _broad(findings)
+    assert len(broad) == 1
+    assert expected_encoder in broad[0].message
+    assert matched == (frozenset({_key(0)}) if payload_error_profile else frozenset())
+
+
+@pytest.mark.parametrize(
+    ("call", "imports", "payload_error_profile"),
+    [
+        pytest.param(
+            "(json.Marshal(value))",
+            _JSON_IMPORTS,
+            False,
+            id="json-named-results-assignment",
+        ),
+        pytest.param(
+            "(example.Encode(value))",
+            _DEFAULT_IMPORTS,
+            True,
+            id="custom-named-results-assignment",
+        ),
+    ],
+)
+def test_parenthesized_payload_assignment_statement_named_results(
+    call: str,
+    imports: tuple[str, ...],
+    payload_error_profile: bool,
+) -> None:
+    policy = (
+        _payload_profile(EncoderApi(call="example.Encode", result_shape="payload_error"))
+        if payload_error_profile
+        else Policy()
+    )
+    code = "\n".join(
+        (
+            "package main",
+            *imports,
+            "func Run(value int) (data []byte, err error) {",
+            f"\tdata, err = {call}",
+            "\tos.Stdout.Write(data)",
+            "\treturn",
+            "}",
+            "",
+        )
+    )
+    findings, matched = _analyze(code, policy)
+    assert findings == ()
+    assert matched == (frozenset({_key(0)}) if payload_error_profile else frozenset())
 
 
 def test_payload_error_encoder_rejects_decode_round_trip() -> None:
@@ -213,6 +405,22 @@ def test_payload_error_encoder_rejects_decode_round_trip() -> None:
         pytest.param(
             ("v := 1", "data, err := example.Encode(v), fallback", "_ = data", "_ = err"),
             id="multiple-rhs",
+        ),
+        pytest.param(
+            ("v := 1", "_, err := (example.Encode(v))", "_ = err"),
+            id="parenthesized-underscore-first-target",
+        ),
+        pytest.param(
+            ("v := 1", "a, b, c := (example.Encode(v))", "_ = a", "_ = b", "_ = c"),
+            id="parenthesized-three-targets",
+        ),
+        pytest.param(
+            ("v := 1", "data := (example.Encode(v))", "fmt.Println(data)"),
+            id="parenthesized-single-target",
+        ),
+        pytest.param(
+            ("v := 1", "data, err := (example.Encode(v)), fallback", "_ = data", "_ = err"),
+            id="parenthesized-multiple-rhs",
         ),
         pytest.param(
             (

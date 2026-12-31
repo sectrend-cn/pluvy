@@ -7,6 +7,8 @@ from pluvy.semantics.testing.contracts import TestAssertion, TestDeclaration
 
 _ASSERT_ROOTS = frozenset({"assert", "_assert"})
 _EQUALITY_ASSERT_MEMBERS = frozenset({"equal", "strictEqual", "deepEqual", "deepStrictEqual"})
+_IDENTITY_ASSERT_MEMBERS = frozenset({"equal", "strictEqual"})
+_FRESH_COLLECTION_LITERALS = frozenset({"array", "object"})
 _PRINT_ROOT = "console"
 _CALLBACKS = frozenset({"arrow_function", "function", "function_expression"})
 _ASSERTION_PREFIXES = ("assert", "_assert")
@@ -72,13 +74,19 @@ def _mirrored(left: Node, right: Node) -> bool:
     )
 
 
-def _pair_mirrored(call: Node) -> bool:
+def _fresh_collection(node: Node) -> bool:
+    return _unwrapped(node).type in _FRESH_COLLECTION_LITERALS
+
+
+def _pair_mirrored(call: Node, identity: bool) -> bool:
     arguments = _arguments(call)
     if len(arguments) == 2:
         pair = arguments
     elif len(arguments) == 3 and _unwrapped(arguments[2]).type == "string":
         pair = arguments[:2]
     else:
+        return False
+    if identity and (_fresh_collection(pair[0]) or _fresh_collection(pair[1])):
         return False
     return _mirrored(pair[0], pair[1])
 
@@ -107,7 +115,7 @@ def _assertion_mirrored(call: Node, function: Node, name: str) -> bool:
     return (
         function.type == "member_expression"
         and name in _EQUALITY_ASSERT_MEMBERS
-        and _pair_mirrored(call)
+        and _pair_mirrored(call, name in _IDENTITY_ASSERT_MEMBERS)
     )
 
 
