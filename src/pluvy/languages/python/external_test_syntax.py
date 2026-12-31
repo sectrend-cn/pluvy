@@ -8,21 +8,22 @@ from pluvy.external_semantics.views import (
     IndexedTestDecoratorExclusion,
     LanguageExternalSemantics,
 )
-from pluvy.languages.python.test_syntax import _callee_name
+from pluvy.languages.python.test_syntax import _callee_name, _operands, _unwrapped
 from pluvy.parsing.treesitter import field, node_text, walk
 from pluvy.semantics.testing.contracts import TestAssertion, TestDeclaration
 from pluvy.source import Language
 
 
 def _decorator_name(decorator: Node) -> str:
-    expression = decorator.named_children[0] if decorator.named_children else None
-    if expression is None:
+    expressions = _operands(decorator)
+    if not expressions:
         return ""
+    expression = _unwrapped(expressions[0])
     while expression.type == "call":
         function = field(expression, "function")
         if function is None:
             return ""
-        expression = function
+        expression = _unwrapped(function)
     if expression.type == "attribute":
         attribute = field(expression, "attribute")
         return node_text(attribute) if attribute is not None else ""

@@ -18,9 +18,11 @@ from pluvy.languages.java.overload_evidence import JavaOverloadEvidence
 from pluvy.languages.java.test_syntax import (
     _ASSERTION_PREFIX,
     _EQUALITY_ASSERTIONS,
+    _IDENTITY_ASSERTIONS,
     _arguments,
     _call_name,
-    _mirrored,
+    _equality_mirrored,
+    _identity_mirrored,
     _unwrapped,
 )
 from pluvy.parsing.treesitter import field, node_text, walk
@@ -63,15 +65,17 @@ def _class_chain(call: Node) -> tuple[Node | None, ...]:
     return tuple(frames)
 
 
-def _mirrored_call(call: Node, position: Literal["first", "last"]) -> bool:
+def _mirrored_call(call: Node, position: Literal["first", "last"], identity: bool) -> bool:
     arguments = _arguments(call)
     if position == "last":
-        return _unwrapped(arguments[2]).type == "string_literal" and _mirrored(
-            arguments[0], arguments[1]
-        )
-    return _unwrapped(arguments[0]).type == "string_literal" and _mirrored(
-        arguments[1], arguments[2]
-    )
+        left, right, message = arguments[0], arguments[1], arguments[2]
+    else:
+        message, left, right = arguments[0], arguments[1], arguments[2]
+    if _unwrapped(message).type != "string_literal":
+        return False
+    if identity:
+        return _identity_mirrored(left, right)
+    return _equality_mirrored(left, right)
 
 
 def _declaring_bodies(call: Node) -> tuple[Node, ...]:
@@ -166,7 +170,9 @@ class _AssertionResolution:
     def _receiver_candidates(self, receiver: Node, call: Node) -> tuple[str, ...]:
         if receiver.type == "identifier":
             simple = node_text(receiver)
-            if self.resolution.shadowed_by_member_type(receiver, simple):
+            if self.resolution.shadowed_by_member_type(
+                receiver, simple
+            ) or self.resolution.shadowed_by_visible_declaration(receiver, simple):
                 return ()
             imported = self.resolution.imports.type_imports.get(simple)
             return () if imported is None else (imported,)
@@ -281,7 +287,8 @@ class JavaExternalTestSyntax:
         if len(positions) != 1:
             return None
         position = next(iter(positions))
-        return TestAssertion(node, "assertion", mirrored=_mirrored_call(node, position))
+        identity = _call_name(node) in _IDENTITY_ASSERTIONS
+        return TestAssertion(node, "assertion", mirrored=_mirrored_call(node, position, identity))
 
     def _annotation_matches(
         self,

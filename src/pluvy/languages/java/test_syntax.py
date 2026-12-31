@@ -7,9 +7,12 @@ from pluvy.semantics.testing.contracts import TestAssertion, TestDeclaration
 
 _ASSERTION_PREFIX = "assert"
 _EQUALITY_ASSERTIONS = frozenset({"assertEquals", "assertSame"})
+_IDENTITY_ASSERTIONS = frozenset({"assertSame"})
 _PRINT_RECEIVERS = frozenset({"System.err", "System.out"})
 _PRINT_PREFIX = "print"
 _COMMENTS = frozenset({"block_comment", "line_comment"})
+_NON_MIRRORABLE_TYPES = frozenset({"method_invocation", "object_creation_expression"})
+_PRIMITIVE_TYPES = frozenset({"boolean_type", "char_type", "floating_point_type", "integral_type"})
 _CONTROL_STATEMENTS = frozenset(
     {
         "if_statement",
@@ -53,17 +56,57 @@ def _mirrored(left: Node, right: Node) -> bool:
     left = _unwrapped(left)
     right = _unwrapped(right)
     return (
-        left.type != "method_invocation"
-        and left.type != "object_creation_expression"
-        and right.type != "method_invocation"
-        and right.type != "object_creation_expression"
+        left.type not in _NON_MIRRORABLE_TYPES
+        and right.type not in _NON_MIRRORABLE_TYPES
         and node_text(left) == node_text(right)
     )
 
 
-def _pair_mirrored(call: Node) -> bool:
+def _array_dimensions(array: Node) -> int:
+    total = 0
+    for child in array.named_children:
+        if child.type == "dimensions_expr":
+            total += 1
+        elif child.type == "dimensions":
+            total += sum(1 for token in child.children if token.type == "[")
+    return total
+
+
+def _fresh_primitive_array(node: Node) -> bool:
+    array = _unwrapped(node)
+    if array.type != "array_creation_expression":
+        return False
+    array_type = field(array, "type")
+    return (
+        array_type is not None
+        and array_type.type in _PRIMITIVE_TYPES
+        and _array_dimensions(array) == 1
+    )
+
+
+def _identity_mirrored(left: Node, right: Node) -> bool:
+    return (
+        _unwrapped(left).type != "array_creation_expression"
+        and _unwrapped(right).type != "array_creation_expression"
+        and _mirrored(left, right)
+    )
+
+
+def _equality_mirrored(left: Node, right: Node) -> bool:
+    return (
+        not _fresh_primitive_array(left)
+        and not _fresh_primitive_array(right)
+        and _mirrored(left, right)
+    )
+
+
+def _pair_mirrored(call: Node, identity: bool) -> bool:
     arguments = _arguments(call)
-    return len(arguments) == 2 and _mirrored(arguments[0], arguments[1])
+    if len(arguments) != 2:
+        return False
+    if identity:
+        return _identity_mirrored(arguments[0], arguments[1])
+    return _equality_mirrored(arguments[0], arguments[1])
 
 
 def _assert_statement_mirrored(statement: Node) -> bool:
@@ -83,7 +126,7 @@ def _assert_statement_mirrored(statement: Node) -> bool:
         and operator.type == "=="
         and left is not None
         and right is not None
-        and _mirrored(left, right)
+        and _identity_mirrored(left, right)
     )
 
 
@@ -92,7 +135,7 @@ def _call_mirrored(call: Node) -> bool:
     arguments = _arguments(call)
     if name == "assertTrue" and len(arguments) == 1 and _unwrapped(arguments[0]).type == "true":
         return True
-    return name in _EQUALITY_ASSERTIONS and _pair_mirrored(call)
+    return name in _EQUALITY_ASSERTIONS and _pair_mirrored(call, name in _IDENTITY_ASSERTIONS)
 
 
 def _is_assertion(call: Node) -> bool:
