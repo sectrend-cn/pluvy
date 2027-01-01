@@ -78,3 +78,51 @@ def test_assert_leading_comments_do_not_hide_mirrored_expressions(
     statement: str, expected: list[tuple[str, int, str]]
 ) -> None:
     assert _findings(_block(statement)) == expected
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        pytest.param('System . out.println("run");', id="space-before-out"),
+        pytest.param('System./* output */err.println("run");', id="comment-before-err"),
+        pytest.param('(System.out).println("run");', id="parenthesized-receiver"),
+        pytest.param(
+            '((System . /* out */ out)).print("run");', id="double-parenthesized-with-comment"
+        ),
+        pytest.param('java.lang.System.out.println("run");', id="qualified-receiver"),
+        pytest.param('System . /* err */ err . println("run");', id="spaced-err-with-comment"),
+    ],
+)
+def test_console_print_calls_leave_empty_test_vacuous(statement: str) -> None:
+    assert _findings(_block(statement)) == [("test.vacuous", 2, "error")]
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        pytest.param('custom.out.println("run");', id="unrelated-field-access"),
+        pytest.param('foo.System.out.println("run");', id="nested-receiver"),
+        pytest.param('helper().println("run");', id="call-receiver"),
+        pytest.param('printer.println("run");', id="printer-identifier"),
+        pytest.param('logger.println("run");', id="logger-identifier"),
+    ],
+)
+def test_non_console_print_calls_keep_empty_test_meaningful(statement: str) -> None:
+    assert _findings(_block(statement)) == []
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        pytest.param('this.System.out.println("run");', id="shadowed-instance-field"),
+        pytest.param('super.System.out.println("run");', id="shadowed-super-field"),
+        pytest.param('System[0].out.println("run");', id="shadowed-array-element"),
+        pytest.param('(System).out.println("run");', id="parenthesized-shadowed-variable"),
+        pytest.param('System.this.out.println("run");', id="this-member-field"),
+        pytest.param('System.super.out.println("run");', id="super-member-field"),
+        pytest.param('this.java.lang.System.err.println("run");', id="shadowed-qualified-field"),
+        pytest.param('java[0].lang.System.err.println("run");', id="array-qualified-field"),
+    ],
+)
+def test_console_receiver_does_not_accept_arbitrary_system_expressions(statement: str) -> None:
+    assert _findings(_block(statement)) == []

@@ -83,9 +83,9 @@ class JavaTypeChecks:
         return parent is not None and parent.type == "class_literal"
 
     def _standard_name(self, node: Node, source: Source) -> str:
+        if node.type == "scoped_type_identifier":
+            return self._qualified_name(node, source)
         name = spelling(node, source)
-        if "." in name:
-            return name
         index = self.context.require_index()
         symbol = index.resolve(node)
         if symbol is not None and symbol.kind != "import":
@@ -98,6 +98,17 @@ class JavaTypeChecks:
         if name in {"Object", "Iterable", "Comparable"}:
             return f"java.lang.{name}"
         return ""
+
+    @classmethod
+    def _qualified_name(cls, node: Node, source: Source) -> str:
+        """Join qualified type identifier segments while ignoring comments.
+
+        A parameterized scope keeps its original spelling as an opaque segment.
+        """
+        named = node.named_children
+        if node.type == "scoped_type_identifier":
+            return f"{cls._qualified_name(named[0], source)}.{spelling(named[-1], source)}"
+        return spelling(node, source)
 
     @staticmethod
     def type_parameter(node: Node, name: str, source: Source) -> bool:

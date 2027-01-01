@@ -78,15 +78,95 @@ def test_language_discovery_registers_without_any_rules() -> None:
             b'const value = import(/* options */ "vendor", /* meta */ { with: {} });',
             ("vendor",),
         ),
+        (Language.JAVASCRIPT, b'const value = import(("node:path"));', ("node:path",)),
+        (Language.JAVASCRIPT, b'const value = require(("node:os"));', ("node:os",)),
+        (Language.JAVASCRIPT, b'const value = require((/* c */ "node:os"));', ("node:os",)),
+        (Language.JAVASCRIPT, b'const value = require((((("node:fs")))));', ("node:fs",)),
+        (Language.JAVASCRIPT, b'const value = import(("node:fs"), options);', ("node:fs",)),
+        (Language.JAVASCRIPT, b'const value = import("node:fs", options);', ("node:fs",)),
+        (Language.JAVASCRIPT, b'const value = import("node:fs", (options));', ("node:fs",)),
+        (
+            Language.JAVASCRIPT,
+            b'const value = import(("node:fs"), ((options)));',
+            ("node:fs",),
+        ),
+        (
+            Language.JAVASCRIPT,
+            b'const value = import("node:fs", cfg.importOptions);',
+            ("node:fs",),
+        ),
+        (Language.JAVASCRIPT, b'const value = import("node:fs", makeOpts());', ("node:fs",)),
+        (Language.JAVASCRIPT, b'const value = import("node:fs", ({ with: {} }));', ("node:fs",)),
+        (
+            Language.JAVASCRIPT,
+            b'const value = import("node:fs", await loadOptions());',
+            ("node:fs",),
+        ),
+        (Language.TYPESCRIPT, b'const value = import(("node:path"));', ("node:path",)),
+        (Language.TYPESCRIPT, b'const value = require(("node:os"));', ("node:os",)),
+        (
+            Language.TYPESCRIPT,
+            b'const value = import("node:fs", cfg.importOptions);',
+            ("node:fs",),
+        ),
+        (
+            Language.TYPESCRIPT,
+            b'const value = import("node:fs", await loadOptions());',
+            ("node:fs",),
+        ),
+        (Language.TSX, b'const value = import(("node:path"));', ("node:path",)),
+        (Language.TSX, b'const value = require(("node:os"));', ("node:os",)),
+        (
+            Language.TSX,
+            b'const value = import("node:fs", cfg.importOptions);',
+            ("node:fs",),
+        ),
+        (
+            Language.TSX,
+            b'const value = import("node:fs", await loadOptions());',
+            ("node:fs",),
+        ),
         (Language.JAVASCRIPT, b"const value = require(name);", ()),
         (Language.JAVASCRIPT, b"const value = import(name);", ()),
         (Language.JAVASCRIPT, b'const value = require("one", "two");', ()),
         (Language.JAVASCRIPT, b'const value = import("one", "two");', ()),
         (Language.JAVASCRIPT, b'const value = import("one", { with: {} }, "extra");', ()),
+        (Language.JAVASCRIPT, b'const value = import("one", options, "extra");', ()),
+        (Language.JAVASCRIPT, b'const value = import("one", 123);', ()),
+        (Language.JAVASCRIPT, b'const value = import("one", true);', ()),
+        (Language.JAVASCRIPT, b'const value = import("one", false);', ()),
+        (Language.JAVASCRIPT, b'const value = import("one", null);', ()),
+        (Language.JAVASCRIPT, b'const value = import("one", undefined);', ()),
+        (Language.JAVASCRIPT, b'const value = import("one", `tpl`);', ()),
+        (Language.JAVASCRIPT, b'const value = import("one", ("two"));', ()),
+        (Language.JAVASCRIPT, b'const value = import("one", (null));', ()),
+        (Language.JAVASCRIPT, b'const value = import(("a", "b"));', ()),
+        (Language.JAVASCRIPT, b'const value = require(("a", "b"));', ()),
+        (Language.JAVASCRIPT, b'const value = import("a", (options, extra));', ()),
+        (Language.JAVASCRIPT, b'const value = require(("ven\\x64or"));', ()),
+        (Language.JAVASCRIPT, b'const value = import(("ven\\x64or"));', ()),
         (Language.JAVASCRIPT, b'const value = require("ven\\x64or");', ()),
         (Language.JAVASCRIPT, b'const value = import("ven\\x64or");', ()),
         (Language.JAVASCRIPT, b"const value = import(`tpl${name}`);", ()),
         (Language.JAVASCRIPT, b'import value from "ven\\x64or";', ()),
+        (Language.JAVASCRIPT, b'const value = import("node:fs", ());', ()),
+        (Language.JAVASCRIPT, b'const value = import("node:fs", (/* c */));', ()),
+        (Language.JAVASCRIPT, b'const value = import("node:fs", ...opts);', ()),
+        (Language.JAVASCRIPT, b'const value = import("node:fs", (...opts));', ()),
+        (Language.TYPESCRIPT, b'const value = import("node:fs", ...opts);', ()),
+        (Language.TSX, b'const value = import("node:fs", ());', ()),
+        (Language.JAVASCRIPT, b'const value = import("node:fs", -1);', ()),
+        (Language.JAVASCRIPT, b'const value = import("node:fs", (+2));', ()),
+        (Language.JAVASCRIPT, b'const value = import("node:fs", !true);', ()),
+        (Language.JAVASCRIPT, b'const value = import("node:fs", void 0);', ()),
+        (Language.TYPESCRIPT, b'const value = import("node:fs", -1);', ()),
+        (Language.TYPESCRIPT, b'const value = import("node:fs", (+2));', ()),
+        (Language.TYPESCRIPT, b'const value = import("node:fs", !true);', ()),
+        (Language.TYPESCRIPT, b'const value = import("node:fs", void 0);', ()),
+        (Language.TSX, b'const value = import("node:fs", -1);', ()),
+        (Language.TSX, b'const value = import("node:fs", (+2));', ()),
+        (Language.TSX, b'const value = import("node:fs", !true);', ()),
+        (Language.TSX, b'const value = import("node:fs", void 0);', ()),
     ],
 )
 def test_compatibility_dependency_facade_retains_literal_semantics(
@@ -144,6 +224,9 @@ def test_js_family_commented_and_option_imports_report_forbidden_dependencies(
         b'const fs = require(/* loader */ "node:fs");\n'
         b'const path = import(/* webpackIgnore: true */ "node:path");\n'
         b'const data = import("node:fs", { with: { type: "json" } });\n'
+        b'const wrapped = require(("node:fs"));\n'
+        b'const parenthesized = import(("node:path"));\n'
+        b'const optioned = import("node:fs", options);\n'
     )
     boundary = Boundary(name="frontend", sources=(source_pattern,), forbidden_imports=("node:*",))
     policy = Policy(checkers=Checkers(architecture_import=ImportOptions(boundaries=(boundary,))))
@@ -156,7 +239,20 @@ def test_js_family_commented_and_option_imports_report_forbidden_dependencies(
         "frontend: forbidden dependency node:fs",
         "frontend: forbidden dependency node:path",
         "frontend: forbidden dependency node:fs",
+        "frontend: forbidden dependency node:fs",
+        "frontend: forbidden dependency node:path",
+        "frontend: forbidden dependency node:fs",
     ]
+
+
+def test_parenthesized_require_binds_commonjs_module_import() -> None:
+    source = Source("app.js", b'const fs = require(("node:fs"));\n', Language.JAVASCRIPT)
+    analyzers = {analyzer.definition.language: analyzer for analyzer in builtin_analyzers()}
+    binding = analyzers[Language.JAVASCRIPT].semantic_binding
+    assert binding is not None
+    context = tree_parser(Language.JAVASCRIPT).parse(source, Policy())
+    index = SemanticIndex(context, binding.syntax.for_session())
+    assert [(entry.name, entry.module) for entry in index.import_entries()] == [("fs", "node:fs")]
 
 
 @pytest.mark.parametrize(
@@ -167,6 +263,13 @@ def test_js_family_commented_and_option_imports_report_forbidden_dependencies(
         b"const three = import(`node:fs`);\n",
         b'const four = require("node:\\x66s");\n',
         b"const five = import(nodeName);\n",
+        b'const six = import("node:fs", ());\n',
+        b'const seven = import("node:fs", (/* c */));\n',
+        b'const eight = import("node:fs", ...opts);\n',
+        b'const nine = import("node:fs", -1);\n',
+        b'const ten = import("node:fs", (+2));\n',
+        b'const eleven = import("node:fs", !true);\n',
+        b'const twelve = import("node:fs", void 0);\n',
     ],
 )
 def test_js_family_non_literal_call_forms_are_not_dependencies(content: bytes) -> None:
