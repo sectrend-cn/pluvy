@@ -34,23 +34,49 @@ class TreeImports:
 
     @staticmethod
     def require_argument(arguments: Node) -> Node | None:
-        """Select the single string literal argument of a require call."""
+        """Select the single string literal of a require call through transparent parentheses."""
         parameters = TreeImports._arguments(arguments)
-        if len(parameters) == 1 and parameters[0].type == "string":
-            return parameters[0]
-        return None
+        if len(parameters) != 1:
+            return None
+        literal = TreeImports._unparenthesized(parameters[0])
+        return literal if literal is not None and literal.type == "string" else None
 
     @staticmethod
     def import_argument(arguments: Node) -> Node | None:
-        """Select the specifier of an import call with an optional object options argument."""
+        """Select the literal specifier of an import call with an optional options expression."""
         parameters = TreeImports._arguments(arguments)
-        if not parameters or parameters[0].type != "string":
+        if len(parameters) not in {1, 2}:
+            return None
+        literal = TreeImports._unparenthesized(parameters[0])
+        if literal is None or literal.type != "string":
             return None
         if len(parameters) == 1:
-            return parameters[0]
-        if len(parameters) == 2 and parameters[1].type == "object":
-            return parameters[0]
-        return None
+            return literal
+        options = TreeImports._unparenthesized(parameters[1])
+        if options is None or options.type in {
+            "string",
+            "template_string",
+            "number",
+            "true",
+            "false",
+            "null",
+            "undefined",
+            "unary_expression",
+            "sequence_expression",
+            "ERROR",
+            "spread_element",
+        }:
+            return None
+        return literal
+
+    @staticmethod
+    def _unparenthesized(node: Node) -> Node | None:
+        """Peel parentheses around a single non-comment expression, otherwise reject."""
+        current: Node | None = node
+        while current is not None and current.type == "parenthesized_expression":
+            children = tuple(child for child in current.named_children if child.type != "comment")
+            current = children[0] if len(children) == 1 else None
+        return current
 
     @staticmethod
     def _arguments(arguments: Node) -> tuple[Node, ...]:

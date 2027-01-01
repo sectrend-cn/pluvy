@@ -2,13 +2,15 @@
 
 from tree_sitter import Node
 
+from pluvy.languages.java.syntax import _qualified_name
 from pluvy.parsing.treesitter import field, node_text, walk
 from pluvy.semantics.testing.contracts import TestAssertion, TestDeclaration
 
 _ASSERTION_PREFIX = "assert"
 _EQUALITY_ASSERTIONS = frozenset({"assertEquals", "assertSame"})
 _IDENTITY_ASSERTIONS = frozenset({"assertSame"})
-_PRINT_RECEIVERS = frozenset({"System.err", "System.out"})
+_PRINT_RECEIVER_FIELDS = frozenset({"err", "out"})
+_PRINT_RECEIVER_TYPES = frozenset({"System", "java.lang.System"})
 _PRINT_PREFIX = "print"
 _COMMENTS = frozenset({"block_comment", "line_comment"})
 _NON_MIRRORABLE_TYPES = frozenset({"method_invocation", "object_creation_expression"})
@@ -142,14 +144,45 @@ def _is_assertion(call: Node) -> bool:
     return _call_name(call).startswith(_ASSERTION_PREFIX)
 
 
+def _named_members(node: Node) -> tuple[Node, ...]:
+    return tuple(
+        child for child in node.named_children if not child.is_extra and child.type not in _COMMENTS
+    )
+
+
+def _is_qualified_name(node: Node) -> bool:
+    if node.type == "identifier":
+        return True
+    if node.type != "field_access":
+        return False
+    target = field(node, "object")
+    member = field(node, "field")
+    if target is None or member is None or member.type != "identifier":
+        return False
+    if _named_members(node) != (target, member):
+        return False
+    return _is_qualified_name(target)
+
+
+def _is_console_receiver(receiver: Node) -> bool:
+    receiver = _unwrapped(receiver)
+    if receiver.type != "field_access" or not _is_qualified_name(receiver):
+        return False
+    target = field(receiver, "object")
+    member = field(receiver, "field")
+    return (
+        target is not None
+        and member is not None
+        and node_text(member) in _PRINT_RECEIVER_FIELDS
+        and _qualified_name(target) in _PRINT_RECEIVER_TYPES
+    )
+
+
 def _is_print(call: Node) -> bool:
     name = _call_name(call)
     receiver = field(call, "object")
     return (
-        name.startswith(_PRINT_PREFIX)
-        and receiver is not None
-        and receiver.type == "field_access"
-        and node_text(receiver) in _PRINT_RECEIVERS
+        name.startswith(_PRINT_PREFIX) and receiver is not None and _is_console_receiver(receiver)
     )
 
 

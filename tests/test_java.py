@@ -33,6 +33,10 @@ def _check(content: str, policy: Policy | None = None) -> tuple[Finding, ...]:
         ("java.lang.Object value;", "type.broad"),
         ("java.util.List<?> value;", "type.broad"),
         ("java.util.Map value;", "type.broad"),
+        ("java.lang . Object value() { return null; }", "type.broad"),
+        ("java.lang /* comment */ . Object value() { return null; }", "type.broad"),
+        ("java.util /* package */ .List values() { return null; }", "type.broad"),
+        ("java.util\n  .Map values() { return null; }", "type.broad"),
         ("String get(String value) { return (String) value; }", "type.assertion"),
         ('@SuppressWarnings("unchecked") String value;', "type.suppression"),
         (
@@ -62,6 +66,15 @@ def test_java_type_and_suppression_diagnostics(declaration: str, rule: str) -> N
         "class Object {} class Example { Object get(Object value) { return value; } }",
         "import app.Object; class Example { Object get(Object value) { return value; } }",
         "class List {} class Example { List get(List value) { return value; } }",
+        "class Example { java.util /* package */ .List<String> values() { return null; } }",
+        "class Example { String name() { return java.util /* package */ .List.class.getName(); } }",
+        "class Example { com.example . Object value() { return null; } }",
+        "class Example { com.example /* pkg */ .List values() { return null; } }",
+        "class Example { Outer<java.util.List<String>>.Inner get() { return null; } }",
+        "class java { static class util<T> { static class List {} } } "
+        "class Example { java.util<String>.List values() { return null; } }",
+        "class java<T> { static class lang { static class Object {} } } "
+        "class Example { java<String>.lang.Object value() { return null; } }",
         'class Example { String get() { return "Object NOSONAR @SuppressWarnings"; } }',
         "interface Example { String get(String value); }",
         "record Example(int value) { Example { "
